@@ -578,7 +578,7 @@ not scan the entire file.
 - Choose **Edit → Copy As** (or right-click a cell/range, or open the Command Palette with **Command+K / Ctrl+K**) to Smart Copy the selected cell or range as:
   - **TSV** or **CSV** (verbatim strings; absent ragged fields become empty).
   - **JSON** (array of objects using displayed column headers, or array-of-arrays when headers are absent, empty, or duplicated; strings stay verbatim so `007` and large IDs are never coerced; absent ragged fields become `null`, empty cells `""`, and literal `NULL` `"NULL"`).
-  - **SQL IN (…)** (ANSI SQL string literals with single-column `IN ('a', 'b')` or multi-column row tuples `IN (('a', 'b'), ...)`; absent fields become `NULL`, empty cells `''`, literal `NULL` `'NULL'`).
+  - **SQL IN (…)** (ANSI SQL string literals with single-column `IN ('a', 'b')` or multi-column row tuples `IN (('a', 'b'), ...)`; absent fields become `NULL`, empty cells `''`, literal `NULL` `'NULL'`. Backslashes are kept literal per ANSI SQL — safe for PostgreSQL, SQLite, DuckDB, SQL Server, and Oracle; if pasting backslash-containing values into MySQL/MariaDB, enable `NO_BACKSLASH_ESCAPES` first).
   - **Markdown** (pipe table escaping `\` and `|` and converting line breaks to `<br>`).
 
 Large or unbuffered ranges stream on a background worker with a 64 MiB post-escape limit. Invalid UTF-8 or selections exceeding 64 MiB refuse the copy cleanly without overwriting your existing clipboard.

@@ -12,7 +12,7 @@ use crate::selection::{
 };
 use crate::smart_copy::{
     DisplayCellCoord, DisplayCellRange, SMART_COPY_SYNC_MAX_ROWS, SmartCopyError, SmartCopyFormat,
-    SmartCopyPlan, SmartCopyRowSource, resolve_json_object_keys,
+    SmartCopyPlan, SmartCopyRowSource,
 };
 use crate::whitespace;
 use crate::{
@@ -6696,11 +6696,21 @@ impl Document {
         &self,
         source_col: usize,
     ) -> Result<Option<String>, SmartCopyError> {
+        self.raw_header_str_for_smart_copy(source_col)
+            .map(|opt| opt.map(str::to_owned))
+    }
+
+    /// Borrowed counterpart of [`Self::raw_header_for_smart_copy`] for zero-allocation preflight
+    /// checks before cloning header metadata into a [`SmartCopyPlan`].
+    fn raw_header_str_for_smart_copy(
+        &self,
+        source_col: usize,
+    ) -> Result<Option<&str>, SmartCopyError> {
         if !self.session.dialect.has_header {
             return Ok(None);
         }
         if let Some(renamed) = self.header_renames.get(&source_col) {
-            return Ok(Some(renamed.as_str().to_owned()));
+            return Ok(Some(renamed.as_str()));
         }
         let Some(raw_bytes) = self
             .live_watch_header_row
@@ -6712,7 +6722,7 @@ impl Document {
             return Ok(None);
         };
         std::str::from_utf8(raw_bytes)
-            .map(|text| Some(text.to_owned()))
+            .map(Some)
             .map_err(|_| SmartCopyError::InvalidHeaderUtf8 {
                 column_index: source_col,
             })
@@ -6796,29 +6806,99 @@ impl Document {
         }
         // Reject pathological selection widths and guaranteed byte-cap overflows before
         // allocating per-column header/name vectors on the UI thread.
+        let effective_limit = limit_bytes.clamp(1, MAX_COPY_BYTES);
         if col_count > quarry_core::MAX_TRANSFORMATION_COLUMNS
-            || SmartCopyPlan::min_serialized_bytes(format, row_count, col_count) > limit_bytes
+            || SmartCopyPlan::min_serialized_bytes(format, row_count, col_count) > effective_limit
         {
-            return Err(SmartCopyError::ExceedsLimit { limit_bytes });
+            return Err(SmartCopyError::ExceedsLimit {
+                limit_bytes: effective_limit,
+            });
         }
-        let source_columns: Vec<usize> = col_slice.to_vec();
 
-        let header_dependent = matches!(format, SmartCopyFormat::Json | SmartCopyFormat::Markdown);
-        let mut raw_headers: Vec<Option<String>> = Vec::with_capacity(source_columns.len());
-        for &col in &source_columns {
-            match self.raw_header_for_smart_copy(col) {
-                Ok(header) => raw_headers.push(header),
-                Err(err) if header_dependent => return Err(err),
-                Err(_) => raw_headers.push(None),
+        // Preflight escaped header bytes on borrowed slices before allocating or cloning
+        // header metadata into the plan. Non-header formats skip header cloning altogether.
+        let (json_object_keys, column_names): (Option<Arc<[String]>>, Vec<String>) = match format {
+            SmartCopyFormat::Json => {
+                let mut borrowed_keys: Vec<&str> = Vec::new();
+                let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+                let mut use_objects = self.session.dialect.has_header;
+                for &col in col_slice {
+                    let raw = self.raw_header_str_for_smart_copy(col)?;
+                    if use_objects {
+                        match raw {
+                            Some(name) if !name.is_empty() && seen.insert(name) => {
+                                borrowed_keys.push(name);
+                            }
+                            _ => {
+                                use_objects = false;
+                                borrowed_keys.clear();
+                                seen.clear();
+                            }
+                        }
+                    }
+                }
+                if use_objects {
+                    let per_row_key_bytes: u64 = borrowed_keys.iter().fold(0u64, |acc, key| {
+                        acc.saturating_add(
+                            crate::smart_copy::json_string_escaped_len(key) as u64 + 2,
+                        )
+                    });
+                    let base =
+                        SmartCopyPlan::min_serialized_bytes(format, row_count, col_count) as u64;
+                    let min_total =
+                        base.saturating_add(per_row_key_bytes.saturating_mul(row_count));
+                    if min_total > effective_limit as u64 {
+                        return Err(SmartCopyError::ExceedsLimit {
+                            limit_bytes: effective_limit,
+                        });
+                    }
+                    let keys: Arc<[String]> = borrowed_keys
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                        .into();
+                    (Some(keys), Vec::new())
+                } else {
+                    (None, Vec::new())
+                }
             }
-        }
-        let json_object_keys =
-            resolve_json_object_keys(self.session.dialect.has_header, &raw_headers);
-        let column_names: Vec<String> = source_columns
-            .iter()
-            .zip(raw_headers)
-            .map(|(&col, raw)| raw.unwrap_or_else(|| self.column_name(col)))
-            .collect();
+            SmartCopyFormat::Markdown => {
+                // Header line: `|` + for each col (` ` + escaped + ` |`),
+                // separator line: `\n|` + ` --- |` * col_count,
+                // body lines: (`\n|` + `  |` * col_count) * row_count.
+                let mut min_total: u64 =
+                    1u64.saturating_add(2)
+                        .saturating_add((col_count as u64).saturating_mul(6))
+                        .saturating_add(row_count.saturating_mul(
+                            2u64.saturating_add((col_count as u64).saturating_mul(3)),
+                        ));
+                for &col in col_slice {
+                    let header_len = match self.raw_header_str_for_smart_copy(col)? {
+                        Some(name) => crate::smart_copy::markdown_escaped_len(name),
+                        None => crate::smart_copy::markdown_escaped_len(&self.column_name(col)),
+                    };
+                    min_total = min_total.saturating_add(header_len as u64 + 3);
+                    if min_total > effective_limit as u64 {
+                        return Err(SmartCopyError::ExceedsLimit {
+                            limit_bytes: effective_limit,
+                        });
+                    }
+                }
+                let mut names = Vec::with_capacity(col_count);
+                for &col in col_slice {
+                    let name = match self.raw_header_str_for_smart_copy(col)? {
+                        Some(raw) => raw.to_owned(),
+                        None => self.column_name(col),
+                    };
+                    names.push(name);
+                }
+                (None, names)
+            }
+            SmartCopyFormat::Tsv | SmartCopyFormat::Csv | SmartCopyFormat::SqlIn => {
+                (None, Vec::new())
+            }
+        };
+        let source_columns: Vec<usize> = col_slice.to_vec();
 
         let source = if self.filter_active() {
             let tag = self.current_filter_tag();

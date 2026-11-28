@@ -277,7 +277,8 @@ pub struct SmartCopySerializer {
     writer: BoundedCopyWriter,
     col_count: usize,
     rows_written: u64,
-    json_object_keys: Option<Vec<String>>,
+    json_object_keys: Option<Arc<[String]>>,
+    contains_sql_backslash: bool,
 }
 
 impl SmartCopySerializer {
@@ -287,7 +288,22 @@ impl SmartCopySerializer {
         json_object_keys: Option<Vec<String>>,
         limit_bytes: usize,
     ) -> Result<Self, SmartCopyError> {
-        let col_count = column_names.len();
+        Self::with_col_count(
+            format,
+            column_names.len(),
+            column_names,
+            json_object_keys.map(Arc::from),
+            limit_bytes,
+        )
+    }
+
+    pub(crate) fn with_col_count(
+        format: SmartCopyFormat,
+        col_count: usize,
+        column_names: &[String],
+        json_object_keys: Option<Arc<[String]>>,
+        limit_bytes: usize,
+    ) -> Result<Self, SmartCopyError> {
         if col_count == 0 {
             return Err(SmartCopyError::EmptySelection);
         }
@@ -301,6 +317,7 @@ impl SmartCopySerializer {
                 writer.push_str("IN (")?;
             }
             SmartCopyFormat::Markdown => {
+                debug_assert_eq!(column_names.len(), col_count);
                 writer.push('|')?;
                 for name in column_names {
                     writer.push(' ')?;
@@ -319,6 +336,7 @@ impl SmartCopySerializer {
             col_count,
             rows_written: 0,
             json_object_keys,
+            contains_sql_backslash: false,
         })
     }
 
@@ -394,12 +412,22 @@ impl SmartCopySerializer {
                     self.writer.push_str(", ")?;
                 }
                 if self.col_count == 1 {
+                    if let SmartCopyCell::Present(text) = cells[0]
+                        && text.contains('\\')
+                    {
+                        self.contains_sql_backslash = true;
+                    }
                     write_ansi_sql_value(&mut self.writer, cells[0])?;
                 } else {
                     self.writer.push('(')?;
                     for (idx, cell) in cells.iter().enumerate() {
                         if idx > 0 {
                             self.writer.push_str(", ")?;
+                        }
+                        if let SmartCopyCell::Present(text) = cell
+                            && text.contains('\\')
+                        {
+                            self.contains_sql_backslash = true;
                         }
                         write_ansi_sql_value(&mut self.writer, *cell)?;
                     }
@@ -419,6 +447,10 @@ impl SmartCopySerializer {
         }
         self.rows_written = self.rows_written.saturating_add(1);
         Ok(())
+    }
+
+    pub fn contains_sql_backslash(&self) -> bool {
+        self.contains_sql_backslash
     }
 
     pub fn finish(mut self) -> Result<String, SmartCopyError> {
@@ -458,6 +490,54 @@ fn write_delimited_field(
         }
     }
     writer.push('"')
+}
+
+/// Exact UTF-8 byte length produced by [`write_json_string`] (including surrounding quotes),
+/// used to preflight large/escapable headers before cloning metadata.
+pub(crate) fn json_string_escaped_len(text: &str) -> usize {
+    let mut len = 2usize; // opening + closing quotes
+    for &b in text.as_bytes() {
+        let step = match b {
+            b'"' | b'\\' | 0x08 | 0x0C | b'\n' | b'\r' | b'\t' => 2,
+            0x00..=0x1F => 6,
+            _ => 1,
+        };
+        len = len.saturating_add(step);
+    }
+    len
+}
+
+/// Exact UTF-8 byte length produced by [`write_markdown_escaped`], used to preflight
+/// large/escapable headers before cloning metadata.
+pub(crate) fn markdown_escaped_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut len = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' | b'|' => {
+                len = len.saturating_add(2);
+                i += 1;
+            }
+            b'\r' => {
+                len = len.saturating_add(4); // "<br>"
+                i += if bytes.get(i + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
+            }
+            b'\n' => {
+                len = len.saturating_add(4); // "<br>"
+                i += 1;
+            }
+            _ => {
+                len = len.saturating_add(1);
+                i += 1;
+            }
+        }
+    }
+    len
 }
 
 fn write_json_string(writer: &mut BoundedCopyWriter, text: &str) -> Result<(), SmartCopyError> {
@@ -627,7 +707,7 @@ pub struct SmartCopyPlan {
     pub row_range: RangeInclusive<u64>,
     pub source_columns: Vec<usize>,
     pub column_names: Vec<String>,
-    pub json_object_keys: Option<Vec<String>>,
+    pub json_object_keys: Option<Arc<[String]>>,
     pub cell_edits: SharedCellEdits,
     pub limit_bytes: usize,
     pub source: SmartCopyRowSource,
@@ -639,11 +719,12 @@ pub struct SmartCopyOutput {
     pub rows_copied: u64,
     pub cols_copied: usize,
     pub format: SmartCopyFormat,
+    pub contains_sql_backslash: bool,
 }
 
 impl SmartCopyOutput {
     pub fn status_message(&self) -> String {
-        if self.rows_copied == 1 && self.cols_copied == 1 {
+        let base = if self.rows_copied == 1 && self.cols_copied == 1 {
             format!("Copied cell as {}.", self.format.label())
         } else {
             format!(
@@ -652,6 +733,13 @@ impl SmartCopyOutput {
                 self.cols_copied,
                 self.format.label()
             )
+        };
+        if self.format == SmartCopyFormat::SqlIn && self.contains_sql_backslash {
+            format!(
+                "{base} ANSI SQL quoting leaves backslashes literal; enable NO_BACKSLASH_ESCAPES in MySQL/MariaDB."
+            )
+        } else {
+            base
         }
     }
 }
@@ -773,8 +861,9 @@ impl SmartCopyPlan {
         if self.source_columns.is_empty() {
             return Err(SmartCopyError::EmptySelection);
         }
-        let mut serializer = SmartCopySerializer::new(
+        let mut serializer = SmartCopySerializer::with_col_count(
             self.format,
+            self.source_columns.len(),
             &self.column_names,
             self.json_object_keys.clone(),
             self.limit_bytes.clamp(1, MAX_COPY_BYTES),
@@ -945,12 +1034,14 @@ impl SmartCopyPlan {
             }
         }
 
+        let contains_sql_backslash = serializer.contains_sql_backslash();
         let text = serializer.finish()?;
         Ok(SmartCopyOutput {
             text,
             rows_copied,
             cols_copied: self.source_columns.len(),
             format: self.format,
+            contains_sql_backslash,
         })
     }
 
@@ -1495,5 +1586,91 @@ mod tests {
         // Width > MAX_TRANSFORMATION_COLUMNS is rejected upfront before allocating column metadata.
         let min_too_wide = SmartCopyPlan::min_serialized_bytes(SmartCopyFormat::Csv, 1, 70_000);
         assert!(min_too_wide >= 69_999);
+    }
+
+    #[test]
+    fn escaped_header_preflight_rejects_before_cloning_and_sql_in_flags_backslashes() {
+        let dir = tempfile::tempdir().unwrap();
+        // 900 quotes in a header: raw is 900 bytes (< 1024), but JSON-escaped is > 1800 bytes.
+        let quotes_header = "\"".repeat(900);
+        let pipes_header = "|".repeat(600);
+        let csv = format!(
+            "\"{}\",\"{}\"\n\"\\\\') OR 1=1 -- \",ok\n",
+            quotes_header.replace('"', "\"\""),
+            pipes_header
+        );
+        let path = dir.path().join("escapable_header.csv");
+        fs::write(&path, csv).unwrap();
+
+        let mut doc = Document::open(
+            &path,
+            OpenOptions {
+                delimiter: Some(b','),
+                header_mode: HeaderMode::FirstRow,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !doc.progress.done {
+            doc.poll().unwrap();
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // JSON preflight must reject before allocating/cloning keys when escaped header > limit.
+        doc.set_cell_range(DisplayCellCoord::new(0, 0), DisplayCellCoord::new(0, 0));
+        let json_err = doc
+            .prepare_smart_copy(SmartCopyFormat::Json, 1024)
+            .err()
+            .expect("900-quote JSON header must fail preflight under 1024-byte cap");
+        assert!(matches!(
+            json_err,
+            SmartCopyError::ExceedsLimit { limit_bytes: 1024 }
+        ));
+
+        // Markdown preflight must reject before allocating/cloning header names when escaped > limit.
+        doc.set_cell_range(DisplayCellCoord::new(0, 1), DisplayCellCoord::new(0, 1));
+        let md_err = doc
+            .prepare_smart_copy(SmartCopyFormat::Markdown, 1024)
+            .err()
+            .expect("600-pipe Markdown header must fail preflight under 1024-byte cap");
+        assert!(matches!(
+            md_err,
+            SmartCopyError::ExceedsLimit { limit_bytes: 1024 }
+        ));
+
+        // SQL IN keeps ANSI SQL quoting and surfaces a backslash warning in status_message().
+        doc.set_cell_range(DisplayCellCoord::new(0, 0), DisplayCellCoord::new(0, 0));
+        let sql_plan = doc
+            .prepare_smart_copy(SmartCopyFormat::SqlIn, MAX_COPY_BYTES)
+            .expect("SQL IN ignores huge headers without cloning them");
+        assert!(
+            sql_plan.column_names.is_empty(),
+            "non-header formats must not clone headers"
+        );
+        let sql_out = sql_plan
+            .execute(&AtomicBool::new(false))
+            .expect("SQL IN executes");
+        assert!(sql_out.contains_sql_backslash);
+        assert!(
+            sql_out.status_message().contains("NO_BACKSLASH_ESCAPES"),
+            "SQL IN with backslashes must warn about MySQL NO_BACKSLASH_ESCAPES: {}",
+            sql_out.status_message()
+        );
+
+        doc.set_cell_range(DisplayCellCoord::new(0, 1), DisplayCellCoord::new(0, 1));
+        let clean_sql_out = doc
+            .prepare_smart_copy(SmartCopyFormat::SqlIn, MAX_COPY_BYTES)
+            .unwrap()
+            .execute(&AtomicBool::new(false))
+            .unwrap();
+        assert!(!clean_sql_out.contains_sql_backslash);
+        assert!(
+            !clean_sql_out
+                .status_message()
+                .contains("NO_BACKSLASH_ESCAPES"),
+            "SQL IN without backslashes should keep normal status message"
+        );
     }
 }
