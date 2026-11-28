@@ -48,7 +48,8 @@ use gpui_kit::{
         ActiveTheme, Disableable, Root, Sizable, Size, Theme, ThemeMode, WindowExt,
         button::{Button, ButtonVariants},
         input::{
-            IndentInline, Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState,
+            Copy as InputCopy, Cut as InputCut, IndentInline, Input, InputEvent, InputState,
+            OutdentInline, Textarea, TextareaState,
         },
         menu::{PopupMenu, PopupMenuItem},
         table::{DataTable, TableEvent, TableState},
@@ -2262,6 +2263,7 @@ impl QuarryWindow {
         let instance_id = plan.instance_id;
         let view_revision = plan.view_revision;
         let edit_revision = plan.edit_revision;
+        let header_revision = plan.header_revision;
         let rows = plan.row_count();
         let cols = plan.col_count();
         self.set_message(
@@ -2297,6 +2299,7 @@ impl QuarryWindow {
                     instance_id,
                     view_revision,
                     edit_revision,
+                    header_revision,
                 );
                 if !fresh {
                     this.set_message(
@@ -6728,6 +6731,12 @@ impl Render for QuarryWindow {
             .text_size(px(13.))
             .track_focus(&self.focus_handle)
             .key_context(QUARRY_KEY_CONTEXT)
+            .capture_action(cx.listener(|_, _: &InputCopy, _, _| {
+                bump_clipboard_generation();
+            }))
+            .capture_action(cx.listener(|_, _: &InputCut, _, _| {
+                bump_clipboard_generation();
+            }))
             .drag_over::<ExternalPaths>(|style, _, _, cx| {
                 style.border_2().border_color(cx.theme().primary)
             })

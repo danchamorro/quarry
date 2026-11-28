@@ -374,6 +374,7 @@ pub struct Document {
     pub column_selection_anchor: Option<usize>,
     pub headers: Vec<String>,
     pub header_renames: Arc<BTreeMap<usize, Arc<String>>>,
+    pub header_revision: u64,
     pub header_edit: Option<HeaderEdit>,
     pub cell_edits: SharedCellEdits,
     pub edit_revision: u64,
@@ -689,6 +690,7 @@ impl Document {
             column_selection_anchor: None,
             headers,
             header_renames: Arc::default(),
+            header_revision: 0,
             header_edit: None,
             cell_edits: Arc::default(),
             edit_revision: 0,
@@ -2816,6 +2818,7 @@ impl Document {
         self.progress.columns_found = snap.maximum_width;
         if let Some(header_row) = committed_header_row {
             self.live_watch_header_row = Some(header_row);
+            self.header_revision = self.header_revision.wrapping_add(1);
             self.apply_indexed_width(snap.maximum_width);
             self.refresh_column_headers();
         } else {
@@ -5506,6 +5509,7 @@ impl Document {
                 } else {
                     Arc::make_mut(&mut self.header_renames).remove(&column);
                 }
+                self.header_revision = self.header_revision.wrapping_add(1);
                 self.refresh_column_headers();
             }
             EditTarget::Cell(row, column) => {
@@ -5535,7 +5539,10 @@ impl Document {
         }
         self.header_edit = None;
         self.whitespace.invalidate();
-        self.header_renames = Arc::default();
+        if !self.header_renames.is_empty() {
+            self.header_renames = Arc::default();
+            self.header_revision = self.header_revision.wrapping_add(1);
+        }
         self.refresh_column_headers();
     }
 
@@ -6910,6 +6917,7 @@ impl Document {
             instance_id: self.instance_id,
             view_revision: self.view_revision,
             edit_revision: self.edit_revision,
+            header_revision: self.header_revision,
             format,
             row_range,
             source_columns,

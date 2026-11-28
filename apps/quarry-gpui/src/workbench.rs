@@ -2506,8 +2506,8 @@ impl WorkbenchController {
     }
 
     /// Confirms that the active document in `window` still matches the `SmartCopyPlan`'s
-    /// identity, `view_revision`, and `edit_revision` before writing background copy output
-    /// to the system clipboard.
+    /// identity, `view_revision`, `edit_revision`, and `header_revision` before writing
+    /// background copy output to the system clipboard.
     pub fn verify_smart_copy_fresh(
         &self,
         window: WindowId,
@@ -2515,6 +2515,7 @@ impl WorkbenchController {
         instance_id: u64,
         view_revision: u64,
         edit_revision: u64,
+        header_revision: u64,
     ) -> bool {
         let Some(doc) = self.active_document(window) else {
             return false;
@@ -2523,6 +2524,7 @@ impl WorkbenchController {
             && doc.instance_id == instance_id
             && doc.view_revision == view_revision
             && doc.edit_revision == edit_revision
+            && doc.header_revision == header_revision
             && !doc.source_changed
     }
 

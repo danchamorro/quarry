@@ -622,6 +622,7 @@ pub struct SmartCopyPlan {
     pub instance_id: u64,
     pub view_revision: u64,
     pub edit_revision: u64,
+    pub header_revision: u64,
     pub format: SmartCopyFormat,
     pub row_range: RangeInclusive<u64>,
     pub source_columns: Vec<usize>,
