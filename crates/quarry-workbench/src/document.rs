@@ -3366,14 +3366,15 @@ impl Document {
                             let _ = self.schedule_filter_buffer(self.filter_viewport_start);
                         }
                     } else {
-                        self.filter_query = None;
-                        self.filter_index = None;
-                        self.filter_index_tag = None;
-                        self.filter_progress = None;
-                        self.filtered_rows.clear();
-                        self.filtered_rows_tag = None;
-                    }
-                    return Err(self.diagnostic_error(error));
+            self.filter_query = None;
+            self.filter_index = None;
+            self.filter_index_tag = None;
+            self.filter_progress = None;
+            self.filtered_rows.clear();
+            self.filtered_rows_tag = None;
+            self.bump_view_revision();
+        }
+        return Err(self.diagnostic_error(error));
                 }
             };
             self.live_watch_filter_attach = Some(attach_job);
@@ -3466,6 +3467,7 @@ impl Document {
                     self.filter_progress = None;
                     self.filtered_rows.clear();
                     self.filtered_rows_tag = None;
+                    self.bump_view_revision();
                 }
                 return Err(self.diagnostic_error(error));
             }
@@ -3845,6 +3847,7 @@ impl Document {
                 self.filtered_rows_tag = None;
                 self.filter_viewport_start = 0;
                 self.filter_buffer_start = 0;
+                self.bump_view_revision();
                 Err(self.diagnostic_error(error))
             }
         }
@@ -6673,22 +6676,35 @@ impl Document {
     }
 
     /// Returns the raw, non-truncated UTF-8 header string for `source_col` when the document has
-    /// real headers (`has_header`), or `None` when headers are absent (`HeaderMode::NoHeader`),
-    /// ragged/missing, or not valid UTF-8.
-    pub fn raw_header_for_smart_copy(&self, source_col: usize) -> Option<String> {
+    /// real headers (`has_header`):
+    /// - `Ok(None)` when headers are absent (`HeaderMode::NoHeader`) or the header row is ragged
+    ///   (missing this column).
+    /// - `Ok(Some(header))` when the header is valid UTF-8 (including committed renames).
+    /// - `Err(SmartCopyError::InvalidHeaderUtf8 { .. })` when raw header bytes are malformed UTF-8.
+    pub fn raw_header_for_smart_copy(
+        &self,
+        source_col: usize,
+    ) -> Result<Option<String>, SmartCopyError> {
         if !self.session.dialect.has_header {
-            return None;
+            return Ok(None);
         }
         if let Some(renamed) = self.header_renames.get(&source_col) {
-            return Some(renamed.as_str().to_owned());
+            return Ok(Some(renamed.as_str().to_owned()));
         }
-        let raw_bytes = self
+        let Some(raw_bytes) = self
             .live_watch_header_row
             .as_ref()
             .or_else(|| self.session.section_header_row())
             .or_else(|| self.session.first_rows.first())
-            .and_then(|row| row.fields.get(source_col))?;
-        std::str::from_utf8(raw_bytes).ok().map(str::to_owned)
+            .and_then(|row| row.fields.get(source_col))
+        else {
+            return Ok(None);
+        };
+        std::str::from_utf8(raw_bytes)
+            .map(|text| Some(text.to_owned()))
+            .map_err(|_| SmartCopyError::InvalidHeaderUtf8 {
+                column_index: source_col,
+            })
     }
 
     /// Resolves the effective display-space range for Smart Copy (`Copy Range / Smart Copy`).
@@ -6768,10 +6784,15 @@ impl Document {
             return Err(SmartCopyError::EmptySelection);
         }
 
-        let raw_headers: Vec<Option<String>> = source_columns
-            .iter()
-            .map(|&col| self.raw_header_for_smart_copy(col))
-            .collect();
+        let header_dependent = matches!(format, SmartCopyFormat::Json | SmartCopyFormat::Markdown);
+        let mut raw_headers: Vec<Option<String>> = Vec::with_capacity(source_columns.len());
+        for &col in &source_columns {
+            match self.raw_header_for_smart_copy(col) {
+                Ok(header) => raw_headers.push(header),
+                Err(err) if header_dependent => return Err(err),
+                Err(_) => raw_headers.push(None),
+            }
+        }
         let json_object_keys =
             resolve_json_object_keys(self.session.dialect.has_header, &raw_headers);
         let column_names: Vec<String> = source_columns

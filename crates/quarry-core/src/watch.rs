@@ -953,6 +953,67 @@ impl LiveWatchReader {
             self.shared.max_record_bytes,
         )
     }
+
+    /// Streams committed rows one record at a time from the pinned open descriptor, checking
+    /// `cancel` between every chunk and record with O(1) record RAM.
+    pub fn visit_rows_cancellable<E>(
+        &self,
+        start: u64,
+        count: u64,
+        cancel: &AtomicBool,
+        on_row: impl FnMut(u64, &[std::borrow::Cow<'_, [u8]>]) -> Result<(), E>,
+    ) -> Result<u64, crate::VisitRowsError<E>> {
+        let index = self.shared.index.read().unwrap().clone();
+        let committed_end = index.committed_record_end();
+        crate::visit_rows_from_open_file(
+            &self.shared.open_file,
+            self.shared.delimiter,
+            &index,
+            start,
+            count,
+            self.shared.max_record_bytes,
+            self.shared.encoding,
+            committed_end,
+            true,
+            true,
+            cancel,
+            on_row,
+        )
+    }
+
+    /// Streams matching filtered rows one record at a time from the pinned open descriptor,
+    /// checking `cancel` between every chunk and scanned record with O(1) record RAM.
+    pub fn visit_filtered_rows_cancellable<E>(
+        &self,
+        start_match: u64,
+        count: u64,
+        cancel: &AtomicBool,
+        on_match: impl FnMut(u64, u64, &[std::borrow::Cow<'_, [u8]>]) -> Result<(), E>,
+    ) -> Result<u64, crate::VisitRowsError<E>> {
+        let (committed_end, filter_index) = {
+            let index_guard = self.shared.index.read().unwrap();
+            let filter_guard = self.shared.filter.read().unwrap();
+            let committed_end = index_guard.committed_record_end();
+            let filter_index = filter_guard.as_ref().map(|f| f.index.clone());
+            (committed_end, filter_index)
+        };
+        let filter_index = filter_index.ok_or(crate::VisitRowsError::Core(
+            QuarryError::InvalidOption("no active filter is attached to this Live Watch session"),
+        ))?;
+        filter_index.visit_matches_from_file_cancellable(
+            &self.shared.open_file,
+            self.shared.delimiter,
+            self.shared.encoding,
+            committed_end,
+            true,
+            true,
+            start_match,
+            count,
+            self.shared.max_record_bytes,
+            cancel,
+            on_match,
+        )
+    }
 }
 
 /// Active opt-in append-only Live Watch job owned by a clean uncompressed document tab.

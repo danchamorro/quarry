@@ -19,8 +19,20 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
+
+/// Process-wide monotonic clipboard generation shared across all windows and clipboard writers
+/// so a slower background Smart Copy can never overwrite a newer explicit copy.
+static GLOBAL_CLIPBOARD_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn bump_clipboard_generation() -> u64 {
+    GLOBAL_CLIPBOARD_GENERATION.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn current_clipboard_generation() -> u64 {
+    GLOBAL_CLIPBOARD_GENERATION.load(Ordering::SeqCst)
+}
 
 #[cfg(target_os = "macos")]
 const APP_ID: &str = "io.github.danchamorro.quarry";
@@ -129,8 +141,10 @@ struct ActiveGridContextMenu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PendingDisplayCursor {
     doc_id: DocumentId,
+    view_revision: u64,
     display_row: usize,
     source_col: usize,
+    range_anchor: Option<DisplayCellCoord>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,6 +259,7 @@ impl QuarryWindow {
                         }
                     }
                     CellInspectorEvent::CopyText { text, label } => {
+                        this.cancel_active_copy();
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                         this.set_message(AppMessage::status(*label), cx);
                     }
@@ -442,17 +457,22 @@ impl QuarryWindow {
                         });
                         if resolved.is_some() {
                             this.pending_display_cursor = None;
-                        } else if let (Some(doc_id), Some(source_col)) = (
+                        } else if let (Some(doc_id), Some(view_revision), Some(source_col)) = (
                             this.controller
                                 .read(cx)
                                 .scheduler()
                                 .active_document(this.window_id),
+                            this.controller
+                                .read(cx)
+                                .active_view_revision(this.window_id),
                             source_col,
                         ) {
                             this.pending_display_cursor = Some(PendingDisplayCursor {
                                 doc_id,
+                                view_revision,
                                 display_row: *row,
                                 source_col,
+                                range_anchor: None,
                             });
                         }
                     }
@@ -798,21 +818,38 @@ impl QuarryWindow {
                 }
             }
             if let Some(pending) = self.pending_display_cursor {
-                if pending.doc_id != info.document_id {
+                let current_view_rev = self.controller.read(cx).active_view_revision(self.window_id);
+                if pending.doc_id != info.document_id || current_view_rev != Some(pending.view_revision) {
                     self.pending_display_cursor = None;
                 } else if let Some(display_col_idx) = info
                     .shown_columns
                     .iter()
                     .position(|&col| col == pending.source_col)
                 {
-                    let resolved = self.controller.update(cx, |controller, cx| {
-                        controller.select_display_cell_active(
-                            self.window_id,
-                            pending.display_row,
-                            display_col_idx,
-                            cx,
-                        )
-                    });
+                    let resolved = if let Some(anchor) = pending.range_anchor {
+                        self.controller
+                            .update(cx, |controller, cx| {
+                                controller.extend_display_selection_active(
+                                    self.window_id,
+                                    anchor,
+                                    DisplayCellCoord::new(
+                                        pending.display_row as u64,
+                                        display_col_idx,
+                                    ),
+                                    cx,
+                                )
+                            })
+                            .and_then(|(_, resolved)| resolved)
+                    } else {
+                        self.controller.update(cx, |controller, cx| {
+                            controller.select_display_cell_active(
+                                self.window_id,
+                                pending.display_row,
+                                display_col_idx,
+                                cx,
+                            )
+                        })
+                    };
                     if resolved.is_some() {
                         self.pending_display_cursor = None;
                         let table_col = display_col_idx + 1;
@@ -2120,7 +2157,7 @@ impl QuarryWindow {
             cancel.store(true, Ordering::Relaxed);
         }
         self.active_copy_task = None;
-        self.copy_generation = self.copy_generation.wrapping_add(1);
+        self.copy_generation = bump_clipboard_generation();
         had
     }
 
@@ -2189,8 +2226,9 @@ impl QuarryWindow {
             let cancel = AtomicBool::new(false);
             match plan.execute(&cancel) {
                 Ok(output) => {
+                    let status = output.status_message();
                     cx.write_to_clipboard(ClipboardItem::new_string(output.text));
-                    self.set_message(AppMessage::status(output.status_message()), cx);
+                    self.set_message(AppMessage::status(status), cx);
                 }
                 Err(error) => {
                     // Never touch the system clipboard on failure.
@@ -2224,7 +2262,7 @@ impl QuarryWindow {
                 .spawn(async move { plan.execute(&worker_cancel) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.copy_generation != copy_gen {
+                if this.copy_generation != copy_gen || current_clipboard_generation() != copy_gen {
                     return;
                 }
                 this.active_copy_cancel = None;
@@ -2245,8 +2283,9 @@ impl QuarryWindow {
                 }
                 match result {
                     Ok(output) => {
+                        let status = output.status_message();
                         cx.write_to_clipboard(ClipboardItem::new_string(output.text));
-                        this.set_message(AppMessage::status(output.status_message()), cx);
+                        this.set_message(AppMessage::status(status), cx);
                     }
                     Err(SmartCopyError::Cancelled) => {
                         this.set_message(AppMessage::status("Copy cancelled."), cx);
@@ -2608,6 +2647,7 @@ impl QuarryWindow {
             .read(cx)
             .scheduler()
             .active_document(self.window_id);
+        let view_revision = self.controller.read(cx).active_view_revision(self.window_id);
         let source_col = self
             .controller
             .read(cx)
@@ -2620,14 +2660,18 @@ impl QuarryWindow {
         if resolved.is_some() {
             self.pending_display_cursor = None;
         } else {
-            self.pending_display_cursor =
-                active_doc
-                    .zip(source_col)
-                    .map(|(doc_id, source_col)| PendingDisplayCursor {
+            self.pending_display_cursor = match (active_doc, view_revision, source_col) {
+                (Some(doc_id), Some(view_revision), Some(source_col)) => {
+                    Some(PendingDisplayCursor {
                         doc_id,
+                        view_revision,
                         display_row: target_row,
                         source_col,
-                    });
+                        range_anchor: None,
+                    })
+                }
+                _ => None,
+            };
         }
         self.with_suppressed_table_selection(cx, |this, cx| {
             this.table.update(cx, |table, cx| {
@@ -2686,6 +2730,7 @@ impl QuarryWindow {
             .read(cx)
             .scheduler()
             .active_document(self.window_id);
+        let view_revision = self.controller.read(cx).active_view_revision(self.window_id);
         let source_col = self
             .controller
             .read(cx)
@@ -2703,14 +2748,18 @@ impl QuarryWindow {
         if outcome.is_some_and(|(_, resolved)| resolved.is_some()) {
             self.pending_display_cursor = None;
         } else {
-            self.pending_display_cursor =
-                active_doc
-                    .zip(source_col)
-                    .map(|(doc_id, source_col)| PendingDisplayCursor {
+            self.pending_display_cursor = match (active_doc, view_revision, source_col) {
+                (Some(doc_id), Some(view_revision), Some(source_col)) => {
+                    Some(PendingDisplayCursor {
                         doc_id,
+                        view_revision,
                         display_row: active.0,
                         source_col,
-                    });
+                        range_anchor: Some(DisplayCellCoord::new(anchor.0 as u64, anchor.1)),
+                    })
+                }
+                _ => None,
+            };
         }
         self.with_suppressed_table_selection(cx, |this, cx| {
             this.table.update(cx, |table, cx| {
@@ -3668,6 +3717,7 @@ impl QuarryWindow {
                             .update(cx, |c, _| c.copy_row_active(this.window_id, source_row))
                         {
                             Ok(text) => {
+                                this.cancel_active_copy();
                                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                                 this.set_message(AppMessage::status("Copied row."), cx);
                             }
@@ -3785,6 +3835,7 @@ impl QuarryWindow {
                                 c.copy_cell_active(this.window_id, source_row, source_col)
                             }) {
                                 Ok(text) => {
+                                    this.cancel_active_copy();
                                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                                     this.set_message(AppMessage::status("Copied cell."), cx);
                                 }
@@ -3799,6 +3850,14 @@ impl QuarryWindow {
                     PopupMenuItem::new("Inspect Cell").on_click(move |_, window, cx| {
                         let _ = w_inspect.update(cx, |this, cx| {
                             this.close_grid_context_menu(cx);
+                            this.controller.update(cx, |controller, cx| {
+                                controller.set_cell_selection_preserving_range(
+                                    this.window_id,
+                                    source_row,
+                                    source_col,
+                                    cx,
+                                );
+                            });
                             this.cell_inspector
                                 .update(cx, |inspector, cx| inspector.open_and_focus(window, cx));
                         });

@@ -84,9 +84,10 @@ pub use selection::{
     SelectionModifiers, select_column, selected_split_column, validated_column_selection,
 };
 pub use smart_copy::{
-    COPY_STREAM_CHUNK_ROWS, DisplayCellCoord, DisplayCellRange, SMART_COPY_SYNC_MAX_ROWS,
-    SmartCopyCell, SmartCopyError, SmartCopyFormat, SmartCopyJob, SmartCopyOutput, SmartCopyPlan,
-    SmartCopyRowSource, SmartCopySerializer, resolve_json_object_keys,
+    COPY_STREAM_CHUNK_ROWS, DisplayCellCoord, DisplayCellRange, SMART_COPY_SYNC_MAX_BYTES,
+    SMART_COPY_SYNC_MAX_ROWS, SmartCopyCell, SmartCopyError, SmartCopyFormat, SmartCopyJob,
+    SmartCopyOutput, SmartCopyPlan, SmartCopyRowSource, SmartCopySerializer,
+    resolve_json_object_keys,
 };
 pub use tab::{
     DelimiterMode, FilterRuleDraft, TabCloseState, WorkbenchTab, filter_predicate_from_rule,

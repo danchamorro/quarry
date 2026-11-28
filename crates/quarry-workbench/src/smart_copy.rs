@@ -13,7 +13,9 @@
 
 use crate::history::SharedCellEdits;
 use crate::{DocumentId, MAX_COPY_BYTES};
-use quarry_core::{FilterIndex, FilterMatch, LiveWatchReader, Row, Session, StructuralIndex};
+use quarry_core::{
+    FilterIndex, FilterMatch, LiveWatchReader, Row, Session, StructuralIndex, VisitRowsError,
+};
 use std::collections::HashSet;
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -27,6 +29,10 @@ pub const COPY_STREAM_CHUNK_ROWS: usize = 512;
 /// In-memory row threshold below which an already-buffered Smart Copy can execute
 /// synchronously without spawning a background worker.
 pub const SMART_COPY_SYNC_MAX_ROWS: u64 = 64;
+
+/// Maximum raw input bytes across selected buffered cells for synchronous inline Smart Copy;
+/// larger selections run on the cancellable background worker so UI input stays responsive.
+pub const SMART_COPY_SYNC_MAX_BYTES: usize = 64 * 1024;
 
 /// 0-based coordinate in visible display space:
 /// - `row` indexes visible data rows (`0..grid_total_rows()` — filtered ordinals when a
@@ -143,6 +149,9 @@ pub enum SmartCopyError {
         display_row: u64,
         column_name: String,
     },
+    InvalidHeaderUtf8 {
+        column_index: usize,
+    },
     ExceedsLimit {
         limit_bytes: usize,
     },
@@ -163,6 +172,11 @@ impl fmt::Display for SmartCopyError {
                 "Cannot copy: cell at visible row {}, column \"{}\" contains invalid UTF-8.",
                 display_row.saturating_add(1),
                 column_name,
+            ),
+            Self::InvalidHeaderUtf8 { column_index } => write!(
+                f,
+                "Cannot copy: header for file column {} contains invalid UTF-8.",
+                column_index.saturating_add(1),
             ),
             Self::ExceedsLimit { limit_bytes } => {
                 let mib = *limit_bytes as f64 / (1024.0 * 1024.0);
@@ -653,16 +667,59 @@ impl SmartCopyPlan {
         self.source_columns.len()
     }
 
-    /// Returns `true` when the plan reads only from already-buffered rows and is small enough
-    /// to run inline without spawning a background task.
+    /// Returns `true` when the plan reads only from already-buffered rows and both row count and
+    /// raw selected-cell bytes stay small enough to run inline without blocking UI input or Escape.
     pub fn is_fast_in_memory(&self) -> bool {
-        matches!(
-            self.source,
-            SmartCopyRowSource::Buffered { .. } | SmartCopyRowSource::FilteredBuffered { .. }
-        ) && self.row_count() <= SMART_COPY_SYNC_MAX_ROWS
+        if self.row_count() > SMART_COPY_SYNC_MAX_ROWS {
+            return false;
+        }
+        let mut total_bytes = 0usize;
+        match &self.source {
+            SmartCopyRowSource::Buffered {
+                rows,
+                start_display_row,
+                data_start,
+            } => {
+                for (idx, row) in rows.iter().enumerate() {
+                    let source_row =
+                        data_start.saturating_add(start_display_row.saturating_add(idx as u64));
+                    for &col in &self.source_columns {
+                        let cell_len = self
+                            .cell_edits
+                            .get(&(source_row, col))
+                            .map(|b| b.len())
+                            .or_else(|| row.fields.get(col).map(Vec::len))
+                            .unwrap_or(0);
+                        total_bytes = total_bytes.saturating_add(cell_len);
+                        if total_bytes > SMART_COPY_SYNC_MAX_BYTES {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            SmartCopyRowSource::FilteredBuffered { rows, .. } => {
+                for matched in rows {
+                    for &col in &self.source_columns {
+                        let cell_len = self
+                            .cell_edits
+                            .get(&(matched.row, col))
+                            .map(|b| b.len())
+                            .or_else(|| matched.fields.get(col).map(Vec::len))
+                            .unwrap_or(0);
+                        total_bytes = total_bytes.saturating_add(cell_len);
+                        if total_bytes > SMART_COPY_SYNC_MAX_BYTES {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
-    /// Executes the streaming copy plan, checking `cancel` between chunks and rows,
+    /// Executes the streaming copy plan, checking `cancel` between every chunk and record,
     /// validating UTF-8 on every selected cell, and enforcing `limit_bytes` after escaping.
     pub fn execute(&self, cancel: &AtomicBool) -> Result<SmartCopyOutput, SmartCopyError> {
         if self.source_columns.is_empty() {
@@ -677,8 +734,15 @@ impl SmartCopyPlan {
 
         let start_row = *self.row_range.start();
         let end_row = *self.row_range.end();
+        let expected_rows = self.row_count();
         let mut cursor = start_row;
         let mut rows_copied = 0u64;
+
+        let map_visit_err = |err: VisitRowsError<SmartCopyError>| match err {
+            VisitRowsError::Cancelled => SmartCopyError::Cancelled,
+            VisitRowsError::Visitor(copy_err) => copy_err,
+            VisitRowsError::Core(core_err) => SmartCopyError::Io(core_err.to_string()),
+        };
 
         match &self.source {
             SmartCopyRowSource::Buffered {
@@ -747,116 +811,88 @@ impl SmartCopyPlan {
                 index,
                 data_start,
             } => {
-                while cursor <= end_row {
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err(SmartCopyError::Cancelled);
-                    }
-                    let remaining = end_row.saturating_sub(cursor).saturating_add(1);
-                    let chunk_len = remaining.min(COPY_STREAM_CHUNK_ROWS as u64) as usize;
-                    let source_start = data_start.saturating_add(cursor);
-                    let rows = session
-                        .read_rows(index, source_start, chunk_len)
-                        .map_err(|err| SmartCopyError::Io(err.to_string()))?;
-                    if rows.len() < chunk_len {
-                        return Err(SmartCopyError::RowsUnavailable(
-                            "Selected rows could not be read from the source file.".into(),
-                        ));
-                    }
-                    for (idx, row) in rows.iter().enumerate() {
-                        if cancel.load(Ordering::Relaxed) {
-                            return Err(SmartCopyError::Cancelled);
-                        }
-                        let disp_row = cursor.saturating_add(idx as u64);
-                        let source_row = source_start.saturating_add(idx as u64);
-                        self.emit_row(&mut serializer, disp_row, source_row, &row.fields)?;
-                        rows_copied += 1;
-                    }
-                    cursor = cursor.saturating_add(chunk_len as u64);
+                let source_start = data_start.saturating_add(start_row);
+                let visited = session
+                    .visit_rows_cancellable(
+                        index,
+                        source_start,
+                        expected_rows,
+                        cancel,
+                        |source_row, fields| {
+                            let disp_row = source_row.saturating_sub(*data_start);
+                            self.emit_row(&mut serializer, disp_row, source_row, fields)?;
+                            rows_copied += 1;
+                            Ok(())
+                        },
+                    )
+                    .map_err(map_visit_err)?;
+                if visited < expected_rows {
+                    return Err(SmartCopyError::RowsUnavailable(
+                        "Selected rows could not be read from the source file.".into(),
+                    ));
                 }
             }
             SmartCopyRowSource::FilteredIndexed {
                 session,
                 filter_index,
             } => {
-                while cursor <= end_row {
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err(SmartCopyError::Cancelled);
-                    }
-                    let remaining = end_row.saturating_sub(cursor).saturating_add(1);
-                    let chunk_len = remaining.min(COPY_STREAM_CHUNK_ROWS as u64) as usize;
-                    let matches = session
-                        .read_filtered_rows(filter_index, cursor, chunk_len)
-                        .map_err(|err| SmartCopyError::Io(err.to_string()))?;
-                    if matches.len() < chunk_len {
-                        return Err(SmartCopyError::RowsUnavailable(
-                            "Selected filtered rows could not be read from the filter index."
-                                .into(),
-                        ));
-                    }
-                    for (idx, matched) in matches.iter().enumerate() {
-                        if cancel.load(Ordering::Relaxed) {
-                            return Err(SmartCopyError::Cancelled);
-                        }
-                        let disp_row = cursor.saturating_add(idx as u64);
-                        self.emit_row(&mut serializer, disp_row, matched.row, &matched.fields)?;
-                        rows_copied += 1;
-                    }
-                    cursor = cursor.saturating_add(chunk_len as u64);
+                let visited = session
+                    .visit_filtered_rows_cancellable(
+                        filter_index,
+                        start_row,
+                        expected_rows,
+                        cancel,
+                        |match_ordinal, source_row, fields| {
+                            self.emit_row(&mut serializer, match_ordinal, source_row, fields)?;
+                            rows_copied += 1;
+                            Ok(())
+                        },
+                    )
+                    .map_err(map_visit_err)?;
+                if visited < expected_rows {
+                    return Err(SmartCopyError::RowsUnavailable(
+                        "Selected filtered rows could not be read from the filter index.".into(),
+                    ));
                 }
             }
             SmartCopyRowSource::LiveWatchStatic { reader, data_start } => {
-                while cursor <= end_row {
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err(SmartCopyError::Cancelled);
-                    }
-                    let remaining = end_row.saturating_sub(cursor).saturating_add(1);
-                    let chunk_len = remaining.min(COPY_STREAM_CHUNK_ROWS as u64) as usize;
-                    let source_start = data_start.saturating_add(cursor);
-                    let rows = reader
-                        .read_rows(source_start, chunk_len)
-                        .map_err(|err| SmartCopyError::Io(err.to_string()))?;
-                    if rows.len() < chunk_len {
-                        return Err(SmartCopyError::RowsUnavailable(
-                            "Selected rows could not be read from the watched file.".into(),
-                        ));
-                    }
-                    for (idx, row) in rows.iter().enumerate() {
-                        if cancel.load(Ordering::Relaxed) {
-                            return Err(SmartCopyError::Cancelled);
-                        }
-                        let disp_row = cursor.saturating_add(idx as u64);
-                        let source_row = source_start.saturating_add(idx as u64);
-                        self.emit_row(&mut serializer, disp_row, source_row, &row.fields)?;
-                        rows_copied += 1;
-                    }
-                    cursor = cursor.saturating_add(chunk_len as u64);
+                let source_start = data_start.saturating_add(start_row);
+                let visited = reader
+                    .visit_rows_cancellable(
+                        source_start,
+                        expected_rows,
+                        cancel,
+                        |source_row, fields| {
+                            let disp_row = source_row.saturating_sub(*data_start);
+                            self.emit_row(&mut serializer, disp_row, source_row, fields)?;
+                            rows_copied += 1;
+                            Ok(())
+                        },
+                    )
+                    .map_err(map_visit_err)?;
+                if visited < expected_rows {
+                    return Err(SmartCopyError::RowsUnavailable(
+                        "Selected rows could not be read from the watched file.".into(),
+                    ));
                 }
             }
             SmartCopyRowSource::LiveWatchFiltered { reader } => {
-                while cursor <= end_row {
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err(SmartCopyError::Cancelled);
-                    }
-                    let remaining = end_row.saturating_sub(cursor).saturating_add(1);
-                    let chunk_len = remaining.min(COPY_STREAM_CHUNK_ROWS as u64) as usize;
-                    let matches = reader
-                        .read_filtered_rows(cursor, chunk_len)
-                        .map_err(|err| SmartCopyError::Io(err.to_string()))?;
-                    if matches.len() < chunk_len {
-                        return Err(SmartCopyError::RowsUnavailable(
-                            "Selected filtered rows could not be read from the watched file."
-                                .into(),
-                        ));
-                    }
-                    for (idx, matched) in matches.iter().enumerate() {
-                        if cancel.load(Ordering::Relaxed) {
-                            return Err(SmartCopyError::Cancelled);
-                        }
-                        let disp_row = cursor.saturating_add(idx as u64);
-                        self.emit_row(&mut serializer, disp_row, matched.row, &matched.fields)?;
-                        rows_copied += 1;
-                    }
-                    cursor = cursor.saturating_add(chunk_len as u64);
+                let visited = reader
+                    .visit_filtered_rows_cancellable(
+                        start_row,
+                        expected_rows,
+                        cancel,
+                        |match_ordinal, source_row, fields| {
+                            self.emit_row(&mut serializer, match_ordinal, source_row, fields)?;
+                            rows_copied += 1;
+                            Ok(())
+                        },
+                    )
+                    .map_err(map_visit_err)?;
+                if visited < expected_rows {
+                    return Err(SmartCopyError::RowsUnavailable(
+                        "Selected filtered rows could not be read from the watched file.".into(),
+                    ));
                 }
             }
         }
@@ -870,12 +906,12 @@ impl SmartCopyPlan {
         })
     }
 
-    fn emit_row(
+    fn emit_row<F: AsRef<[u8]>>(
         &self,
         serializer: &mut SmartCopySerializer,
         display_row: u64,
         source_row: u64,
-        source_fields: &[Vec<u8>],
+        source_fields: &[F],
     ) -> Result<(), SmartCopyError> {
         let mut cells = Vec::with_capacity(self.source_columns.len());
         for (shown_idx, &source_col) in self.source_columns.iter().enumerate() {
@@ -883,7 +919,7 @@ impl SmartCopyPlan {
                 .cell_edits
                 .get(&(source_row, source_col))
                 .map(|bytes| bytes.as_slice());
-            let raw_opt = edited.or_else(|| source_fields.get(source_col).map(Vec::as_slice));
+            let raw_opt = edited.or_else(|| source_fields.get(source_col).map(AsRef::as_ref));
             match raw_opt {
                 None => cells.push(SmartCopyCell::Absent),
                 Some(raw) => {

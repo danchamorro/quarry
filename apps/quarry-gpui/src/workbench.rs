@@ -2416,6 +2416,30 @@ impl WorkbenchController {
         self.active_document(window)?.active_cell_range()
     }
 
+    pub fn active_view_revision(&self, window: WindowId) -> Option<u64> {
+        Some(self.active_document(window)?.view_revision)
+    }
+
+    /// Targets a single cell for inspection (`CellInspector`) without collapsing an active
+    /// rectangular range selection.
+    pub fn set_cell_selection_preserving_range(
+        &mut self,
+        window: WindowId,
+        source_row: u64,
+        source_col: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(doc) = self.active_document_mut(window) {
+            doc.selection = Some(GridSelection::Cell {
+                row: source_row,
+                column: source_col,
+            });
+            doc.cursor
+                .move_to(CellCoord::new(source_row, source_col), false);
+            cx.notify();
+        }
+    }
+
     /// Extends or sets a display-space rectangular selection (`anchor..=active`) bound to the
     /// active document's `view_revision`. Collapses to a single cell when `anchor == active`.
     pub fn extend_display_selection_active(
@@ -3567,6 +3591,7 @@ impl WorkbenchController {
                 .ok_or_else(|| {
                     "Bookmarked row is outside the scrollable table range.".to_owned()
                 })?;
+            doc.clear_cell_range();
             doc.selection = Some(quarry_workbench::GridSelection::Row { row: local_row });
             doc.cursor.select_row(local_row);
             doc.selected_rows.clear();
@@ -3586,6 +3611,7 @@ impl WorkbenchController {
                 .map_err(|_| "Bookmarked row is outside the scrollable table range.".to_owned())?;
             doc.viewport_start = local_row;
             let _ = doc.load_buffer(local_row);
+            doc.clear_cell_range();
             doc.selection = Some(quarry_workbench::GridSelection::Row { row: local_row });
             doc.cursor.select_row(local_row);
             doc.selected_filtered_rows.clear();

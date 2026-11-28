@@ -7495,7 +7495,7 @@ fn rectangular_selection_smart_copy_contracts_streaming_and_error_preservation(
     let win_id = cx.update(|cx| view.read(cx).window_id);
     cx.update(|cx| {
         controller.update(cx, |c, cx| {
-            c.open_path(win_id, path, OpenOptions::default(), None, cx)
+            c.open_paths(win_id, vec![path], OpenOptions::default(), None, cx)
                 .unwrap();
         });
     });
@@ -7735,7 +7735,9 @@ fn rectangular_selection_smart_copy_contracts_streaming_and_error_preservation(
         "Copy Row must keep existing contract: every actual source field in file order, including hidden columns"
     );
 
-    // 12. Large filtered selection (>64 rows) streams asynchronously through FilterIndex.
+    // 12. Large filtered selection (>64 rows) extending past the viewport buffer:
+    //     let controller sync & filtered page load finish BEFORE pressing Copy to verify
+    //     PendingDisplayCursor preserves the rectangular anchor instead of collapsing it.
     cx.update_window(win.into(), |_, window, cx| {
         controller
             .update(cx, |c, cx| {
@@ -7766,6 +7768,24 @@ fn rectangular_selection_smart_copy_contracts_streaming_and_error_preservation(
     cx.update_window(win.into(), |_, window, cx| {
         view.update(cx, |q, cx| {
             q.apply_display_range((0, 0), (75, 1), window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    // Wait for filtered page read & sync_from_controller to resolve the pending endpoint.
+    wait_for_ui(cx, win, &controller, &view, |q, _, _| {
+        q.pending_display_cursor.is_none()
+    });
+    cx.update(|cx| {
+        let range = controller
+            .read(cx)
+            .active_cell_range(win_id)
+            .expect("resolving pending filtered endpoint must preserve DisplayCellRange");
+        assert_eq!(range.row_count(), 76);
+        assert_eq!(range.col_count(), 2);
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
             q.copy_as_json_action(&CopyAsJson, window, cx);
         });
         window.render_frame(cx);
@@ -7782,11 +7802,40 @@ fn rectangular_selection_smart_copy_contracts_streaming_and_error_preservation(
     assert!(filtered_json.contains("\"id\": \"007_EDITED\""));
     assert!(filtered_json.contains("\"id\": \"0150\""));
     assert!(filtered_json.contains("\"note\": \"note_150\""));
+
+    // 13. Jumping to a bookmark clears the rectangular range so Cmd/Ctrl+C targets the row.
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            let doc = c.active_document_mut(win_id).unwrap();
+            doc.clear_filter().unwrap();
+            let _ = doc.toggle_bookmark_row(5);
+            cx.notify();
+        });
+    });
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| !s.filter_active)
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.apply_display_range((0, 0), (2, 1), window, cx);
+        });
+        controller.update(cx, |c, cx| {
+            c.jump_to_bookmark_active(win_id, 5, cx).unwrap();
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert!(
+            controller.read(cx).active_cell_range(win_id).is_none(),
+            "bookmark jump must clear active DisplayCellRange"
+        );
+    });
 }
 
 #[gpui_kit::test]
 fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut TestAppContext) {
-    use super::menus::{CopyAsCsv, CopyAsJson};
+    use super::menus::{CopyAsCsv, CopyAsJson, CopyAsMarkdown};
 
     let dir = tempfile::tempdir().unwrap();
     let dup_path = dir.path().join("dup_headers.csv");
@@ -7797,7 +7846,7 @@ fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut 
     let win_id = cx.update(|cx| view.read(cx).window_id);
     cx.update(|cx| {
         controller.update(cx, |c, cx| {
-            c.open_path(win_id, dup_path, OpenOptions::default(), None, cx)
+            c.open_paths(win_id, vec![dup_path], OpenOptions::default(), None, cx)
                 .unwrap();
         });
     });
@@ -7825,9 +7874,9 @@ fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut 
     std::fs::write(&bad_path, b"a,b\nok,\xff\xfe\n").unwrap();
     cx.update_window(win.into(), |_, window, cx| {
         controller.update(cx, |c, cx| {
-            let _ = c.open_path(
+            let _ = c.open_paths(
                 win_id,
-                bad_path.clone(),
+                vec![bad_path.clone()],
                 OpenOptions::default(),
                 Some(quarry_core::Encoding::Utf8),
                 cx,
@@ -7853,6 +7902,43 @@ fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut 
         cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
         Some("KEEP_EXISTING"),
         "invalid UTF-8 Smart Copy must preserve the existing clipboard"
+    );
+
+    // Invalid UTF-8 in a selected header must refuse header-dependent formats (Markdown & JSON)
+    // without lossy replacement or silent JSON array fallback, preserving the existing clipboard.
+    let bad_hdr_path = dir.path().join("bad_header_utf8.csv");
+    std::fs::write(&bad_hdr_path, b"id,\xffbad\n007,ok\n").unwrap();
+    cx.update_window(win.into(), |_, window, cx| {
+        controller.update(cx, |c, cx| {
+            let _ = c.open_paths(
+                win_id,
+                vec![bad_hdr_path.clone()],
+                OpenOptions::default(),
+                Some(quarry_core::Encoding::Utf8),
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.filename == "bad_header_utf8.csv" && s.index_done)
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("KEEP_ON_BAD_HEADER".into()));
+        view.update(cx, |q, cx| {
+            q.apply_display_range((0, 0), (0, 1), window, cx);
+            q.copy_as_markdown_action(&CopyAsMarkdown, window, cx);
+            q.copy_as_json_action(&CopyAsJson, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("KEEP_ON_BAD_HEADER"),
+        "invalid UTF-8 header must refuse Markdown and JSON Smart Copy and preserve clipboard"
     );
 }
 
