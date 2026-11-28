@@ -7841,12 +7841,16 @@ fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut 
     let dup_path = dir.path().join("dup_headers.csv");
     std::fs::write(&dup_path, "name,name\n007,alpha\n008,beta\n").unwrap();
 
+    let first_row_opts = OpenOptions {
+        header_mode: HeaderMode::FirstRow,
+        ..OpenOptions::default()
+    };
     let controller = init_test_app(cx);
     let (win, view) = open_test_window(cx, &controller);
     let win_id = cx.update(|cx| view.read(cx).window_id);
     cx.update(|cx| {
         controller.update(cx, |c, cx| {
-            c.open_paths(win_id, vec![dup_path], OpenOptions::default(), None, cx)
+            c.open_paths(win_id, vec![dup_path], first_row_opts, None, cx)
                 .unwrap();
         });
     });
@@ -7874,13 +7878,14 @@ fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut 
     std::fs::write(&bad_path, b"a,b\nok,\xff\xfe\n").unwrap();
     cx.update_window(win.into(), |_, window, cx| {
         controller.update(cx, |c, cx| {
-            let _ = c.open_paths(
+            c.open_paths(
                 win_id,
                 vec![bad_path.clone()],
-                OpenOptions::default(),
+                first_row_opts,
                 Some(quarry_core::Encoding::Utf8),
                 cx,
-            );
+            )
+            .unwrap();
         });
         window.render_frame(cx);
     })
@@ -7910,13 +7915,14 @@ fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut 
     std::fs::write(&bad_hdr_path, b"id,\xffbad\n007,ok\n").unwrap();
     cx.update_window(win.into(), |_, window, cx| {
         controller.update(cx, |c, cx| {
-            let _ = c.open_paths(
+            c.open_paths(
                 win_id,
                 vec![bad_hdr_path.clone()],
-                OpenOptions::default(),
+                first_row_opts,
                 Some(quarry_core::Encoding::Utf8),
                 cx,
-            );
+            )
+            .unwrap();
         });
         window.render_frame(cx);
     })

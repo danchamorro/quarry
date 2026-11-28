@@ -2451,6 +2451,8 @@ impl WorkbenchController {
         cx: &mut Context<Self>,
     ) -> Option<(u64, usize)> {
         let doc = self.active_document_mut(window)?;
+        let prev_range = doc.cell_range;
+        let prev_selection = doc.selection;
         let range = doc.set_cell_range(anchor, active)?;
         if !range.is_multi_cell() {
             doc.clear_cell_range();
@@ -2478,10 +2480,17 @@ impl WorkbenchController {
         } else {
             None
         };
+        let had_competing = doc.selected_row_count() > 0 || !doc.selected_columns.is_empty();
         doc.clear_row_selection();
         doc.selected_columns.clear();
         doc.column_selection_anchor = None;
-        cx.notify();
+        if resolved.is_some()
+            || doc.cell_range != prev_range
+            || doc.selection != prev_selection
+            || had_competing
+        {
+            cx.notify();
+        }
         resolved
     }
 
