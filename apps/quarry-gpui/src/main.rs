@@ -81,6 +81,18 @@ fn clipboard_fingerprint(cx: &App) -> Option<ClipboardFingerprint> {
                 mix_fnv(&mut hash_b, &img.bytes);
                 total_bytes = total_bytes.saturating_add(img.bytes.len());
             }
+            ClipboardEntry::ExternalPaths(paths) => {
+                2u8.hash(&mut hasher_a);
+                paths.paths().len().hash(&mut hasher_a);
+                mix_fnv(&mut hash_b, &[2u8]);
+                for path in paths.paths() {
+                    let bytes = path.as_os_str().as_encoded_bytes();
+                    bytes.len().hash(&mut hasher_a);
+                    bytes.hash(&mut hasher_a);
+                    mix_fnv(&mut hash_b, bytes);
+                    total_bytes = total_bytes.saturating_add(bytes.len());
+                }
+            }
         }
     }
     Some(ClipboardFingerprint {
