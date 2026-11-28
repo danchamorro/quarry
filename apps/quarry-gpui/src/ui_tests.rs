@@ -8006,7 +8006,7 @@ fn shift_click_pointer_route_preserves_range_and_column_click_cancels_pending_ra
     });
 
     // Hide `secret` (source col 1) so shown columns are [id (table col 1), note (table col 2)].
-    cx.update_window(win.into(), |_, window, cx| {
+    cx.update_window(win.into(), |_, _, cx| {
         controller.update(cx, |c, cx| {
             c.active_document_mut(win_id)
                 .unwrap()
@@ -8014,59 +8014,76 @@ fn shift_click_pointer_route_preserves_range_and_column_click_cancels_pending_ra
                 .unwrap();
             cx.notify();
         });
+    })
+    .unwrap();
+    cx.update_window(win.into(), |_, window, cx| {
         window.render_frame(cx);
     })
     .unwrap();
 
-    let click_cell = |window: &mut Window,
-                      cx: &mut App,
+    // Dispatch MouseDown and MouseUp in separate window updates (matching real OS event ticks
+    // where GPUI flushes observers, table events, and renders between press and release).
+    let click_cell = |cx: &mut TestAppContext,
                       table_row: usize,
                       table_col: usize,
                       down_mods: Modifiers,
                       up_mods: Modifiers| {
-        let col_bounds = window.find(("col-header", table_col)).bounds();
-        let row_bounds = window.find(("row", table_row)).bounds();
-        let position = point(col_bounds.center().x, row_bounds.center().y);
-        window.dispatch_event(
-            MouseMoveEvent {
-                position,
-                pressed_button: None,
-                modifiers: down_mods,
-            }
-            .to_platform_input(),
-            cx,
-        );
-        window.dispatch_event(
-            MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: down_mods,
-                click_count: 1,
-                first_mouse: false,
-            }
-            .to_platform_input(),
-            cx,
-        );
-        window.dispatch_event(
-            MouseUpEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: up_mods,
-                click_count: 1,
-            }
-            .to_platform_input(),
-            cx,
-        );
-        window.render_frame(cx);
+        let position = cx
+            .update_window(win.into(), |_, window, cx| {
+                let col_bounds = window.find(("col-header", table_col)).bounds();
+                let row_bounds = window.find(("row", table_row)).bounds();
+                let position = point(col_bounds.center().x, row_bounds.center().y);
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers: down_mods,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    MouseDownEvent {
+                        button: MouseButton::Left,
+                        position,
+                        modifiers: down_mods,
+                        click_count: 1,
+                        first_mouse: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.render_frame(cx);
+                position
+            })
+            .unwrap();
+        cx.update_window(win.into(), |_, window, cx| {
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: up_mods,
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
     };
 
     // 2. Click cell (0, table col 1 = `id`), then Shift+Click cell (2, table col 2 = `note`)
     //    sending BOTH MouseDown and MouseUp through the table's pointer route.
-    cx.update_window(win.into(), |_, window, cx| {
-        click_cell(window, cx, 0, 1, Modifiers::none(), Modifiers::none());
-        click_cell(window, cx, 2, 2, Modifiers::shift(), Modifiers::shift());
-    })
-    .unwrap();
+    click_cell(cx, 0, 1, Modifiers::none(), Modifiers::none());
+    cx.update(|cx| {
+        assert_eq!(
+            controller.read(cx).active_selection(win_id),
+            Some(quarry_workbench::GridSelection::Cell { row: 1, column: 0 }),
+            "plain click must select cell (row 1, source col 0)"
+        );
+    });
+    click_cell(cx, 2, 2, Modifiers::shift(), Modifiers::shift());
     cx.update(|cx| {
         let range = controller
             .read(cx)
@@ -8098,10 +8115,7 @@ fn shift_click_pointer_route_preserves_range_and_column_click_cancels_pending_ra
     );
 
     // 3. Even if Shift is released between MouseDown and MouseUp, mouse-up must preserve the range.
-    cx.update_window(win.into(), |_, window, cx| {
-        click_cell(window, cx, 1, 2, Modifiers::shift(), Modifiers::none());
-    })
-    .unwrap();
+    click_cell(cx, 1, 2, Modifiers::shift(), Modifiers::none());
     cx.update(|cx| {
         let range = controller
             .read(cx)
