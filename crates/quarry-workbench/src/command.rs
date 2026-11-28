@@ -82,6 +82,11 @@ pub enum CommandId {
     Redo,
     Cut,
     Copy,
+    CopyAsTsv,
+    CopyAsCsv,
+    CopyAsJson,
+    CopyAsSqlIn,
+    CopyAsMarkdown,
     Paste,
     SelectAll,
     EditCell,
@@ -258,6 +263,11 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         | CommandId::Redo
         | CommandId::Cut
         | CommandId::Copy
+        | CommandId::CopyAsTsv
+        | CommandId::CopyAsCsv
+        | CommandId::CopyAsJson
+        | CommandId::CopyAsSqlIn
+        | CommandId::CopyAsMarkdown
         | CommandId::Paste
         | CommandId::SelectAll
         | CommandId::EditCell
@@ -389,6 +399,11 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         | CommandId::ToggleQueryBar
         | CommandId::ToggleCellInspector
         | CommandId::GoToRowOrColumn => open,
+        CommandId::CopyAsTsv
+        | CommandId::CopyAsCsv
+        | CommandId::CopyAsJson
+        | CommandId::CopyAsSqlIn
+        | CommandId::CopyAsMarkdown => document.is_some_and(Document::has_smart_copy_target),
         CommandId::ReloadFromDisk => files.reload,
         CommandId::Save => files.save,
         CommandId::SaveAs => files.save_as,
@@ -498,6 +513,11 @@ pub fn command_disabled_reason(
         CommandId::NextBookmark | CommandId::PreviousBookmark | CommandId::ClearBookmarks => {
             "No bookmarks in this tab"
         }
+        CommandId::CopyAsTsv
+        | CommandId::CopyAsCsv
+        | CommandId::CopyAsJson
+        | CommandId::CopyAsSqlIn
+        | CommandId::CopyAsMarkdown => "Select a cell or range first",
         CommandId::DeleteSelectedRows => {
             if let Some(reason) = doc.row_structural_edit_disabled_reason() {
                 reason

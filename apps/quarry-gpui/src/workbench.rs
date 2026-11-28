@@ -19,11 +19,12 @@ use quarry_workbench::compressed::{
 };
 use quarry_workbench::{
     AppMessage, CellCoord, CombineWorkflow, CommandContext, CommandId, CommandResolution,
-    CommandTarget, DEFAULT_NOFILE_TARGET, DelimiterMode, Document, DocumentId, EffectiveWordWrap,
-    FailedOpen, GridSelection, HudAnnouncement, HudAnnouncementTracker, HudIndexPhase,
-    InspectWorkflow, JOIN_INPUT_RESERVED, JoinWorkflow, MessageSeverity, OmarchyThemeWatcher,
-    Palette, ResidencyState, ResolvedTheme, ResourceHudSample, ResourceHudSampler,
-    ResourceHudTargets, SchedulerError, SelectionModifiers, StoragePreferences, StructuralDialog,
+    CommandTarget, DEFAULT_NOFILE_TARGET, DelimiterMode, DisplayCellCoord, DisplayCellRange,
+    Document, DocumentId, EffectiveWordWrap, FailedOpen, GridSelection, HudAnnouncement,
+    HudAnnouncementTracker, HudIndexPhase, InspectWorkflow, JOIN_INPUT_RESERVED, JoinWorkflow,
+    MessageSeverity, OmarchyThemeWatcher, Palette, ResidencyState, ResolvedTheme,
+    ResourceHudSample, ResourceHudSampler, ResourceHudTargets, SchedulerError, SelectionModifiers,
+    SmartCopyError, SmartCopyFormat, SmartCopyPlan, StoragePreferences, StructuralDialog,
     StructuralJob, ThemeAppearance, ThemePreference, ThemePreferences, VimMotionPreferences,
     WakeOutcome, WindowId, WordWrapPreferences, WordWrapToggleOutcome, WorkbenchScheduler,
     WorkbenchSchedulerConfig, WorkbenchTab, clear_index_cache_summary, command_disabled_reason,
@@ -131,6 +132,7 @@ pub struct DocumentSnapshot {
     pub pending_split_confirm_bytes: Option<u64>,
     pub selected_rows_count: u64,
     pub selected_columns: Vec<usize>,
+    pub cell_range: Option<DisplayCellRange>,
     pub index_done: bool,
     pub index_cancelled: bool,
     pub index_paused: bool,
@@ -1767,6 +1769,7 @@ impl WorkbenchController {
             pending_split_confirm_bytes,
             selected_rows_count: doc.selected_row_count(),
             selected_columns: doc.selected_columns.iter().copied().collect(),
+            cell_range: doc.active_cell_range(),
             index_done: doc.job.is_none() && doc.progress.done && !doc.progress.cancelled,
             index_cancelled: doc.job.is_none() && doc.progress.cancelled,
             index_paused: doc.is_indexing_paused(),
@@ -2340,6 +2343,7 @@ impl WorkbenchController {
             doc.columns.hidden = is_shown.iter().map(|&flag| !flag).collect();
             doc.columns.shown = is_shown.iter().filter(|&&flag| flag).count();
             doc.columns.refresh();
+            doc.bump_view_revision();
             doc.clear_hidden_selection();
             cx.notify();
         }
@@ -2347,6 +2351,7 @@ impl WorkbenchController {
 
     pub fn set_active_selection(&mut self, window: WindowId, selection: Option<GridSelection>) {
         if let Some(doc) = self.active_document_mut(window) {
+            doc.clear_cell_range();
             doc.selection = selection;
             doc.cursor.sync_from_grid_selection(selection);
         }
@@ -2360,6 +2365,7 @@ impl WorkbenchController {
         cx: &mut Context<Self>,
     ) {
         if let Some(doc) = self.active_document_mut(window) {
+            doc.clear_cell_range();
             doc.selection = target.map(|(row, column)| GridSelection::Cell { row, column });
             doc.cursor.sync_from_grid_selection(doc.selection);
             if target.is_some() {
@@ -2381,6 +2387,7 @@ impl WorkbenchController {
         cx: &mut Context<Self>,
     ) -> Option<(u64, usize)> {
         let doc = self.active_document_mut(window)?;
+        doc.clear_cell_range();
         let source_col = *doc.columns.visible.get(display_col_idx)?;
         let source_row = if doc.filter_active() {
             let rel = (table_row as u64).checked_sub(doc.filter_buffer_start)?;
@@ -2403,6 +2410,98 @@ impl WorkbenchController {
             return Some((src_row, source_col));
         }
         None
+    }
+
+    pub fn active_cell_range(&self, window: WindowId) -> Option<DisplayCellRange> {
+        self.active_document(window)?.active_cell_range()
+    }
+
+    /// Extends or sets a display-space rectangular selection (`anchor..=active`) bound to the
+    /// active document's `view_revision`. Collapses to a single cell when `anchor == active`.
+    pub fn extend_display_selection_active(
+        &mut self,
+        window: WindowId,
+        anchor: DisplayCellCoord,
+        active: DisplayCellCoord,
+        cx: &mut Context<Self>,
+    ) -> Option<(Option<DisplayCellRange>, Option<(u64, usize)>)> {
+        let doc = self.active_document_mut(window)?;
+        let range = doc.set_cell_range(anchor, active)?;
+        let effective_range = if range.is_multi_cell() {
+            Some(range)
+        } else {
+            doc.clear_cell_range();
+            None
+        };
+        let active_coord = range.active;
+        let source_col = doc.columns.visible.get(active_coord.col).copied();
+        let source_row = if doc.filter_active() {
+            active_coord
+                .row
+                .checked_sub(doc.filter_buffer_start)
+                .and_then(|rel| usize::try_from(rel).ok())
+                .and_then(|idx| doc.filtered_rows.get(idx))
+                .map(|m| m.row)
+        } else {
+            doc.data_start.checked_add(active_coord.row)
+        };
+        let resolved = if let (Some(src_row), Some(src_col)) = (source_row, source_col) {
+            doc.cursor
+                .move_to(CellCoord::new(src_row, src_col), false);
+            doc.selection = Some(GridSelection::Cell {
+                row: src_row,
+                column: src_col,
+            });
+            Some((src_row, src_col))
+        } else {
+            None
+        };
+        doc.clear_row_selection();
+        doc.selected_columns.clear();
+        doc.column_selection_anchor = None;
+        cx.notify();
+        Some((effective_range, resolved))
+    }
+
+    pub fn clear_cell_range_active(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        if let Some(doc) = self.active_document_mut(window)
+            && doc.cell_range.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    pub fn prepare_smart_copy_active(
+        &self,
+        window: WindowId,
+        format: SmartCopyFormat,
+        limit_bytes: usize,
+    ) -> Result<SmartCopyPlan, SmartCopyError> {
+        let doc = self
+            .active_document(window)
+            .ok_or(SmartCopyError::EmptySelection)?;
+        doc.prepare_smart_copy(format, limit_bytes)
+    }
+
+    /// Confirms that the active document in `window` still matches the `SmartCopyPlan`'s
+    /// identity, `view_revision`, and `edit_revision` before writing background copy output
+    /// to the system clipboard.
+    pub fn verify_smart_copy_fresh(
+        &self,
+        window: WindowId,
+        plan_doc_id: Option<DocumentId>,
+        instance_id: u64,
+        view_revision: u64,
+        edit_revision: u64,
+    ) -> bool {
+        let Some(doc) = self.active_document(window) else {
+            return false;
+        };
+        doc.document_id == plan_doc_id
+            && doc.instance_id == instance_id
+            && doc.view_revision == view_revision
+            && doc.edit_revision == edit_revision
+            && !doc.source_changed
     }
 
     pub fn active_cursor(&self, window: WindowId) -> Option<CellCoord> {
@@ -3565,6 +3664,7 @@ impl WorkbenchController {
         cx: &mut Context<Self>,
     ) {
         if let Some(doc) = self.active_document_mut(window) {
+            doc.clear_cell_range();
             if doc.filter_active() {
                 let Some(ordinal) = doc.filtered_ordinal_for_source_row(source_row) else {
                     return;
@@ -3648,6 +3748,7 @@ impl WorkbenchController {
     /// Clears cell, row, and column selections on the active document (e.g., on Escape).
     pub fn clear_selection_active(&mut self, window: WindowId, cx: &mut Context<Self>) {
         if let Some(doc) = self.active_document_mut(window) {
+            doc.clear_cell_range();
             doc.selection = None;
             doc.cursor.clear();
             doc.clear_row_selection();
@@ -3665,6 +3766,7 @@ impl WorkbenchController {
         cx: &mut Context<Self>,
     ) {
         if let Some(doc) = self.active_document_mut(window) {
+            doc.clear_cell_range();
             if doc.filter_active() {
                 if let Some(ordinal) = doc.filtered_ordinal_for_source_row(source_row) {
                     doc.selected_filtered_rows
@@ -3690,6 +3792,7 @@ impl WorkbenchController {
         cx: &mut Context<Self>,
     ) {
         if let Some(doc) = self.active_document_mut(window) {
+            doc.clear_cell_range();
             if doc.filter_active() {
                 if let Some(ordinal) = doc.filtered_ordinal_for_source_row(source_row)
                     && !doc.selected_filtered_rows.contains(ordinal)
@@ -3722,6 +3825,7 @@ impl WorkbenchController {
             if source_col >= total {
                 return;
             }
+            doc.clear_cell_range();
             select_column(
                 &doc.columns,
                 &mut doc.selected_columns,
@@ -3751,6 +3855,7 @@ impl WorkbenchController {
             if source_col >= total {
                 return;
             }
+            doc.clear_cell_range();
             if !doc.selected_columns.contains(&source_col) {
                 doc.selected_columns.clear();
                 doc.selected_columns.insert(source_col);

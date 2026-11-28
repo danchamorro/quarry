@@ -10,6 +10,10 @@ use crate::history::{
 use crate::selection::{
     ColumnView, GridCursor, GridSelection, RowSelection, validated_column_selection,
 };
+use crate::smart_copy::{
+    DisplayCellCoord, DisplayCellRange, SMART_COPY_SYNC_MAX_ROWS, SmartCopyError, SmartCopyFormat,
+    SmartCopyPlan, SmartCopyRowSource, resolve_json_object_keys,
+};
 use crate::whitespace;
 use crate::{
     AppMessage, BOOTSTRAP_ROWS, JOIN_INPUT_RESERVED, MAX_COPY_BYTES, OVERSCAN_ROWS, POLL_INTERVAL,
@@ -356,6 +360,12 @@ pub struct Document {
     pub reveal_cell: Option<(u64, usize)>,
     pub selection: Option<GridSelection>,
     pub cursor: GridCursor,
+    /// Monotonic counter incremented on filter, sort/materialization, reload, or column-view
+    /// changes so display-space rectangular selections and background Smart Copy jobs stay
+    /// cleanly bound to the active display coordinate system.
+    pub view_revision: u64,
+    /// Optional rectangular selection in display space (`0..grid_total_rows` × `0..columns.visible.len()`).
+    pub cell_range: Option<DisplayCellRange>,
     pub selected_rows: RowSelection,
     /// Selected filtered-result ordinals (`0..matches_found`) while a filter is active so
     /// Shift-range selection works across viewport buffer boundaries in O(1) memory.
@@ -671,6 +681,8 @@ impl Document {
             reveal_cell: None,
             selection: None,
             cursor: GridCursor::default(),
+            view_revision: 0,
+            cell_range: None,
             selected_rows: RowSelection::default(),
             selected_filtered_rows: RowSelection::default(),
             selected_columns: BTreeSet::new(),
@@ -1703,6 +1715,7 @@ impl Document {
         state.redo = None;
         state.prune_directories(&current_path);
         self.structural_status = None;
+        self.bump_view_revision();
     }
 
     pub fn poll_structural_edit(&mut self) -> Result<Option<MaterializedWorkingCopy>, AppMessage> {
@@ -2780,6 +2793,7 @@ impl Document {
                     self.filtered_rows.clear();
                     self.filtered_rows_tag = None;
                     self.whitespace.invalidate_rows();
+                    self.bump_view_revision();
                 }
                 let matches = filter_idx.matches_found();
                 self.filter_index = Some(filter_idx);
@@ -3389,6 +3403,7 @@ impl Document {
             self.filtered_rows_tag = None;
             self.selection = None;
             self.clear_row_selection();
+            self.bump_view_revision();
             self.reveal_cell = None;
             self.scroll_points = 0.0;
             return Ok(());
@@ -3478,6 +3493,7 @@ impl Document {
         self.filtered_rows_tag = None;
         self.selection = None;
         self.clear_row_selection();
+        self.bump_view_revision();
         self.reveal_cell = None;
         self.scroll_points = 0.0;
         Ok(())
@@ -3502,6 +3518,7 @@ impl Document {
         self.whitespace.invalidate_rows();
         self.selection = None;
         self.clear_row_selection();
+        self.bump_view_revision();
         self.reveal_cell = None;
         self.filter_refresh_pending = true;
         self.filter_status = Some("Refreshing matches after edits…".into());
@@ -4920,6 +4937,7 @@ impl Document {
         self.filtered_rows_tag = None;
         self.selection = None;
         self.clear_row_selection();
+        self.bump_view_revision();
         self.reveal_cell = None;
         self.save_status = Some(SOURCE_CHANGED_NOTICE.into());
     }
@@ -4991,6 +5009,7 @@ impl Document {
         self.filtered_rows_tag = None;
         self.selection = None;
         self.clear_row_selection();
+        self.bump_view_revision();
         self.reveal_cell = None;
         self.scroll_points = 0.0;
     }
@@ -5061,7 +5080,11 @@ impl Document {
     pub fn center_column(&mut self, column: usize) {
         self.commit_edits();
         self.ensure_column_count(column.saturating_add(1));
+        let was_hidden = self.columns.hidden.get(column).copied().unwrap_or(false);
         self.columns.view(column);
+        if was_hidden {
+            self.bump_view_revision();
+        }
         self.refresh_column_headers();
         self.clear_hidden_selection();
     }
@@ -5070,7 +5093,11 @@ impl Document {
     pub fn view_column(&mut self, column: usize) -> Result<(), String> {
         self.commit_edits();
         self.validate_column(column)?;
+        let was_hidden = self.columns.hidden.get(column).copied().unwrap_or(false);
         self.columns.view(column);
+        if was_hidden {
+            self.bump_view_revision();
+        }
         self.refresh_column_headers();
         self.reveal_cell = Some((self.current_source_row(), column));
         self.clear_hidden_selection();
@@ -5081,6 +5108,7 @@ impl Document {
         self.commit_edits();
         self.validate_column(column)?;
         self.columns.set_shown(column, shown);
+        self.bump_view_revision();
         self.refresh_column_headers();
         if !shown
             && self
@@ -5103,6 +5131,7 @@ impl Document {
             ));
         }
         self.columns.move_column(column, position);
+        self.bump_view_revision();
         self.refresh_column_headers();
         self.clear_hidden_selection();
         Ok(())
@@ -5111,6 +5140,7 @@ impl Document {
     pub fn reset_columns(&mut self) {
         self.commit_edits();
         self.columns.reset();
+        self.bump_view_revision();
         self.refresh_column_headers();
         self.reveal_cell = self
             .columns
@@ -5192,6 +5222,9 @@ impl Document {
         let was_hidden = *self.columns.hidden.get(source_col)?;
         if !self.columns.view(source_col) {
             return None;
+        }
+        if was_hidden {
+            self.bump_view_revision();
         }
         let display_col_idx = self
             .columns
@@ -6567,6 +6600,305 @@ impl Document {
             self.row_with_edits(selection.row(), &row.fields)
         };
         selection_fields_text(&fields, selection, MAX_COPY_BYTES)
+    }
+
+    /// Bumps the display-space view revision and clears any active rectangular range selection.
+    ///
+    /// Must be called whenever display row ordering/membership (filter, sort/materialization,
+    /// reload, source invalidation) or shown column visibility/order changes.
+    pub fn bump_view_revision(&mut self) {
+        self.view_revision = self.view_revision.wrapping_add(1);
+        self.cell_range = None;
+    }
+
+    /// Returns the active display-space rectangular range when bound to the current
+    /// `view_revision` and strictly within the current visible row and column bounds.
+    pub fn active_cell_range(&self) -> Option<DisplayCellRange> {
+        let range = self.cell_range?;
+        if range.view_revision != self.view_revision {
+            return None;
+        }
+        let total_rows = self.grid_total_rows();
+        let visible_cols = self.columns.visible.len();
+        if total_rows == 0 || visible_cols == 0 {
+            return None;
+        }
+        if range.anchor.row >= total_rows
+            || range.active.row >= total_rows
+            || range.anchor.col >= visible_cols
+            || range.active.col >= visible_cols
+        {
+            return None;
+        }
+        Some(range)
+    }
+
+    /// Sets a display-space rectangular selection bound to `self.view_revision`, clamping to
+    /// current visible row and shown column bounds.
+    pub fn set_cell_range(
+        &mut self,
+        anchor: DisplayCellCoord,
+        active: DisplayCellCoord,
+    ) -> Option<DisplayCellRange> {
+        let total_rows = self.grid_total_rows();
+        let visible_cols = self.columns.visible.len();
+        if total_rows == 0 || visible_cols == 0 {
+            self.cell_range = None;
+            return None;
+        }
+        let clamped_anchor = DisplayCellCoord::new(
+            anchor.row.min(total_rows - 1),
+            anchor.col.min(visible_cols - 1),
+        );
+        let clamped_active = DisplayCellCoord::new(
+            active.row.min(total_rows - 1),
+            active.col.min(visible_cols - 1),
+        );
+        let range = DisplayCellRange::new(clamped_anchor, clamped_active, self.view_revision);
+        self.cell_range = Some(range);
+        Some(range)
+    }
+
+    /// Clears the active display-space rectangular selection.
+    pub fn clear_cell_range(&mut self) {
+        self.cell_range = None;
+    }
+
+    /// Reports whether Smart Copy (`Copy As`) has a valid selection target in this document.
+    pub fn has_smart_copy_target(&self) -> bool {
+        !self.source_changed
+            && !self.columns.visible.is_empty()
+            && self.grid_total_rows() > 0
+            && (self.active_cell_range().is_some() || self.selection.is_some())
+    }
+
+    /// Returns the raw, non-truncated UTF-8 header string for `source_col` when the document has
+    /// real headers (`has_header`), or `None` when headers are absent (`HeaderMode::NoHeader`),
+    /// ragged/missing, or not valid UTF-8.
+    pub fn raw_header_for_smart_copy(&self, source_col: usize) -> Option<String> {
+        if !self.session.dialect.has_header {
+            return None;
+        }
+        if let Some(renamed) = self.header_renames.get(&source_col) {
+            return Some(renamed.as_str().to_owned());
+        }
+        let raw_bytes = self
+            .live_watch_header_row
+            .as_ref()
+            .or_else(|| self.session.section_header_row())
+            .or_else(|| self.session.first_rows.first())
+            .and_then(|row| row.fields.get(source_col))?;
+        std::str::from_utf8(raw_bytes).ok().map(str::to_owned)
+    }
+
+    /// Resolves the effective display-space range for Smart Copy (`Copy Range / Smart Copy`).
+    fn resolve_smart_copy_range(&self) -> Result<DisplayCellRange, SmartCopyError> {
+        if let Some(range) = self.active_cell_range() {
+            return Ok(range);
+        }
+        let total_rows = self.grid_total_rows();
+        let visible_cols = self.columns.visible.len();
+        if total_rows == 0 || visible_cols == 0 {
+            return Err(SmartCopyError::EmptySelection);
+        }
+        let selection = self.selection.ok_or(SmartCopyError::EmptySelection)?;
+        let display_row = if self.filter_active() {
+            self.filtered_ordinal_for_source_row(selection.row())
+                .ok_or_else(|| {
+                    SmartCopyError::RowsUnavailable(
+                        "The selected row is no longer visible. Select it again.".into(),
+                    )
+                })?
+        } else {
+            selection
+                .row()
+                .checked_sub(self.data_start)
+                .ok_or(SmartCopyError::EmptySelection)?
+        };
+        if display_row >= total_rows {
+            return Err(SmartCopyError::RowsUnavailable(
+                "The selected row is outside the available rows.".into(),
+            ));
+        }
+        match selection {
+            GridSelection::Cell { column, .. } => {
+                let display_col = self
+                    .columns
+                    .visible
+                    .iter()
+                    .position(|&col| col == column)
+                    .ok_or(SmartCopyError::EmptySelection)?;
+                let coord = DisplayCellCoord::new(display_row, display_col);
+                Ok(DisplayCellRange::new(coord, coord, self.view_revision))
+            }
+            GridSelection::Row { .. } => Ok(DisplayCellRange::new(
+                DisplayCellCoord::new(display_row, 0),
+                DisplayCellCoord::new(display_row, visible_cols - 1),
+                self.view_revision,
+            )),
+        }
+    }
+
+    /// Builds an immutable, self-contained [`SmartCopyPlan`] for the active display-space
+    /// selection (or fallback single cell/row) in visible display order × shown columns only.
+    pub fn prepare_smart_copy(
+        &self,
+        format: SmartCopyFormat,
+        limit_bytes: usize,
+    ) -> Result<SmartCopyPlan, SmartCopyError> {
+        if self.source_changed {
+            return Err(SmartCopyError::RowsUnavailable(
+                SOURCE_CHANGED_NOTICE.into(),
+            ));
+        }
+        let range = self.resolve_smart_copy_range()?;
+        let row_range = range.normalized_rows();
+        let col_range = range.normalized_cols();
+        let start_row = *row_range.start();
+        let end_row = *row_range.end();
+        let row_count = range.row_count();
+
+        let source_columns: Vec<usize> = self
+            .columns
+            .visible
+            .get(*col_range.start()..=*col_range.end())
+            .ok_or(SmartCopyError::EmptySelection)?
+            .to_vec();
+        if source_columns.is_empty() {
+            return Err(SmartCopyError::EmptySelection);
+        }
+
+        let raw_headers: Vec<Option<String>> = source_columns
+            .iter()
+            .map(|&col| self.raw_header_for_smart_copy(col))
+            .collect();
+        let json_object_keys =
+            resolve_json_object_keys(self.session.dialect.has_header, &raw_headers);
+        let column_names: Vec<String> = source_columns
+            .iter()
+            .zip(raw_headers)
+            .map(|(&col, raw)| raw.unwrap_or_else(|| self.column_name(col)))
+            .collect();
+
+        let source = if self.filter_active() {
+            let tag = self.current_filter_tag();
+            let buf_end = self
+                .filter_buffer_start
+                .saturating_add(self.filtered_rows.len() as u64);
+            let in_buffer = self.filtered_rows_tag == Some(tag)
+                && !self.filtered_rows.is_empty()
+                && start_row >= self.filter_buffer_start
+                && end_row < buf_end;
+
+            if in_buffer && row_count <= SMART_COPY_SYNC_MAX_ROWS {
+                let slice_start = usize::try_from(start_row - self.filter_buffer_start)
+                    .map_err(|_| SmartCopyError::RowsUnavailable("Invalid row window.".into()))?;
+                let slice_end = usize::try_from(end_row - self.filter_buffer_start + 1)
+                    .map_err(|_| SmartCopyError::RowsUnavailable("Invalid row window.".into()))?;
+                SmartCopyRowSource::FilteredBuffered {
+                    rows: self.filtered_rows[slice_start..slice_end].to_vec(),
+                    start_ordinal: start_row,
+                }
+            } else if let Some(watch) = &self.live_watch {
+                SmartCopyRowSource::LiveWatchFiltered {
+                    reader: watch.reader(),
+                }
+            } else if let Some(filter_index) = self
+                .filter_index
+                .as_ref()
+                .filter(|_| self.filter_index_tag == Some(tag))
+                .cloned()
+                .or_else(|| {
+                    self.filter_job
+                        .as_ref()
+                        .filter(|_| self.filter_job_tag == Some(tag))
+                        .map(FilterJob::snapshot)
+                })
+                .filter(|idx| end_row < idx.matches_found())
+            {
+                SmartCopyRowSource::FilteredIndexed {
+                    session: Arc::clone(&self.session),
+                    filter_index,
+                }
+            } else if in_buffer {
+                let slice_start = usize::try_from(start_row - self.filter_buffer_start)
+                    .map_err(|_| SmartCopyError::RowsUnavailable("Invalid row window.".into()))?;
+                let slice_end = usize::try_from(end_row - self.filter_buffer_start + 1)
+                    .map_err(|_| SmartCopyError::RowsUnavailable("Invalid row window.".into()))?;
+                SmartCopyRowSource::FilteredBuffered {
+                    rows: self.filtered_rows[slice_start..slice_end].to_vec(),
+                    start_ordinal: start_row,
+                }
+            } else {
+                return Err(SmartCopyError::RowsUnavailable(
+                    "Wait for filtering to reach the selected rows before copying.".into(),
+                ));
+            }
+        } else {
+            let buf_display_start = self.buffer_start.saturating_sub(self.data_start);
+            let buf_display_end =
+                buf_display_start.saturating_add(self.buffered_rows.len() as u64);
+            let in_buffer = !self.buffered_rows.is_empty()
+                && start_row >= buf_display_start
+                && end_row < buf_display_end;
+
+            if in_buffer && row_count <= SMART_COPY_SYNC_MAX_ROWS {
+                let slice_start = usize::try_from(start_row - buf_display_start)
+                    .map_err(|_| SmartCopyError::RowsUnavailable("Invalid row window.".into()))?;
+                let slice_end = usize::try_from(end_row - buf_display_start + 1)
+                    .map_err(|_| SmartCopyError::RowsUnavailable("Invalid row window.".into()))?;
+                SmartCopyRowSource::Buffered {
+                    rows: self.buffered_rows[slice_start..slice_end].to_vec(),
+                    start_display_row: start_row,
+                    data_start: self.data_start,
+                }
+            } else if let Some(watch) = &self.live_watch {
+                SmartCopyRowSource::LiveWatchStatic {
+                    reader: watch.reader(),
+                    data_start: self.data_start,
+                }
+            } else if let Some(index) = self
+                .index
+                .clone()
+                .or_else(|| self.job.as_ref().map(IndexJob::snapshot))
+                .filter(|idx| self.data_start.saturating_add(end_row) < idx.indexed_rows())
+            {
+                SmartCopyRowSource::SessionIndexed {
+                    session: Arc::clone(&self.session),
+                    index,
+                    data_start: self.data_start,
+                }
+            } else if in_buffer {
+                let slice_start = usize::try_from(start_row - buf_display_start)
+                    .map_err(|_| SmartCopyError::RowsUnavailable("Invalid row window.".into()))?;
+                let slice_end = usize::try_from(end_row - buf_display_start + 1)
+                    .map_err(|_| SmartCopyError::RowsUnavailable("Invalid row window.".into()))?;
+                SmartCopyRowSource::Buffered {
+                    rows: self.buffered_rows[slice_start..slice_end].to_vec(),
+                    start_display_row: start_row,
+                    data_start: self.data_start,
+                }
+            } else {
+                return Err(SmartCopyError::RowsUnavailable(
+                    "Wait for indexing to reach the selected rows before copying.".into(),
+                ));
+            }
+        };
+
+        Ok(SmartCopyPlan {
+            doc_id: self.document_id,
+            instance_id: self.instance_id,
+            view_revision: self.view_revision,
+            edit_revision: self.edit_revision,
+            format,
+            row_range,
+            source_columns,
+            column_names,
+            json_object_keys,
+            cell_edits: Arc::clone(&self.cell_edits),
+            limit_bytes,
+            source,
+        })
     }
 
     pub fn grid_total_rows(&self) -> u64 {

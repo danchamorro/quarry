@@ -537,9 +537,7 @@ selected cell.
 - **Row number (`#` gutter):** **Add Bookmark** or **Remove Bookmark**, **Insert
   Rows Above…**, **Insert Rows Below…**, **Copy Row**, and **Delete Selected
   Rows**.
-- **Data cell:** **Filter to This Value**, **Filter Out This Value**, **Copy
-  Cell**, and **Edit Cell…**. The two filter actions replace the current filter
-  with a single rule on the clicked cell's column.
+- **Data cell:** **Inspect Cell**, **Filter to This Value**, **Filter Out This Value**, **Copy Cell** (or **Copy Range (R×C)** when right-clicking inside an active rectangular range), **Copy as TSV / CSV / JSON / SQL IN (…) / Markdown**, and **Edit Cell…**. The two filter actions replace the current filter with a single rule on the clicked cell's column.
 
 Actions stay disabled while a conflicting operation or a pending split is in
 progress, on empty files that cannot take the action, and on documents that
@@ -572,11 +570,18 @@ not scan the entire file.
 ### Select and copy data
 
 - Click a cell to select it.
+- Hold **Shift** with **Arrow keys**, **Home/End**, **PageUp/PageDown**, **Command/Ctrl+Arrows**, or **Shift+Click** another cell to select a rectangular range in display space. The status bar shows the active `R×C cells selected` count, and filtering, sorting, or changing visible columns clears the range cleanly.
 - Click a row number in the `#` gutter on the left to select the whole displayed row.
-- Press **Command+C** on macOS or **Ctrl+C** on Linux (or choose **Edit → Copy Selection**) to copy the full decoded value of the selected cell or row, including embedded newlines.
+- Press **Command+C** on macOS or **Ctrl+C** on Linux (or choose **Edit → Copy Selection**):
+  - On a **selected row** (`#` gutter), **Copy Row** serializes every actual source field in the underlying file-column order as UTF-8 TSV, including columns hidden in the current view.
+  - On a **rectangular cell range**, **Copy Range** copies only the selected visible rows (including filtered views) in display order × shown columns in display order as TSV, never including hidden columns.
+- Choose **Edit → Copy As** (or right-click a cell/range, or open the Command Palette with **Command+K / Ctrl+K**) to Smart Copy the selected cell or range as:
+  - **TSV** or **CSV** (verbatim strings; absent ragged fields become empty).
+  - **JSON** (array of objects using displayed column headers, or array-of-arrays when headers are absent, empty, or duplicated; strings stay verbatim so `007` and large IDs are never coerced; absent ragged fields become `null`, empty cells `""`, and literal `NULL` `"NULL"`).
+  - **SQL IN (…)** (ANSI SQL string literals with single-column `IN ('a', 'b')` or multi-column row tuples `IN (('a', 'b'), ...)`; absent fields become `NULL`, empty cells `''`, literal `NULL` `'NULL'`).
+  - **Markdown** (pipe table escaping `\` and `|` and converting line breaks to `<br>`).
 
-A copied row is serialized as tab-separated text in the underlying file-column
-order, including columns hidden in the current view. Copy is limited to 64 MiB.
+Large or unbuffered ranges stream on a background worker with a 64 MiB post-escape limit. Invalid UTF-8 or selections exceeding 64 MiB refuse the copy cleanly without overwriting your existing clipboard.
 
 ### Add rows and columns
 

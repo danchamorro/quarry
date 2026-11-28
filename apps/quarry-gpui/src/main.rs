@@ -18,6 +18,8 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 #[cfg(target_os = "macos")]
@@ -46,10 +48,11 @@ use quarry_core::{
     BoundaryTrust, CaseSensitivity, Encoding, OpenOptions, ProcessMemorySample, WatchAlert,
 };
 use quarry_workbench::{
-    AppMessage, CommandId, CursorMotion, DocumentId, EffectiveWordWrap, FailedOpen,
-    GridKeyModifiers, GridSelection, MessageSeverity, ResidencyState, ResolvedTheme,
-    SINGLE_LINE_ROW_HEIGHT_PX, ThemeAppearance, ThemePreference, VIM_GG_TIMEOUT, VimAction,
-    VimKeyState, VolumeSpaceSample, WRAPPED_ROW_HEIGHT_PX, WindowId, compressed::uncompressed_name,
+    AppMessage, CommandId, CursorMotion, DisplayCellCoord, DocumentId, EffectiveWordWrap,
+    FailedOpen, GridKeyModifiers, GridSelection, MAX_COPY_BYTES, MessageSeverity, ResidencyState,
+    ResolvedTheme, SINGLE_LINE_ROW_HEIGHT_PX, SmartCopyError, SmartCopyFormat, ThemeAppearance,
+    ThemePreference, VIM_GG_TIMEOUT, VimAction, VimKeyState, VolumeSpaceSample,
+    WRAPPED_ROW_HEIGHT_PX, WindowId, compressed::uncompressed_name,
     conflicts_with_voiceover_or_shortcut, format_bytes, step_adjacent_cell, step_display_cursor,
 };
 
@@ -59,17 +62,17 @@ use find_bar::{FindBar, FindBarEvent};
 use grid::{Grid, GridAction, GridActionCallback};
 use menus::{
     AboutQuarry, CleanupColumns, ClearBookmarks, CloseTab, CloseWindow, CombineColumns,
-    CombineFiles, CopySelection, DeleteSelectedColumns, DeleteSelectedRows, DiscardChanges,
-    EditCell, ExportFiltered, FindDuplicates, FindNext, FindPrevious, FindText, GoToRowOrColumn,
-    InsertColumns, InsertRows, InspectFile, JoinFiles, MoveColumns, MoveTabToNewWindow, NewWindow,
-    NextBookmark, NextTab, OpenCommandPalette, OpenContextMenu, OpenFile, OpenIso88591,
-    OpenSection, OpenUtf8, OpenUtf16Be, OpenUtf16Le, OpenWindows1252, PauseResumeIndexing,
-    PreviousBookmark, PreviousTab, QUARRY_KEY_CONTEXT, QuitApp, RedoEdit, ReloadFromDisk,
-    RenameHeader, ReplaceText, SaveAsFile, SaveAsUtf8, SaveFile, ShowAllWhitespace, SortRows,
-    SplitColumn, TemporaryStorage, ThemeDark, ThemeLight, ThemeOmarchy, ThemeSystem,
-    ToggleBookmark, ToggleBookmarks, ToggleCellInspector, ToggleColumns, ToggleFilters,
-    ToggleLiveWatch, ToggleQueryBar, ToggleVimMotions, ToggleWordWrap, UndoEdit,
-    VerifySectionBoundary, bind_shortcuts, encoding_label, install_menus,
+    CombineFiles, CopyAsCsv, CopyAsJson, CopyAsMarkdown, CopyAsSqlIn, CopyAsTsv, CopySelection,
+    DeleteSelectedColumns, DeleteSelectedRows, DiscardChanges, EditCell, ExportFiltered,
+    FindDuplicates, FindNext, FindPrevious, FindText, GoToRowOrColumn, InsertColumns, InsertRows,
+    InspectFile, JoinFiles, MoveColumns, MoveTabToNewWindow, NewWindow, NextBookmark, NextTab,
+    OpenCommandPalette, OpenContextMenu, OpenFile, OpenIso88591, OpenSection, OpenUtf8,
+    OpenUtf16Be, OpenUtf16Le, OpenWindows1252, PauseResumeIndexing, PreviousBookmark, PreviousTab,
+    QUARRY_KEY_CONTEXT, QuitApp, RedoEdit, ReloadFromDisk, RenameHeader, ReplaceText, SaveAsFile,
+    SaveAsUtf8, SaveFile, ShowAllWhitespace, SortRows, SplitColumn, TemporaryStorage, ThemeDark,
+    ThemeLight, ThemeOmarchy, ThemeSystem, ToggleBookmark, ToggleBookmarks, ToggleCellInspector,
+    ToggleColumns, ToggleFilters, ToggleLiveWatch, ToggleQueryBar, ToggleVimMotions,
+    ToggleWordWrap, UndoEdit, VerifySectionBoundary, bind_shortcuts, encoding_label, install_menus,
 };
 use panels::{PanelEvent, Panels, Tool};
 use query_bar::{QueryBar, QueryBarEvent};
@@ -109,6 +112,11 @@ pub struct QuarryWindow {
     editing: bool,
     editor_status: Option<Entity<CellEditStatus>>,
     grid_context_menu: Option<ActiveGridContextMenu>,
+    copy_generation: u64,
+    active_copy_cancel: Option<Arc<AtomicBool>>,
+    active_copy_task: Option<Task<()>>,
+    #[cfg(test)]
+    smart_copy_limit_override: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -383,6 +391,7 @@ impl QuarryWindow {
                         this.pending_display_cursor = None;
                         this.pending_tab_advance_after_filter = None;
                         table.read(cx).delegate().clear_gutter_mouse_selection();
+                        table.read(cx).delegate().clear_shift_cell_mouse_selection();
                         this.controller.update(cx, |controller, cx| {
                             controller.clear_selection_active(this.window_id, cx);
                         });
@@ -410,6 +419,13 @@ impl QuarryWindow {
                             return;
                         }
                         table.read(cx).delegate().clear_gutter_mouse_selection();
+                        if table
+                            .read(cx)
+                            .delegate()
+                            .take_shift_cell_mouse_selection(*row, *column)
+                        {
+                            return;
+                        }
                         let display_col_idx = *column - 1;
                         let source_col = this
                             .controller
@@ -619,6 +635,11 @@ impl QuarryWindow {
             editing: false,
             editor_status: None,
             grid_context_menu: None,
+            copy_generation: 0,
+            active_copy_cancel: None,
+            active_copy_task: None,
+            #[cfg(test)]
+            smart_copy_limit_override: None,
             _subscriptions: subscriptions,
         }
     }
@@ -2093,8 +2114,196 @@ impl QuarryWindow {
         }
     }
 
-    fn copy_action(&mut self, _: &CopySelection, _: &mut Window, cx: &mut Context<Self>) {
+    fn cancel_active_copy(&mut self) -> bool {
+        let had = self.active_copy_cancel.is_some();
+        if let Some(cancel) = self.active_copy_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.active_copy_task = None;
+        self.copy_generation = self.copy_generation.wrapping_add(1);
+        had
+    }
+
+    fn effective_smart_copy_limit(&self) -> usize {
+        #[cfg(test)]
+        if let Some(limit) = self.smart_copy_limit_override {
+            return limit;
+        }
+        MAX_COPY_BYTES
+    }
+
+    fn start_smart_copy(
+        &mut self,
+        format: SmartCopyFormat,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.editing {
+            return;
+        }
+        // Only block on pending single-cell loads when there is no display-space range;
+        // multi-cell ranges stream directly from Session / FilterIndex regardless of buffer.
+        let has_range = self
+            .controller
+            .read(cx)
+            .active_cell_range(self.window_id)
+            .is_some();
+        if !has_range && self.has_pending_cursor_for_active_doc(cx) {
+            self.set_message(
+                AppMessage::status("Waiting for the selected row to finish loading…"),
+                cx,
+            );
+            return;
+        }
+        self.cancel_active_copy();
+
+        // Sync table selection if controller selection was unset on a single focused cell.
+        if !has_range
+            && self.controller.read(cx).active_selection(self.window_id).is_none()
+            && let Some((row, col)) = self.table.read(cx).selected_cell()
+            && col > 0
+        {
+            let target = self.table.read(cx).delegate().cell_at(row, col, cx);
+            self.controller.update(cx, |controller, _| {
+                controller.set_active_selection(
+                    self.window_id,
+                    target.map(|(r, c)| GridSelection::Cell { row: r, column: c }),
+                );
+            });
+        }
+
+        let limit_bytes = self.effective_smart_copy_limit();
+        let plan = match self
+            .controller
+            .read(cx)
+            .prepare_smart_copy_active(self.window_id, format, limit_bytes)
+        {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.set_message(AppMessage::warning(error.to_string()), cx);
+                return;
+            }
+        };
+
+        if plan.is_fast_in_memory() {
+            let cancel = AtomicBool::new(false);
+            match plan.execute(&cancel) {
+                Ok(output) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(output.text));
+                    self.set_message(AppMessage::status(output.status_message()), cx);
+                }
+                Err(error) => {
+                    // Never touch the system clipboard on failure.
+                    self.set_message(AppMessage::warning(error.to_string()), cx);
+                }
+            }
+            return;
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        self.active_copy_cancel = Some(cancel);
+        let gen = self.copy_generation;
+        let doc_id = plan.doc_id;
+        let instance_id = plan.instance_id;
+        let view_revision = plan.view_revision;
+        let edit_revision = plan.edit_revision;
+        let rows = plan.row_count();
+        let cols = plan.col_count();
+        self.set_message(
+            AppMessage::status(format!(
+                "Copying {rows}×{cols} cells as {}…",
+                format.label()
+            )),
+            cx,
+        );
+
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { plan.execute(&worker_cancel) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copy_generation != gen {
+                    return;
+                }
+                this.active_copy_cancel = None;
+                this.active_copy_task = None;
+                let fresh = this.controller.read(cx).verify_smart_copy_fresh(
+                    this.window_id,
+                    doc_id,
+                    instance_id,
+                    view_revision,
+                    edit_revision,
+                );
+                if !fresh {
+                    this.set_message(
+                        AppMessage::warning("Copy cancelled because the view changed."),
+                        cx,
+                    );
+                    return;
+                }
+                match result {
+                    Ok(output) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(output.text));
+                        this.set_message(AppMessage::status(output.status_message()), cx);
+                    }
+                    Err(SmartCopyError::Cancelled) => {
+                        this.set_message(AppMessage::status("Copy cancelled."), cx);
+                    }
+                    Err(error) => {
+                        // Never touch the system clipboard on failure.
+                        this.set_message(AppMessage::warning(error.to_string()), cx);
+                    }
+                }
+            });
+        });
+        self.active_copy_task = Some(task);
+    }
+
+    fn copy_as_tsv_action(&mut self, _: &CopyAsTsv, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_smart_copy(SmartCopyFormat::Tsv, window, cx);
+    }
+
+    fn copy_as_csv_action(&mut self, _: &CopyAsCsv, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_smart_copy(SmartCopyFormat::Csv, window, cx);
+    }
+
+    fn copy_as_json_action(&mut self, _: &CopyAsJson, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_smart_copy(SmartCopyFormat::Json, window, cx);
+    }
+
+    fn copy_as_sql_in_action(
+        &mut self,
+        _: &CopyAsSqlIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_smart_copy(SmartCopyFormat::SqlIn, window, cx);
+    }
+
+    fn copy_as_markdown_action(
+        &mut self,
+        _: &CopyAsMarkdown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_smart_copy(SmartCopyFormat::Markdown, window, cx);
+    }
+
+    fn copy_action(&mut self, _: &CopySelection, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing {
+            return;
+        }
+        // Display-space rectangular ranges use the Copy Range / Smart Copy contract (TSV,
+        // visible rows in display order × shown columns in display order, never hidden columns).
+        if self
+            .controller
+            .read(cx)
+            .active_cell_range(self.window_id)
+            .is_some_and(|range| range.is_multi_cell())
+        {
+            self.start_smart_copy(SmartCopyFormat::Tsv, window, cx);
             return;
         }
         if self.has_pending_cursor_for_active_doc(cx) {
@@ -2104,6 +2313,7 @@ impl QuarryWindow {
             );
             return;
         }
+        self.cancel_active_copy();
         let existing_selection = self.controller.read(cx).active_selection(self.window_id);
         if existing_selection.is_none()
             && let Some((row, col)) = self.table.read(cx).selected_cell()
@@ -2461,6 +2671,90 @@ impl QuarryWindow {
         cx.notify();
     }
 
+    fn apply_display_range(
+        &mut self,
+        anchor: (usize, usize),
+        active: (usize, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_tab_advance_after_filter = None;
+        let table_col = active.1 + 1;
+        let visible_rows = self.table.read(cx).delegate().visible_rows_count();
+        let active_doc = self
+            .controller
+            .read(cx)
+            .scheduler()
+            .active_document(self.window_id);
+        let source_col = self
+            .controller
+            .read(cx)
+            .active_document(self.window_id)
+            .and_then(|doc| doc.columns.visible.get(active.1).copied());
+        let outcome = self.controller.update(cx, |controller, cx| {
+            controller.request_viewport_rows(self.window_id, active.0 as u64, visible_rows, cx);
+            controller.extend_display_selection_active(
+                self.window_id,
+                DisplayCellCoord::new(anchor.0 as u64, anchor.1),
+                DisplayCellCoord::new(active.0 as u64, active.1),
+                cx,
+            )
+        });
+        if outcome.is_some_and(|(_, resolved)| resolved.is_some()) {
+            self.pending_display_cursor = None;
+        } else {
+            self.pending_display_cursor =
+                active_doc
+                    .zip(source_col)
+                    .map(|(doc_id, source_col)| PendingDisplayCursor {
+                        doc_id,
+                        display_row: active.0,
+                        source_col,
+                    });
+        }
+        self.with_suppressed_table_selection(cx, |this, cx| {
+            this.table.update(cx, |table, cx| {
+                table.set_selected_cell(active.0, table_col, cx);
+                cx.notify();
+            });
+        });
+        self.row_input.update(cx, |state, cx| {
+            state.set_value((active.0 + 1).to_string(), window, cx);
+        });
+        cx.notify();
+    }
+
+    fn extend_grid_selection(
+        &mut self,
+        motion: CursorMotion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((total_rows, shown_cols)) = self.grid_dimensions(cx) else {
+            return;
+        };
+        if total_rows == 0 || shown_cols == 0 {
+            return;
+        }
+        let (anchor, current) =
+            if let Some(range) = self.controller.read(cx).active_cell_range(self.window_id) {
+                (
+                    (range.anchor.row as usize, range.anchor.col),
+                    (range.active.row as usize, range.active.col),
+                )
+            } else if let Some(cur) = self.current_display_cursor(cx) {
+                (cur, cur)
+            } else {
+                ((0, 0), (0, 0))
+            };
+        let Some((next_row, next_col)) =
+            step_display_cursor(Some(current), motion, total_rows, shown_cols)
+        else {
+            return;
+        };
+        self.apply_display_range(anchor, (next_row, next_col), window, cx);
+    }
+
     fn move_grid_cursor(
         &mut self,
         motion: CursorMotion,
@@ -2529,10 +2823,16 @@ impl QuarryWindow {
             return;
         }
 
-        // Escape cancels pending Vim `g` first; otherwise lets DataTable clear selection.
+        // Escape cancels pending Vim `g` or an in-flight copy first; otherwise lets DataTable clear selection.
         if ks.key == "escape" {
             if self.cancel_vim_pending(cx) {
                 cx.stop_propagation();
+                return;
+            }
+            if self.cancel_active_copy() {
+                self.set_message(AppMessage::status("Copy cancelled."), cx);
+                cx.stop_propagation();
+                return;
             }
             return;
         }
@@ -2541,21 +2841,50 @@ impl QuarryWindow {
         let primary = mods.platform && !mods.control && !mods.alt;
         #[cfg(not(target_os = "macos"))]
         let primary = mods.control && !mods.platform && !mods.alt;
+        let primary_plain = primary && !mods.shift;
+        let primary_shift = primary && mods.shift;
+        let shift_only =
+            mods.shift && !mods.control && !mods.alt && !mods.platform && !mods.function;
         let plain = !mods.control && !mods.alt && !mods.platform && !mods.shift && !mods.function;
 
-        // Native arrow & navigation keys (always active when grid is focused).
+        // Shift + navigation keys extend the display-space rectangular cell selection.
         let page_step = self.table.read(cx).delegate().visible_rows().len().max(1);
+        let extend_motion = match ks.key.as_str() {
+            "up" if shift_only => Some(CursorMotion::Up),
+            "down" if shift_only => Some(CursorMotion::Down),
+            "left" if shift_only => Some(CursorMotion::Left),
+            "right" if shift_only => Some(CursorMotion::Right),
+            "up" if primary_shift => Some(CursorMotion::DocStart),
+            "down" if primary_shift => Some(CursorMotion::DocEnd),
+            "left" if primary_shift => Some(CursorMotion::RowStart),
+            "right" if primary_shift => Some(CursorMotion::RowEnd),
+            "home" if primary_shift => Some(CursorMotion::DocStart),
+            "end" if primary_shift => Some(CursorMotion::DocEnd),
+            "home" if shift_only => Some(CursorMotion::RowStart),
+            "end" if shift_only => Some(CursorMotion::RowEnd),
+            "pageup" if shift_only => Some(CursorMotion::PageUp(page_step)),
+            "pagedown" if shift_only => Some(CursorMotion::PageDown(page_step)),
+            _ => None,
+        };
+        if let Some(motion) = extend_motion {
+            self.cancel_vim_pending(cx);
+            self.extend_grid_selection(motion, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        // Native arrow & navigation keys (always active when grid is focused).
         let native_motion = match ks.key.as_str() {
             "up" if plain => Some(CursorMotion::Up),
             "down" if plain => Some(CursorMotion::Down),
             "left" if plain => Some(CursorMotion::Left),
             "right" if plain => Some(CursorMotion::Right),
-            "up" if primary => Some(CursorMotion::DocStart),
-            "down" if primary => Some(CursorMotion::DocEnd),
-            "left" if primary => Some(CursorMotion::RowStart),
-            "right" if primary => Some(CursorMotion::RowEnd),
-            "home" if primary => Some(CursorMotion::DocStart),
-            "end" if primary => Some(CursorMotion::DocEnd),
+            "up" if primary_plain => Some(CursorMotion::DocStart),
+            "down" if primary_plain => Some(CursorMotion::DocEnd),
+            "left" if primary_plain => Some(CursorMotion::RowStart),
+            "right" if primary_plain => Some(CursorMotion::RowEnd),
+            "home" if primary_plain => Some(CursorMotion::DocStart),
+            "end" if primary_plain => Some(CursorMotion::DocEnd),
             "home" if plain => Some(CursorMotion::RowStart),
             "end" if plain => Some(CursorMotion::RowEnd),
             "pageup" if plain => Some(CursorMotion::PageUp(page_step)),
@@ -2807,6 +3136,13 @@ impl QuarryWindow {
                 self.rename_header_action(&RenameHeader, window, cx);
             }
             CommandId::Copy => self.copy_action(&CopySelection, window, cx),
+            CommandId::CopyAsTsv => self.copy_as_tsv_action(&CopyAsTsv, window, cx),
+            CommandId::CopyAsCsv => self.copy_as_csv_action(&CopyAsCsv, window, cx),
+            CommandId::CopyAsJson => self.copy_as_json_action(&CopyAsJson, window, cx),
+            CommandId::CopyAsSqlIn => self.copy_as_sql_in_action(&CopyAsSqlIn, window, cx),
+            CommandId::CopyAsMarkdown => {
+                self.copy_as_markdown_action(&CopyAsMarkdown, window, cx);
+            }
             CommandId::Undo => self.undo_action(&UndoEdit, window, cx),
             CommandId::Redo => self.redo_action(&RedoEdit, window, cx),
             CommandId::SortRows => {
@@ -3002,6 +3338,23 @@ impl QuarryWindow {
             } => self.open_cell_context_menu(
                 table_row, table_col, source_row, source_col, position, window, cx,
             ),
+            GridAction::ShiftSelectCell {
+                table_row,
+                table_col,
+            } => {
+                if table_col == 0 {
+                    return;
+                }
+                let target = (table_row, table_col - 1);
+                let anchor = self
+                    .controller
+                    .read(cx)
+                    .active_cell_range(self.window_id)
+                    .map(|range| (range.anchor.row as usize, range.anchor.col))
+                    .or_else(|| self.current_display_cursor(cx))
+                    .unwrap_or(target);
+                self.apply_display_range(anchor, target, window, cx);
+            }
             GridAction::RenameHeader { source_col } => {
                 self.close_grid_context_menu(cx);
                 self.show_header_rename_dialog(Some(source_col), window, cx);
@@ -3348,12 +3701,25 @@ impl QuarryWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.controller.update(cx, |controller, cx| {
-            controller.select_cell_active(self.window_id, Some((source_row, source_col)), cx);
-        });
-        self.table.update(cx, |table, cx| {
-            table.set_selected_cell(table_row, table_col, cx);
-        });
+        let active_range = self
+            .controller
+            .read(cx)
+            .active_cell_range(self.window_id)
+            .filter(|range| {
+                range.is_multi_cell()
+                    && table_col > 0
+                    && range.contains(table_row as u64, table_col - 1)
+            });
+        if active_range.is_none() {
+            self.controller.update(cx, |controller, cx| {
+                controller.select_cell_active(self.window_id, Some((source_row, source_col)), cx);
+            });
+            self.with_suppressed_table_selection(cx, |this, cx| {
+                this.table.update(cx, |table, cx| {
+                    table.set_selected_cell(table_row, table_col, cx);
+                });
+            });
+        }
         let raw_opt = self
             .table
             .read(cx)
@@ -3393,62 +3759,23 @@ impl QuarryWindow {
             let w_eq = weak.clone();
             let w_neq = weak.clone();
             let w_copy = weak.clone();
+            let w_tsv = weak.clone();
+            let w_csv = weak.clone();
+            let w_json = weak.clone();
+            let w_sql = weak.clone();
+            let w_md = weak.clone();
             let w_edit = weak.clone();
 
-            menu.item(
-                PopupMenuItem::new("Inspect Cell").on_click(move |_, window, cx| {
-                    let _ = w_inspect.update(cx, |this, cx| {
-                        this.close_grid_context_menu(cx);
-                        this.cell_inspector
-                            .update(cx, |inspector, cx| inspector.open_and_focus(window, cx));
-                    });
-                }),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new("Filter to This Value")
-                    .disabled(!can_filter)
-                    .on_click(move |_, window, cx| {
-                        let Some(bytes) = raw_for_eq.as_deref() else {
-                            return;
-                        };
-                        let value = bytes.clone();
-                        let _ = w_eq.update(cx, |this, cx| {
+            let copy_primary = if let Some(range) = active_range {
+                PopupMenuItem::new(format!("Copy Range ({})", range.summary_label())).on_click(
+                    move |_, window, cx| {
+                        let _ = w_copy.update(cx, |this, cx| {
                             this.close_grid_context_menu_and_restore_focus(window, cx);
-                            this.apply_quick_cell_filter(
-                                source_col,
-                                value,
-                                true,
-                                filter_case,
-                                window,
-                                cx,
-                            );
+                            this.start_smart_copy(SmartCopyFormat::Tsv, window, cx);
                         });
-                    }),
-            )
-            .item(
-                PopupMenuItem::new("Filter Out This Value")
-                    .disabled(!can_filter)
-                    .on_click(move |_, window, cx| {
-                        let Some(bytes) = raw_for_neq.as_deref() else {
-                            return;
-                        };
-                        let value = bytes.clone();
-                        let _ = w_neq.update(cx, |this, cx| {
-                            this.close_grid_context_menu_and_restore_focus(window, cx);
-                            this.apply_quick_cell_filter(
-                                source_col,
-                                value,
-                                false,
-                                filter_case,
-                                window,
-                                cx,
-                            );
-                        });
-                    }),
-            )
-            .separator()
-            .item(
+                    },
+                )
+            } else {
                 PopupMenuItem::new("Copy Cell")
                     .disabled(!has_value)
                     .on_click(move |_, window, cx| {
@@ -3464,8 +3791,109 @@ impl QuarryWindow {
                                 Err(error) => this.set_message(AppMessage::warning(error), cx),
                             }
                         });
+                    })
+            };
+
+            let mut menu = menu
+                .item(
+                    PopupMenuItem::new("Inspect Cell").on_click(move |_, window, cx| {
+                        let _ = w_inspect.update(cx, |this, cx| {
+                            this.close_grid_context_menu(cx);
+                            this.cell_inspector
+                                .update(cx, |inspector, cx| inspector.open_and_focus(window, cx));
+                        });
                     }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Filter to This Value")
+                        .disabled(!can_filter)
+                        .on_click(move |_, window, cx| {
+                            let Some(bytes) = raw_for_eq.as_deref() else {
+                                return;
+                            };
+                            let value = bytes.clone();
+                            let _ = w_eq.update(cx, |this, cx| {
+                                this.close_grid_context_menu_and_restore_focus(window, cx);
+                                this.apply_quick_cell_filter(
+                                    source_col,
+                                    value,
+                                    true,
+                                    filter_case,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Filter Out This Value")
+                        .disabled(!can_filter)
+                        .on_click(move |_, window, cx| {
+                            let Some(bytes) = raw_for_neq.as_deref() else {
+                                return;
+                            };
+                            let value = bytes.clone();
+                            let _ = w_neq.update(cx, |this, cx| {
+                                this.close_grid_context_menu_and_restore_focus(window, cx);
+                                this.apply_quick_cell_filter(
+                                    source_col,
+                                    value,
+                                    false,
+                                    filter_case,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+                .separator()
+                .item(copy_primary);
+
+            if active_range.is_none() {
+                menu = menu.item(PopupMenuItem::new("Copy as TSV").on_click(
+                    move |_, window, cx| {
+                        let _ = w_tsv.update(cx, |this, cx| {
+                            this.close_grid_context_menu_and_restore_focus(window, cx);
+                            this.start_smart_copy(SmartCopyFormat::Tsv, window, cx);
+                        });
+                    },
+                ));
+            }
+
+            menu.item(
+                PopupMenuItem::new("Copy as CSV").on_click(move |_, window, cx| {
+                    let _ = w_csv.update(cx, |this, cx| {
+                        this.close_grid_context_menu_and_restore_focus(window, cx);
+                        this.start_smart_copy(SmartCopyFormat::Csv, window, cx);
+                    });
+                }),
             )
+            .item(
+                PopupMenuItem::new("Copy as JSON").on_click(move |_, window, cx| {
+                    let _ = w_json.update(cx, |this, cx| {
+                        this.close_grid_context_menu_and_restore_focus(window, cx);
+                        this.start_smart_copy(SmartCopyFormat::Json, window, cx);
+                    });
+                }),
+            )
+            .item(
+                PopupMenuItem::new("Copy as SQL IN (…)").on_click(move |_, window, cx| {
+                    let _ = w_sql.update(cx, |this, cx| {
+                        this.close_grid_context_menu_and_restore_focus(window, cx);
+                        this.start_smart_copy(SmartCopyFormat::SqlIn, window, cx);
+                    });
+                }),
+            )
+            .item(
+                PopupMenuItem::new("Copy as Markdown").on_click(move |_, window, cx| {
+                    let _ = w_md.update(cx, |this, cx| {
+                        this.close_grid_context_menu_and_restore_focus(window, cx);
+                        this.start_smart_copy(SmartCopyFormat::Markdown, window, cx);
+                    });
+                }),
+            )
+            .separator()
             .item(
                 PopupMenuItem::new("Edit Cell…")
                     .disabled(!can_edit)
@@ -5810,7 +6238,15 @@ impl QuarryWindow {
                         )
                     }
                 };
-                let selection_suffix = if info.selected_rows_count > 0 {
+                let selection_suffix = if let Some(range) =
+                    info.cell_range.filter(|r| r.is_multi_cell())
+                {
+                    format!(
+                        "   ·   {}×{} cells selected",
+                        number(range.row_count()),
+                        number(range.col_count() as u64)
+                    )
+                } else if info.selected_rows_count > 0 {
                     format!(
                         "   ·   {} {} selected",
                         number(info.selected_rows_count),
@@ -6231,6 +6667,11 @@ impl Render for QuarryWindow {
             .on_action(cx.listener(Self::undo_action))
             .on_action(cx.listener(Self::redo_action))
             .on_action(cx.listener(Self::copy_action))
+            .on_action(cx.listener(Self::copy_as_tsv_action))
+            .on_action(cx.listener(Self::copy_as_csv_action))
+            .on_action(cx.listener(Self::copy_as_json_action))
+            .on_action(cx.listener(Self::copy_as_sql_in_action))
+            .on_action(cx.listener(Self::copy_as_markdown_action))
             .on_action(cx.listener(Self::edit_action))
             .on_action(cx.listener(Self::rename_header_action))
             .on_action(cx.listener(Self::open_context_menu_action))
@@ -6530,6 +6971,12 @@ impl Render for QuarryWindow {
         }
 
         body
+    }
+}
+
+impl Drop for QuarryWindow {
+    fn drop(&mut self) {
+        self.cancel_active_copy();
     }
 }
 

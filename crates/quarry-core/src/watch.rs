@@ -925,6 +925,34 @@ impl LiveWatchReader {
             true,
         )
     }
+
+    /// Reads filtered matches directly from the pinned open file descriptor, strictly bounded by
+    /// `committed_record_end`.
+    pub fn read_filtered_rows(
+        &self,
+        start_match: u64,
+        count: usize,
+    ) -> Result<Vec<FilterMatch>, QuarryError> {
+        let (committed_end, filter_index) = {
+            let index_guard = self.shared.index.read().unwrap();
+            let filter_guard = self.shared.filter.read().unwrap();
+            let committed_end = index_guard.committed_record_end();
+            let filter_index = filter_guard.as_ref().map(|f| f.index.clone());
+            (committed_end, filter_index)
+        };
+        let filter_index = filter_index.ok_or(QuarryError::InvalidOption(
+            "no active filter is attached to this Live Watch session",
+        ))?;
+        filter_index.read_matches_from_file(
+            &self.shared.open_file,
+            self.shared.delimiter,
+            self.shared.encoding,
+            committed_end,
+            start_match,
+            count,
+            self.shared.max_record_bytes,
+        )
+    }
 }
 
 /// Active opt-in append-only Live Watch job owned by a clean uncompressed document tab.
@@ -1268,27 +1296,7 @@ impl LiveWatchJob {
         start_match: u64,
         count: usize,
     ) -> Result<Vec<FilterMatch>, QuarryError> {
-        // Hold `index` then `filter` together so `committed_end` and `filter_index` always reflect
-        // the exact same committed boundary.
-        let (committed_end, filter_index) = {
-            let index_guard = self.shared.index.read().unwrap();
-            let filter_guard = self.shared.filter.read().unwrap();
-            let committed_end = index_guard.committed_record_end();
-            let filter_index = filter_guard.as_ref().map(|f| f.index.clone());
-            (committed_end, filter_index)
-        };
-        let filter_index = filter_index.ok_or(QuarryError::InvalidOption(
-            "no active filter is attached to this Live Watch session",
-        ))?;
-        filter_index.read_matches_from_file(
-            &self.shared.open_file,
-            self.shared.delimiter,
-            self.shared.encoding,
-            committed_end,
-            start_match,
-            count,
-            self.shared.max_record_bytes,
-        )
+        self.reader().read_filtered_rows(start_match, count)
     }
 
     /// Starts a cancellable background [`crate::FilterReadJob`] against the watcher's pinned open

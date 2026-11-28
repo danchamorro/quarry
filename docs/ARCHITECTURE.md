@@ -229,14 +229,12 @@ columns without resetting the layout and confirms the count on successful
 completion. Sort-produced indexes carry the width collected during run creation.
 
 ## Clipboard copying
-The viewer retains a selected cell only while its row and column remain visible,
-and a selected row only while that row remains visible. Cell and row copy read
-the sparse edit overlay before falling back to the bounded source row. Row copy
-serializes every actual field as UTF-8 TSV in source-column order, quoting
-fields with tabs, line breaks, or quotes and doubling embedded quotes. It
-excludes the header and synthetic row number. Invalid UTF-8 is reported instead
-of replaced, and a 64 MiB output limit prevents clipboard serialization from
-growing without bound.
+Quarry maintains two distinct clipboard contracts so row-level raw data export and display-space rectangular Smart Copy never silently collide:
+
+1. **Copy Row (source-space TSV):** Selecting a row via the `#` gutter and pressing **Copy** (`Cmd/Ctrl+C`) or choosing **Copy Row** serializes every actual source field of that row in physical file/source-column order as UTF-8 TSV, including columns currently hidden in the view, applying the sparse edit overlay and excluding the header and synthetic row number. Fields containing tabs, line breaks, or quotes are RFC-style quoted with doubled embedded quotes.
+2. **Copy Range / Smart Copy (display-space):** Selecting a rectangular cell range (`Shift+Arrow`, `Shift+Click`, `Shift+Home/End`, `Shift+PageUp/PageDown`, `Shift+Cmd/Ctrl+Arrow`) or choosing **Edit → Copy As** / cell context menu / Command Palette **Copy as TSV / CSV / JSON / SQL IN / Markdown** serializes selected visible rows (including filtered views) in display order × shown columns in display order only—never hidden columns—while applying sparse cell edits. The rectangular selection (`DisplayCellRange`) is bound to the document's `view_revision` and cleared cleanly whenever filtering, sorting/materialization, reload, or column visibility/order changes.
+   - **Zero type inference:** All formats keep cell text verbatim so leading-zero codes (`007`) and large integer IDs survive unmodified. CSV/TSV map ragged absent fields to empty; JSON maps absent fields to `null`, empty cells to `""`, literal `NULL` to `"NULL"`, and falls back from object rows to array-of-arrays (`[[...]]`) when headers are absent (`HeaderMode::NoHeader`), empty, or duplicated; SQL `IN (...)` uses ANSI SQL quoting (`NULL` for absent, `''` for empty, `'NULL'` for literal `NULL`, single-column `IN ('a', ...)` or multi-column row tuples `IN (('a', 'b'), ...)`); Markdown pipe tables escape `\` → `\\` and `|` → `\|` and convert `\r\n`, `\n`, and `\r` to `<br>`.
+   - **Bounded streaming & error preservation:** Small in-memory selections serialize directly; larger (`> 64` rows) or unbuffered selections (including filtered and live-watched views) stream in 512-row chunks via a cancellable background worker through `Session` / `FilterIndex` / `LiveWatchReader`. Invalid UTF-8 refuses the copy cleanly without lossy replacement, the 64 MiB (`MAX_COPY_BYTES`) cap is enforced **after escaping** during serialization, and any error or view invalidation leaves the existing system clipboard untouched.
 
 ## Bounded memory
 Core defaults to 1 MiB read chunks, with a 64 MiB bootstrap and record limit and

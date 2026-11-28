@@ -49,6 +49,10 @@ pub enum GridAction {
         source_col: usize,
         position: Point<Pixels>,
     },
+    ShiftSelectCell {
+        table_row: usize,
+        table_col: usize,
+    },
     RenameHeader {
         source_col: usize,
     },
@@ -62,6 +66,7 @@ pub struct Grid {
     window_id: WindowId,
     on_action: GridActionCallback,
     gutter_mouse_row: Rc<Cell<Option<usize>>>,
+    shift_cell_mouse: Rc<Cell<Option<(usize, usize)>>>,
     widths: HashMap<usize, Pixels>,
     visible_rows: Range<usize>,
     visible_columns: Range<usize>,
@@ -82,6 +87,7 @@ impl Grid {
             window_id,
             on_action,
             gutter_mouse_row: Rc::new(Cell::new(None)),
+            shift_cell_mouse: Rc::new(Cell::new(None)),
             widths: HashMap::new(),
             visible_rows: 0..40,
             visible_columns: 0..16,
@@ -107,6 +113,17 @@ impl Grid {
     /// Clears any recorded mouse-click gutter row marker when selection leaves column 0.
     pub fn clear_gutter_mouse_selection(&self) {
         self.gutter_mouse_row.set(None);
+    }
+
+    /// Consumes a recent Shift+Click cell range marker so the bubbled `TableEvent::SelectCell`
+    /// does not collapse the extended display-space rectangular range.
+    pub fn take_shift_cell_mouse_selection(&self, row: usize, column: usize) -> bool {
+        self.shift_cell_mouse.take() == Some((row, column))
+    }
+
+    /// Clears any recorded Shift+Click cell marker.
+    pub fn clear_shift_cell_mouse_selection(&self) {
+        self.shift_cell_mouse.set(None);
     }
 
     pub fn columns(&self, cx: &App) -> Vec<usize> {
@@ -627,7 +644,7 @@ impl TableDelegate for Grid {
         }
         let src_row_opt = self.source_row_at(row, cx);
         let src_col_opt = self.source_column_at(column, cx);
-        let (row_selected, row_bookmarked, col_selected) = {
+        let (row_selected, row_bookmarked, col_selected, range_selected) = {
             let controller = self.controller.read(cx);
             let doc = controller.active_document(self.window_id);
             let row_sel =
@@ -636,7 +653,12 @@ impl TableDelegate for Grid {
                 && src_row_opt.is_some_and(|r| doc.is_some_and(|d| d.bookmarks.contains_row(r)));
             let col_sel =
                 src_col_opt.is_some_and(|c| doc.is_some_and(|d| d.selected_columns.contains(&c)));
-            (row_sel, row_bm, col_sel)
+            let range_sel = column > 0
+                && doc.is_some_and(|d| {
+                    d.active_cell_range()
+                        .is_some_and(|range| range.contains(row as u64, column - 1))
+                });
+            (row_sel, row_bm, col_sel, range_sel)
         };
 
         let mut cell = div()
@@ -723,9 +745,25 @@ impl TableDelegate for Grid {
             );
         }
 
-        if row_selected || col_selected {
+        if row_selected || col_selected || range_selected {
             cell = cell.bg(rgb(tokens.selection.to_rgb_hex()));
         }
+
+        let on_action_shift = self.on_action.clone();
+        let shift_cell_mouse = self.shift_cell_mouse.clone();
+        cell = cell.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            if event.modifiers.shift {
+                shift_cell_mouse.set(Some((row, column)));
+                (on_action_shift)(
+                    GridAction::ShiftSelectCell {
+                        table_row: row,
+                        table_col: column,
+                    },
+                    window,
+                    cx,
+                );
+            }
+        });
 
         let cell_meta = {
             let controller = self.controller.read(cx);
