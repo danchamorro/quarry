@@ -2203,7 +2203,7 @@ impl QuarryWindow {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         self.active_copy_cancel = Some(cancel);
-        let gen = self.copy_generation;
+        let copy_gen = self.copy_generation;
         let doc_id = plan.doc_id;
         let instance_id = plan.instance_id;
         let view_revision = plan.view_revision;
@@ -2224,7 +2224,7 @@ impl QuarryWindow {
                 .spawn(async move { plan.execute(&worker_cancel) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.copy_generation != gen {
+                if this.copy_generation != copy_gen {
                     return;
                 }
                 this.active_copy_cancel = None;

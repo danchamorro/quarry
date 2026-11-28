@@ -7470,6 +7470,10 @@ fn cell_inspector_drawer_json_pretty_invalid_stack_markdown_10mib_and_escape_foc
 fn rectangular_selection_smart_copy_contracts_streaming_and_error_preservation(
     cx: &mut TestAppContext,
 ) {
+    use super::grid::GridAction;
+    use super::menus::{CopyAsCsv, CopyAsJson, CopyAsMarkdown, CopyAsSqlIn, CopySelection};
+    use quarry_workbench::CommandId;
+
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("smart_copy_main.csv");
     // Column 0: id, Column 1: secret (will be hidden), Column 2: note, Column 3: tag
@@ -7486,9 +7490,18 @@ fn rectangular_selection_smart_copy_contracts_streaming_and_error_preservation(
     }
     std::fs::write(&path, &csv).unwrap();
 
-    let (controller, win, win_id, view) = open_test_window(cx, path);
-    wait_for_ui(cx, win, &controller, &view, |_, snap, _| {
-        snap.is_some_and(|s| s.index_done && s.total_rows == 150)
+    let controller = init_test_app(cx);
+    let (win, view) = open_test_window(cx, &controller);
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.open_path(win_id, path, OpenOptions::default(), None, cx)
+                .unwrap();
+        });
+    });
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.total_rows == 150)
     });
 
     // 1. Select cell (0, 0) and extend with Shift+Down x2 and Shift+Right x1 -> 3x2 display range.
@@ -7527,7 +7540,7 @@ fn rectangular_selection_smart_copy_contracts_streaming_and_error_preservation(
     })
     .unwrap();
 
-    // 2. Shift+Click extends the range to (2, 2) -> 3x3 display range; right-click inside preserves it.
+    // 2. Shift+Click extends the range to (2, 2) -> 3x3 display range.
     cx.update_window(win.into(), |_, window, cx| {
         view.update(cx, |q, cx| {
             q.handle_grid_action(
@@ -7740,8 +7753,9 @@ fn rectangular_selection_smart_copy_contracts_streaming_and_error_preservation(
         window.render_frame(cx);
     })
     .unwrap();
-    wait_for_ui(cx, win, &controller, &view, |_, snap, _| {
-        snap.is_some_and(|s| s.filter_active && s.filter_done && s.available_rows == 76)
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.filter_active && s.filter_done && s.available_rows == 76)
     });
     cx.update(|cx| {
         assert!(
@@ -7772,13 +7786,24 @@ fn rectangular_selection_smart_copy_contracts_streaming_and_error_preservation(
 
 #[gpui_kit::test]
 fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut TestAppContext) {
+    use super::menus::{CopyAsCsv, CopyAsJson};
+
     let dir = tempfile::tempdir().unwrap();
     let dup_path = dir.path().join("dup_headers.csv");
     std::fs::write(&dup_path, "name,name\n007,alpha\n008,beta\n").unwrap();
 
-    let (controller, win, win_id, view) = open_test_window(cx, dup_path);
-    wait_for_ui(cx, win, &controller, &view, |_, snap, _| {
-        snap.is_some_and(|s| s.index_done && s.total_rows == 2)
+    let controller = init_test_app(cx);
+    let (win, view) = open_test_window(cx, &controller);
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.open_path(win_id, dup_path, OpenOptions::default(), None, cx)
+                .unwrap();
+        });
+    });
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.total_rows == 2)
     });
 
     cx.update_window(win.into(), |_, window, cx| {
@@ -7803,7 +7828,7 @@ fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut 
             let _ = c.open_path(
                 win_id,
                 bad_path.clone(),
-                quarry_core::OpenOptions::default(),
+                OpenOptions::default(),
                 Some(quarry_core::Encoding::Utf8),
                 cx,
             );
@@ -7811,8 +7836,9 @@ fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut 
         window.render_frame(cx);
     })
     .unwrap();
-    wait_for_ui(cx, win, &controller, &view, |_, snap, _| {
-        snap.is_some_and(|s| s.filename == "bad_utf8.csv" && s.index_done)
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.filename == "bad_utf8.csv" && s.index_done)
     });
     cx.update_window(win.into(), |_, window, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string("KEEP_EXISTING".into()));
