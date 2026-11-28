@@ -2373,6 +2373,7 @@ impl WorkbenchController {
                 doc.selected_columns.clear();
                 doc.column_selection_anchor = None;
             }
+            doc.selection_revision = doc.selection_revision.wrapping_add(1);
             cx.notify();
         }
     }
@@ -2406,6 +2407,7 @@ impl WorkbenchController {
             doc.clear_row_selection();
             doc.selected_columns.clear();
             doc.column_selection_anchor = None;
+            doc.selection_revision = doc.selection_revision.wrapping_add(1);
             cx.notify();
             return Some((src_row, source_col));
         }
@@ -2418,6 +2420,10 @@ impl WorkbenchController {
 
     pub fn active_view_revision(&self, window: WindowId) -> Option<u64> {
         Some(self.active_document(window)?.view_revision)
+    }
+
+    pub fn active_selection_revision(&self, window: WindowId) -> Option<u64> {
+        Some(self.active_document(window)?.selection_revision)
     }
 
     /// Targets a single cell for inspection (`CellInspector`) without collapsing an active
@@ -2488,6 +2494,7 @@ impl WorkbenchController {
             || doc.selection != prev_selection
             || had_competing
         {
+            doc.selection_revision = doc.selection_revision.wrapping_add(1);
             cx.notify();
         }
         resolved
@@ -3767,6 +3774,7 @@ impl WorkbenchController {
                 }
             }
             doc.cursor.sync_from_grid_selection(doc.selection);
+            doc.selection_revision = doc.selection_revision.wrapping_add(1);
             cx.notify();
         }
     }
@@ -3780,6 +3788,7 @@ impl WorkbenchController {
             doc.clear_row_selection();
             doc.selected_columns.clear();
             doc.column_selection_anchor = None;
+            doc.selection_revision = doc.selection_revision.wrapping_add(1);
             cx.notify();
         }
     }
@@ -3806,6 +3815,7 @@ impl WorkbenchController {
             doc.cursor.select_row(source_row);
             doc.selected_columns.clear();
             doc.column_selection_anchor = None;
+            doc.selection_revision = doc.selection_revision.wrapping_add(1);
             cx.notify();
         }
     }
@@ -3834,6 +3844,7 @@ impl WorkbenchController {
             doc.cursor.sync_from_grid_selection(doc.selection);
             doc.selected_columns.clear();
             doc.column_selection_anchor = None;
+            doc.selection_revision = doc.selection_revision.wrapping_add(1);
             cx.notify();
         }
     }
@@ -3865,6 +3876,7 @@ impl WorkbenchController {
             doc.selection = None;
             doc.cursor.clear();
             doc.clear_row_selection();
+            doc.selection_revision = doc.selection_revision.wrapping_add(1);
             cx.notify();
         }
     }
@@ -3890,6 +3902,7 @@ impl WorkbenchController {
             doc.selection = None;
             doc.cursor.clear();
             doc.clear_row_selection();
+            doc.selection_revision = doc.selection_revision.wrapping_add(1);
             cx.notify();
         }
     }

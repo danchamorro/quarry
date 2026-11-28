@@ -7947,3 +7947,215 @@ fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut 
         "invalid UTF-8 header must refuse Markdown and JSON Smart Copy and preserve clipboard"
     );
 }
+
+#[gpui_kit::test]
+fn shift_click_pointer_route_preserves_range_and_column_click_cancels_pending_range(
+    cx: &mut TestAppContext,
+) {
+    use super::menus::{CopyAsJson, CopySelection};
+
+    let controller = init_test_app(cx);
+    let (win, view) = open_test_window(cx, &controller);
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+
+    // 1. With no document open, Copy As handlers are not registered so native menus stay disabled.
+    cx.update_window(win.into(), |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("NO_DOC_SENTINEL".into()));
+        window.dispatch_action(Box::new(CopyAsJson), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("NO_DOC_SENTINEL")
+    );
+    cx.update(|cx| {
+        assert!(
+            controller.read(cx).window_message(win_id).is_none(),
+            "CopyAsJson must not execute when no document is open"
+        );
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shift_click.csv");
+    std::fs::write(
+        &path,
+        "id,secret,note\n001,SEC_1,alpha\n002,SEC_2,beta\n003,SEC_3,gamma\n",
+    )
+    .unwrap();
+
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![path.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.total_rows == 3)
+    });
+
+    // Hide `secret` (source col 1) so shown columns are [id (table col 1), note (table col 2)].
+    cx.update_window(win.into(), |_, window, cx| {
+        controller.update(cx, |c, cx| {
+            c.set_column_shown_active(win_id, 1, false, cx).unwrap();
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let click_cell = |window: &mut gpui_kit::gpui::Window,
+                      cx: &mut gpui_kit::gpui::App,
+                      table_row: usize,
+                      table_col: usize,
+                      down_mods: Modifiers,
+                      up_mods: Modifiers| {
+        let col_bounds = window.find(("col-header", table_col)).bounds();
+        let row_bounds = window.find(("row", table_row)).bounds();
+        let position = point(col_bounds.center().x, row_bounds.center().y);
+        window.dispatch_event(
+            MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: down_mods,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: down_mods,
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: up_mods,
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+    };
+
+    // 2. Click cell (0, table col 1 = `id`), then Shift+Click cell (2, table col 2 = `note`)
+    //    sending BOTH MouseDown and MouseUp through the table's pointer route.
+    cx.update_window(win.into(), |_, window, cx| {
+        click_cell(window, cx, 0, 1, Modifiers::none(), Modifiers::none());
+        click_cell(window, cx, 2, 2, Modifiers::shift(), Modifiers::shift());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let range = controller
+            .read(cx)
+            .active_cell_range(win_id)
+            .expect("Shift+Click range must survive mouse release");
+        assert_eq!(range.row_count(), 3);
+        assert_eq!(range.col_count(), 2);
+        assert_eq!(
+            controller
+                .read(cx)
+                .active_document(win_id)
+                .unwrap()
+                .selected_row_count(),
+            0,
+            "Shift+Click mouse release must not escalate to physical row selection"
+        );
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.copy_action(&CopySelection, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("001\talpha\n002\tbeta\n003\tgamma"),
+        "Cmd/Ctrl+C after Shift+Click must copy the display-space range without hidden columns"
+    );
+
+    // 3. Even if Shift is released between MouseDown and MouseUp, mouse-up must preserve the range.
+    cx.update_window(win.into(), |_, window, cx| {
+        click_cell(window, cx, 1, 2, Modifiers::shift(), Modifiers::none());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let range = controller
+            .read(cx)
+            .active_cell_range(win_id)
+            .expect("Shift+Click range must survive releasing Shift before MouseUp");
+        assert_eq!(range.row_count(), 2);
+        assert_eq!(range.col_count(), 2);
+        assert_eq!(
+            controller
+                .read(cx)
+                .active_document(win_id)
+                .unwrap()
+                .selected_row_count(),
+            0
+        );
+    });
+
+    // 4. Selecting a column header while a pending_display_cursor with range_anchor is queued
+    //    must cancel the pending replay rather than restoring the old rectangle on sync.
+    cx.update_window(win.into(), |_, window, cx| {
+        let (doc_id, view_revision, selection_revision) = {
+            let c = controller.read(cx);
+            let doc = c.active_document(win_id).unwrap();
+            (
+                c.scheduler().active_document(win_id).unwrap(),
+                doc.view_revision,
+                doc.selection_revision,
+            )
+        };
+        view.update(cx, |q, _| {
+            q.pending_display_cursor = Some(PendingDisplayCursor {
+                doc_id,
+                view_revision,
+                selection_revision,
+                display_row: 2,
+                source_col: 2,
+                range_anchor: Some(quarry_workbench::DisplayCellCoord::new(0, 0)),
+            });
+        });
+        controller.update(cx, |c, cx| {
+            c.select_column_active(win_id, 0, false, false, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let doc = controller.read(cx).active_document(win_id).unwrap();
+        assert!(
+            doc.selected_columns.contains(&0),
+            "newer column selection must remain active"
+        );
+        assert!(
+            doc.active_cell_range().is_none(),
+            "stale pending range must not overwrite the newer column selection"
+        );
+        assert!(
+            view.read(cx).pending_display_cursor.is_none(),
+            "pending_display_cursor must be cleared when selection_revision advances"
+        );
+    });
+}

@@ -364,6 +364,9 @@ pub struct Document {
     /// changes so display-space rectangular selections and background Smart Copy jobs stay
     /// cleanly bound to the active display coordinate system.
     pub view_revision: u64,
+    /// Monotonic counter incremented whenever selection changes explicitly (cell, row, column,
+    /// range, or clear) so stale pending async cursor/range replays never overwrite newer choices.
+    pub selection_revision: u64,
     /// Optional rectangular selection in display space (`0..grid_total_rows` × `0..columns.visible.len()`).
     pub cell_range: Option<DisplayCellRange>,
     pub selected_rows: RowSelection,
@@ -683,6 +686,7 @@ impl Document {
             selection: None,
             cursor: GridCursor::default(),
             view_revision: 0,
+            selection_revision: 0,
             cell_range: None,
             selected_rows: RowSelection::default(),
             selected_filtered_rows: RowSelection::default(),

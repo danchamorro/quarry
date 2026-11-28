@@ -121,6 +121,19 @@ impl Grid {
         self.shift_cell_mouse.take() == Some((row, column))
     }
 
+    /// Consumes a recent Shift+Click cell range marker on `row` when a table mouse-up escalates
+    /// to `TableEvent::SelectRow` (for example if Shift is released before mouse-up), returning
+    /// the original target table column so cell selection can be restored without replacing the range.
+    pub fn take_shift_cell_mouse_selection_on_row(&self, row: usize) -> Option<usize> {
+        let current = self.shift_cell_mouse.get()?;
+        if current.0 == row {
+            self.shift_cell_mouse.set(None);
+            Some(current.1)
+        } else {
+            None
+        }
+    }
+
     /// Clears any recorded Shift+Click cell marker.
     pub fn clear_shift_cell_mouse_selection(&self) {
         self.shift_cell_mouse.set(None);

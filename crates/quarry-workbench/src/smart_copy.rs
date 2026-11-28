@@ -669,12 +669,28 @@ impl SmartCopyPlan {
     }
 
     /// Returns `true` when the plan reads only from already-buffered rows and both row count and
-    /// raw selected-cell bytes stay small enough to run inline without blocking UI input or Escape.
+    /// estimated serialized bytes (selected cells plus repeated JSON keys / Markdown headers) stay
+    /// small enough to run inline without blocking UI input or Escape.
     pub fn is_fast_in_memory(&self) -> bool {
-        if self.row_count() > SMART_COPY_SYNC_MAX_ROWS {
+        let row_count = self.row_count();
+        if row_count > SMART_COPY_SYNC_MAX_ROWS {
             return false;
         }
-        let mut total_bytes = 0usize;
+        let mut total_bytes = match self.format {
+            SmartCopyFormat::Json => self.json_object_keys.as_ref().map_or(0usize, |keys| {
+                let per_row: usize = keys.iter().fold(0usize, |acc, k| {
+                    acc.saturating_add(k.len().saturating_add(4))
+                });
+                per_row.saturating_mul(row_count as usize)
+            }),
+            SmartCopyFormat::Markdown => self.column_names.iter().fold(0usize, |acc, name| {
+                acc.saturating_add(name.len().saturating_add(3))
+            }),
+            SmartCopyFormat::Tsv | SmartCopyFormat::Csv | SmartCopyFormat::SqlIn => 0,
+        };
+        if total_bytes > SMART_COPY_SYNC_MAX_BYTES {
+            return false;
+        }
         match &self.source {
             SmartCopyRowSource::Buffered {
                 rows,
@@ -1346,5 +1362,48 @@ mod tests {
             err,
             SmartCopyError::InvalidUtf8 { display_row: 0, .. }
         ));
+    }
+
+    #[test]
+    fn is_fast_in_memory_accounts_for_repeated_json_key_overhead() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide_header.csv");
+        let long_header = "h".repeat(2048);
+        let mut csv = format!("{long_header}\n");
+        for _ in 0..64 {
+            csv.push_str("x\n");
+        }
+        fs::write(&path, csv).unwrap();
+
+        let mut doc = Document::open(
+            &path,
+            OpenOptions {
+                header_mode: HeaderMode::FirstRow,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !doc.progress.done {
+            doc.poll().unwrap();
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        doc.set_cell_range(DisplayCellCoord::new(0, 0), DisplayCellCoord::new(63, 0));
+        let json_plan = doc
+            .prepare_smart_copy(SmartCopyFormat::Json, MAX_COPY_BYTES)
+            .expect("json plan builds");
+        assert!(
+            !json_plan.is_fast_in_memory(),
+            "64 rows × 2 KiB repeated JSON key (> 128 KiB) must offload to worker"
+        );
+        let tsv_plan = doc
+            .prepare_smart_copy(SmartCopyFormat::Tsv, MAX_COPY_BYTES)
+            .expect("tsv plan builds");
+        assert!(
+            tsv_plan.is_fast_in_memory(),
+            "small 64-byte TSV payload without repeated keys stays fast inline"
+        );
     }
 }

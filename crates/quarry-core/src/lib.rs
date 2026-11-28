@@ -1284,11 +1284,14 @@ impl Session {
                 "index does not match session source, framing, or byte range",
             )));
         }
-        let file = File::open(&self.path)?;
+        let file = crate::source_stamp::open_regular_file(&self.path)?;
         if !source_matches_stamp(&file, &self.path, &self.source_stamp)? {
             return Err(VisitRowsError::Core(QuarryError::SourceChanged));
         }
-        let end = index.section_end().unwrap_or(u64::MAX);
+        let end = index
+            .section_end()
+            .unwrap_or(u64::MAX)
+            .min(index.committed_record_end());
         let visited = visit_rows_from_open_file(
             &file,
             self.dialect.delimiter,
@@ -1991,7 +1994,7 @@ pub(crate) fn visit_rows_from_open_file<E>(
         }
         let mut segment_start = 0;
         let mut deferred_error: Option<VisitRowsError<E>> = None;
-        scanner.scan_chunk(&chunk[..read], absolute_start, |absolute_end| {
+        let scan_result = scanner.scan_chunk(&chunk[..read], absolute_start, |absolute_end| {
             let local_end = (absolute_end - absolute_start) as usize;
             if deferred_error.is_none() && row_number < target_end {
                 if cancel.load(Ordering::Relaxed) {
@@ -2027,13 +2030,14 @@ pub(crate) fn visit_rows_from_open_file<E>(
             row_number += 1;
             record_start = absolute_end;
             segment_start = local_end;
-        })?;
+        });
         if let Some(error) = deferred_error {
             return Err(error);
         }
         if row_number >= target_end {
             break;
         }
+        scan_result?;
         if row_number >= start {
             record.extend_from_slice(&chunk[segment_start..read]);
             if record.len() > max_record_bytes {
@@ -2658,6 +2662,58 @@ mod tests {
             session.record_start_offsets(&index, &[20], &cancel),
             Err(QuarryError::SourceChanged)
         ));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn visit_rows_cancellable_bounds_reads_to_committed_record_end() {
+        // Put >1 MiB of valid rows first so `Session::open` succeeds cleanly, while keeping both
+        // the last indexed rows (15999..=16000) and the trailing malformed row (16001) in the
+        // SAME 1 MiB read chunk.
+        let mut bytes = Vec::from(&b"id,val,pad\n"[..]);
+        for i in 1..=16_000_u64 {
+            bytes.extend_from_slice(format!("{i},v{i},{i:060}\n").as_bytes());
+        }
+        bytes.extend_from_slice(b"16001,bad,\"broken\"tail\n");
+        let path = fixture(&bytes);
+        let session = Session::open(
+            &path,
+            OpenOptions {
+                rows: 4,
+                delimiter: Some(b','),
+                header_mode: HeaderMode::FirstRow,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let job = session.start_indexing(IndexConfig::default()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !job.progress().done {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let partial_index = job.snapshot();
+        assert_eq!(partial_index.indexed_rows(), 16_001);
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let visited = session
+            .visit_rows_cancellable(
+                &partial_index,
+                15_999,
+                2,
+                &cancel,
+                |row, fields| -> Result<(), std::convert::Infallible> {
+                    seen.push((row, fields[1].to_vec()));
+                    Ok(())
+                },
+            )
+            .expect("indexed rows within committed_record_end must not fail on trailing bad bytes");
+        assert_eq!(visited, 2);
+        assert_eq!(
+            seen,
+            vec![(15_999, b"v15999".to_vec()), (16_000, b"v16000".to_vec())]
+        );
         fs::remove_file(path).unwrap();
     }
 }

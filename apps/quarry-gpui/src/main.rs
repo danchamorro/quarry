@@ -143,6 +143,7 @@ struct ActiveGridContextMenu {
 struct PendingDisplayCursor {
     doc_id: DocumentId,
     view_revision: u64,
+    selection_revision: u64,
     display_row: usize,
     source_col: usize,
     range_anchor: Option<DisplayCellCoord>,
@@ -187,6 +188,7 @@ impl QuarryWindow {
             )
             .cell_selectable(true)
             .row_header(false)
+            .select_on_modifier_click(false)
             .col_movable(false)
             .loop_selection(false)
         });
@@ -389,6 +391,19 @@ impl QuarryWindow {
                         if this.suppress_table_selection_depth > 0 {
                             return;
                         }
+                        if let Some(col) = table
+                            .read(cx)
+                            .delegate()
+                            .take_shift_cell_mouse_selection_on_row(*row)
+                        {
+                            this.with_suppressed_table_selection(cx, |this, cx| {
+                                this.table.update(cx, |table, cx| {
+                                    table.set_selected_cell(*row, col, cx);
+                                    cx.notify();
+                                });
+                            });
+                            return;
+                        }
                         this.pending_display_cursor = None;
                         this.pending_tab_advance_after_filter = None;
                         if table.read(cx).delegate().take_gutter_mouse_selection(*row) {
@@ -458,7 +473,12 @@ impl QuarryWindow {
                         });
                         if resolved.is_some() {
                             this.pending_display_cursor = None;
-                        } else if let (Some(doc_id), Some(view_revision), Some(source_col)) = (
+                        } else if let (
+                            Some(doc_id),
+                            Some(view_revision),
+                            Some(selection_revision),
+                            Some(source_col),
+                        ) = (
                             this.controller
                                 .read(cx)
                                 .scheduler()
@@ -466,11 +486,15 @@ impl QuarryWindow {
                             this.controller
                                 .read(cx)
                                 .active_view_revision(this.window_id),
+                            this.controller
+                                .read(cx)
+                                .active_selection_revision(this.window_id),
                             source_col,
                         ) {
                             this.pending_display_cursor = Some(PendingDisplayCursor {
                                 doc_id,
                                 view_revision,
+                                selection_revision,
                                 display_row: *row,
                                 source_col,
                                 range_anchor: None,
@@ -823,8 +847,13 @@ impl QuarryWindow {
                     .controller
                     .read(cx)
                     .active_view_revision(self.window_id);
+                let current_selection_rev = self
+                    .controller
+                    .read(cx)
+                    .active_selection_revision(self.window_id);
                 if pending.doc_id != info.document_id
                     || current_view_rev != Some(pending.view_revision)
+                    || current_selection_rev != Some(pending.selection_revision)
                 {
                     self.pending_display_cursor = None;
                 } else if let Some(display_col_idx) = info
@@ -2691,18 +2720,27 @@ impl QuarryWindow {
         if resolved.is_some() {
             self.pending_display_cursor = None;
         } else {
-            self.pending_display_cursor = match (active_doc, view_revision, source_col) {
-                (Some(doc_id), Some(view_revision), Some(source_col)) => {
-                    Some(PendingDisplayCursor {
+            let selection_revision = self
+                .controller
+                .read(cx)
+                .active_selection_revision(self.window_id);
+            self.pending_display_cursor =
+                match (active_doc, view_revision, selection_revision, source_col) {
+                    (
+                        Some(doc_id),
+                        Some(view_revision),
+                        Some(selection_revision),
+                        Some(source_col),
+                    ) => Some(PendingDisplayCursor {
                         doc_id,
                         view_revision,
+                        selection_revision,
                         display_row: target_row,
                         source_col,
                         range_anchor: None,
-                    })
-                }
-                _ => None,
-            };
+                    }),
+                    _ => None,
+                };
         }
         self.with_suppressed_table_selection(cx, |this, cx| {
             this.table.update(cx, |table, cx| {
@@ -2782,18 +2820,27 @@ impl QuarryWindow {
         if resolved.is_some() {
             self.pending_display_cursor = None;
         } else {
-            self.pending_display_cursor = match (active_doc, view_revision, source_col) {
-                (Some(doc_id), Some(view_revision), Some(source_col)) => {
-                    Some(PendingDisplayCursor {
+            let selection_revision = self
+                .controller
+                .read(cx)
+                .active_selection_revision(self.window_id);
+            self.pending_display_cursor =
+                match (active_doc, view_revision, selection_revision, source_col) {
+                    (
+                        Some(doc_id),
+                        Some(view_revision),
+                        Some(selection_revision),
+                        Some(source_col),
+                    ) => Some(PendingDisplayCursor {
                         doc_id,
                         view_revision,
+                        selection_revision,
                         display_row: active.0,
                         source_col,
                         range_anchor: Some(DisplayCellCoord::new(anchor.0 as u64, anchor.1)),
-                    })
-                }
-                _ => None,
-            };
+                    }),
+                    _ => None,
+                };
         }
         self.with_suppressed_table_selection(cx, |this, cx| {
             this.table.update(cx, |table, cx| {
@@ -6765,11 +6812,19 @@ impl Render for QuarryWindow {
             .on_action(cx.listener(Self::undo_action))
             .on_action(cx.listener(Self::redo_action))
             .on_action(cx.listener(Self::copy_action))
-            .on_action(cx.listener(Self::copy_as_tsv_action))
-            .on_action(cx.listener(Self::copy_as_csv_action))
-            .on_action(cx.listener(Self::copy_as_json_action))
-            .on_action(cx.listener(Self::copy_as_sql_in_action))
-            .on_action(cx.listener(Self::copy_as_markdown_action))
+            .when(
+                self.controller
+                    .read(cx)
+                    .active_document(self.window_id)
+                    .is_some_and(quarry_workbench::Document::has_smart_copy_target),
+                |el| {
+                    el.on_action(cx.listener(Self::copy_as_tsv_action))
+                        .on_action(cx.listener(Self::copy_as_csv_action))
+                        .on_action(cx.listener(Self::copy_as_json_action))
+                        .on_action(cx.listener(Self::copy_as_sql_in_action))
+                        .on_action(cx.listener(Self::copy_as_markdown_action))
+                },
+            )
             .on_action(cx.listener(Self::edit_action))
             .on_action(cx.listener(Self::rename_header_action))
             .on_action(cx.listener(Self::open_context_menu_action))
