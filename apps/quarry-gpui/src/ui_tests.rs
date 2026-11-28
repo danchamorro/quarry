@@ -8008,14 +8008,18 @@ fn shift_click_pointer_route_preserves_range_and_column_click_cancels_pending_ra
     // Hide `secret` (source col 1) so shown columns are [id (table col 1), note (table col 2)].
     cx.update_window(win.into(), |_, window, cx| {
         controller.update(cx, |c, cx| {
-            c.set_column_shown_active(win_id, 1, false, cx).unwrap();
+            c.active_document_mut(win_id)
+                .unwrap()
+                .set_column_shown(1, false)
+                .unwrap();
+            cx.notify();
         });
         window.render_frame(cx);
     })
     .unwrap();
 
-    let click_cell = |window: &mut gpui_kit::gpui::Window,
-                      cx: &mut gpui_kit::gpui::App,
+    let click_cell = |window: &mut Window,
+                      cx: &mut App,
                       table_row: usize,
                       table_col: usize,
                       down_mods: Modifiers,
@@ -8128,7 +8132,7 @@ fn shift_click_pointer_route_preserves_range_and_column_click_cancels_pending_ra
             )
         };
         view.update(cx, |q, _| {
-            q.pending_display_cursor = Some(PendingDisplayCursor {
+            q.pending_display_cursor = Some(super::PendingDisplayCursor {
                 doc_id,
                 view_revision,
                 selection_revision,
