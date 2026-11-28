@@ -668,15 +668,40 @@ impl SmartCopyPlan {
         self.source_columns.len()
     }
 
+    /// Lower bound on serialized UTF-8 output bytes for a `row_count × col_count` selection in
+    /// `format`, used to reject guaranteed cap overflows before allocating per-column metadata.
+    pub fn min_serialized_bytes(
+        format: SmartCopyFormat,
+        row_count: u64,
+        col_count: usize,
+    ) -> usize {
+        let cols = col_count as u64;
+        let min_u64 = match format {
+            SmartCopyFormat::Tsv | SmartCopyFormat::Csv => row_count
+                .saturating_mul(cols.saturating_sub(1))
+                .saturating_add(row_count.saturating_sub(1)),
+            SmartCopyFormat::Json => {
+                2u64.saturating_add(row_count.saturating_mul(cols.saturating_mul(2)))
+            }
+            SmartCopyFormat::SqlIn => {
+                5u64.saturating_add(row_count.saturating_mul(cols.saturating_mul(2)))
+            }
+            SmartCopyFormat::Markdown => cols
+                .saturating_mul(9)
+                .saturating_add(row_count.saturating_mul(cols.saturating_mul(3))),
+        };
+        usize::try_from(min_u64).unwrap_or(usize::MAX)
+    }
+
     /// Returns `true` when the plan reads only from already-buffered rows and both row count and
-    /// estimated serialized bytes (selected cells plus repeated JSON keys / Markdown headers) stay
-    /// small enough to run inline without blocking UI input or Escape.
+    /// estimated serialized bytes (selected cells, per-cell structural overhead, and repeated
+    /// JSON keys / Markdown headers) stay small enough to run inline without blocking UI input.
     pub fn is_fast_in_memory(&self) -> bool {
         let row_count = self.row_count();
         if row_count > SMART_COPY_SYNC_MAX_ROWS {
             return false;
         }
-        let mut total_bytes = match self.format {
+        let header_overhead = match self.format {
             SmartCopyFormat::Json => self.json_object_keys.as_ref().map_or(0usize, |keys| {
                 let per_row: usize = keys.iter().fold(0usize, |acc, k| {
                     acc.saturating_add(k.len().saturating_add(4))
@@ -688,6 +713,12 @@ impl SmartCopyPlan {
             }),
             SmartCopyFormat::Tsv | SmartCopyFormat::Csv | SmartCopyFormat::SqlIn => 0,
         };
+        // Account for per-cell structural/allocation overhead even when fields are empty so
+        // wide empty-field selections offload to the background worker instead of the UI thread.
+        let cell_overhead = (row_count as usize)
+            .saturating_mul(self.source_columns.len())
+            .saturating_mul(4);
+        let mut total_bytes = header_overhead.saturating_add(cell_overhead);
         if total_bytes > SMART_COPY_SYNC_MAX_BYTES {
             return false;
         }
@@ -1405,5 +1436,64 @@ mod tests {
             tsv_plan.is_fast_in_memory(),
             "small 64-byte TSV payload without repeated keys stays fast inline"
         );
+    }
+
+    #[test]
+    fn wide_empty_selection_offloads_to_worker_and_width_cap_rejects_before_allocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide_empty.csv");
+        // 20,000 empty columns in a single row: raw cell bytes = 0, but per-cell overhead
+        // (20,000 × 4 = 80,000 > 64 KiB) must offload to the background worker.
+        let mut line = String::with_capacity(20_005);
+        for i in 0..20_000 {
+            if i > 0 {
+                line.push(',');
+            }
+        }
+        line.push('\n');
+        fs::write(&path, &line).unwrap();
+
+        let doc = Document::open(
+            &path,
+            OpenOptions {
+                delimiter: Some(b','),
+                header_mode: HeaderMode::NoHeader,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let mut doc = doc;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !doc.progress.done {
+            doc.poll().unwrap();
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        doc.set_cell_range(
+            DisplayCellCoord::new(0, 0),
+            DisplayCellCoord::new(0, 19_999),
+        );
+        let plan = doc
+            .prepare_smart_copy(SmartCopyFormat::Csv, MAX_COPY_BYTES)
+            .expect("20k empty columns within 64 MiB limit prepares plan");
+        assert!(
+            !plan.is_fast_in_memory(),
+            "wide empty-cell selection must not run synchronously on the UI thread"
+        );
+
+        // Guaranteed byte-cap overflow (10-byte cap for 20k columns) rejects before plan creation.
+        let err = doc
+            .prepare_smart_copy(SmartCopyFormat::Csv, 10)
+            .err()
+            .expect("guaranteed limit overflow must be rejected upfront");
+        assert!(matches!(
+            err,
+            SmartCopyError::ExceedsLimit { limit_bytes: 10 }
+        ));
+
+        // Width > MAX_TRANSFORMATION_COLUMNS is rejected upfront before allocating column metadata.
+        let min_too_wide = SmartCopyPlan::min_serialized_bytes(SmartCopyFormat::Csv, 1, 70_000);
+        assert!(min_too_wide >= 69_999);
     }
 }

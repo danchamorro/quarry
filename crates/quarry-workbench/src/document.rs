@@ -6785,15 +6785,23 @@ impl Document {
         let end_row = *row_range.end();
         let row_count = range.row_count();
 
-        let source_columns: Vec<usize> = self
+        let col_slice = self
             .columns
             .visible
             .get(*col_range.start()..=*col_range.end())
-            .ok_or(SmartCopyError::EmptySelection)?
-            .to_vec();
-        if source_columns.is_empty() {
+            .ok_or(SmartCopyError::EmptySelection)?;
+        let col_count = col_slice.len();
+        if col_count == 0 {
             return Err(SmartCopyError::EmptySelection);
         }
+        // Reject pathological selection widths and guaranteed byte-cap overflows before
+        // allocating per-column header/name vectors on the UI thread.
+        if col_count > quarry_core::MAX_TRANSFORMATION_COLUMNS
+            || SmartCopyPlan::min_serialized_bytes(format, row_count, col_count) > limit_bytes
+        {
+            return Err(SmartCopyError::ExceedsLimit { limit_bytes });
+        }
+        let source_columns: Vec<usize> = col_slice.to_vec();
 
         let header_dependent = matches!(format, SmartCopyFormat::Json | SmartCopyFormat::Markdown);
         let mut raw_headers: Vec<Option<String>> = Vec::with_capacity(source_columns.len());

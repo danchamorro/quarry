@@ -34,6 +34,63 @@ fn current_clipboard_generation() -> u64 {
     GLOBAL_CLIPBOARD_GENERATION.load(Ordering::SeqCst)
 }
 
+/// Compact fingerprint of the current OS clipboard contents (without retaining payload bytes)
+/// so an in-flight background Smart Copy detects external-application clipboard changes and
+/// never overwrites newer user-copied content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClipboardFingerprint {
+    entry_count: usize,
+    total_bytes: usize,
+    hash_a: u64,
+    hash_b: u64,
+}
+
+fn clipboard_fingerprint(cx: &App) -> Option<ClipboardFingerprint> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let item = cx.read_from_clipboard()?;
+    let entries = item.entries();
+    let mut hasher_a = DefaultHasher::new();
+    let mut hash_b: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix_fnv = |state: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *state ^= u64::from(b);
+            *state = state.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    let mut total_bytes = 0usize;
+    entries.len().hash(&mut hasher_a);
+    for entry in entries {
+        match entry {
+            ClipboardEntry::String(s) => {
+                0u8.hash(&mut hasher_a);
+                let text = s.text().as_bytes();
+                text.len().hash(&mut hasher_a);
+                text.hash(&mut hasher_a);
+                mix_fnv(&mut hash_b, &[0u8]);
+                mix_fnv(&mut hash_b, text);
+                total_bytes = total_bytes.saturating_add(text.len());
+            }
+            ClipboardEntry::Image(img) => {
+                1u8.hash(&mut hasher_a);
+                img.format.hash(&mut hasher_a);
+                img.bytes.len().hash(&mut hasher_a);
+                img.bytes.hash(&mut hasher_a);
+                mix_fnv(&mut hash_b, &[1u8]);
+                mix_fnv(&mut hash_b, &img.bytes);
+                total_bytes = total_bytes.saturating_add(img.bytes.len());
+            }
+        }
+    }
+    Some(ClipboardFingerprint {
+        entry_count: entries.len(),
+        total_bytes,
+        hash_a: hasher_a.finish(),
+        hash_b,
+    })
+}
+
 #[cfg(target_os = "macos")]
 const APP_ID: &str = "io.github.danchamorro.quarry";
 
@@ -2284,6 +2341,7 @@ impl QuarryWindow {
         }
 
         let (local_gen, global_gen) = self.claim_clipboard_generation();
+        let initial_clipboard = clipboard_fingerprint(cx);
 
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -2314,9 +2372,11 @@ impl QuarryWindow {
                 }
                 this.active_copy_cancel = None;
                 this.active_copy_task = None;
-                if current_clipboard_generation() != global_gen {
-                    // Superseded by a newer explicit copy in another window; clear our stale
-                    // "Copying…" status without touching the system clipboard.
+                if current_clipboard_generation() != global_gen
+                    || clipboard_fingerprint(cx) != initial_clipboard
+                {
+                    // Superseded by a newer copy in Quarry or another application; clear our
+                    // stale "Copying…" status without overwriting the newer system clipboard.
                     this.controller.update(cx, |controller, cx| {
                         controller.set_window_message(this.window_id, None, cx);
                     });

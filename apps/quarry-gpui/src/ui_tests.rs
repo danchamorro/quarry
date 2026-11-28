@@ -8176,4 +8176,57 @@ fn shift_click_pointer_route_preserves_range_and_column_click_cancels_pending_ra
             "pending_display_cursor must be cleared when selection_revision advances"
         );
     });
+
+    // 5. External-application clipboard changes during an in-flight background Smart Copy
+    //    must be preserved instead of overwritten when the worker finishes.
+    let big_path = dir.path().join("external_clip_race.csv");
+    let mut big_csv = String::from("id,val\n");
+    for i in 1..=80 {
+        big_csv.push_str(&format!("{i:03},row_{i}\n"));
+    }
+    std::fs::write(&big_path, big_csv).unwrap();
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![big_path.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.filename == "external_clip_race.csv" && s.index_done)
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("BEFORE_COPY".into()));
+        view.update(cx, |q, cx| {
+            q.apply_display_range((0, 0), (79, 1), window, cx);
+            q.copy_as_json_action(&CopyAsJson, window, cx);
+            assert!(
+                q.active_copy_task.is_some(),
+                "80-row range (>64 sync max) must spawn background Smart Copy task"
+            );
+        });
+        // Simulate another application updating the OS clipboard without touching Quarry's
+        // process-local GLOBAL_CLIPBOARD_GENERATION.
+        cx.write_to_clipboard(ClipboardItem::new_string("FROM_EXTERNAL_APP".into()));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, _| {
+        q.active_copy_task.is_none()
+    });
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("FROM_EXTERNAL_APP"),
+        "background Smart Copy must not overwrite newer clipboard content written by another app"
+    );
 }
