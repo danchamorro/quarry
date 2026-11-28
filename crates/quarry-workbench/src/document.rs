@@ -3366,15 +3366,15 @@ impl Document {
                             let _ = self.schedule_filter_buffer(self.filter_viewport_start);
                         }
                     } else {
-            self.filter_query = None;
-            self.filter_index = None;
-            self.filter_index_tag = None;
-            self.filter_progress = None;
-            self.filtered_rows.clear();
-            self.filtered_rows_tag = None;
-            self.bump_view_revision();
-        }
-        return Err(self.diagnostic_error(error));
+                        self.filter_query = None;
+                        self.filter_index = None;
+                        self.filter_index_tag = None;
+                        self.filter_progress = None;
+                        self.filtered_rows.clear();
+                        self.filtered_rows_tag = None;
+                        self.bump_view_revision();
+                    }
+                    return Err(self.diagnostic_error(error));
                 }
             };
             self.live_watch_filter_attach = Some(attach_job);
@@ -6857,8 +6857,7 @@ impl Document {
             }
         } else {
             let buf_display_start = self.buffer_start.saturating_sub(self.data_start);
-            let buf_display_end =
-                buf_display_start.saturating_add(self.buffered_rows.len() as u64);
+            let buf_display_end = buf_display_start.saturating_add(self.buffered_rows.len() as u64);
             let in_buffer = !self.buffered_rows.is_empty()
                 && start_row >= buf_display_start
                 && end_row < buf_display_end;

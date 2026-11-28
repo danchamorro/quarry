@@ -2470,8 +2470,7 @@ impl WorkbenchController {
             doc.data_start.checked_add(active_coord.row)
         };
         let resolved = if let (Some(src_row), Some(src_col)) = (source_row, source_col) {
-            doc.cursor
-                .move_to(CellCoord::new(src_row, src_col), false);
+            doc.cursor.move_to(CellCoord::new(src_row, src_col), false);
             doc.selection = Some(GridSelection::Cell {
                 row: src_row,
                 column: src_col,

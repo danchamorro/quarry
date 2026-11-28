@@ -1956,7 +1956,8 @@ pub(crate) fn visit_rows_from_open_file<E>(
                 }
                 0
             } else {
-                let got = positional_io::read_at_exact_or_eof(file, absolute_start, &mut chunk[..limit])?;
+                let got =
+                    positional_io::read_at_exact_or_eof(file, absolute_start, &mut chunk[..limit])?;
                 if strict_end && got < limit {
                     return Err(VisitRowsError::Core(QuarryError::SourceChanged));
                 }

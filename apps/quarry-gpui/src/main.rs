@@ -259,7 +259,7 @@ impl QuarryWindow {
                         }
                     }
                     CellInspectorEvent::CopyText { text, label } => {
-                        this.cancel_active_copy();
+                        this.claim_clipboard_generation();
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                         this.set_message(AppMessage::status(*label), cx);
                     }
@@ -818,8 +818,13 @@ impl QuarryWindow {
                 }
             }
             if let Some(pending) = self.pending_display_cursor {
-                let current_view_rev = self.controller.read(cx).active_view_revision(self.window_id);
-                if pending.doc_id != info.document_id || current_view_rev != Some(pending.view_revision) {
+                let current_view_rev = self
+                    .controller
+                    .read(cx)
+                    .active_view_revision(self.window_id);
+                if pending.doc_id != info.document_id
+                    || current_view_rev != Some(pending.view_revision)
+                {
                     self.pending_display_cursor = None;
                 } else if let Some(display_col_idx) = info
                     .shown_columns
@@ -2146,14 +2151,24 @@ impl QuarryWindow {
         }
     }
 
+    /// Window-local cancellation used by Escape and Drop; never touches the process-wide
+    /// clipboard generation so unrelated windows cannot invalidate another window's active copy.
     fn cancel_active_copy(&mut self) -> bool {
         let had = self.active_copy_cancel.is_some();
         if let Some(cancel) = self.active_copy_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
         self.active_copy_task = None;
-        self.copy_generation = bump_clipboard_generation();
+        self.copy_generation = self.copy_generation.wrapping_add(1);
         had
+    }
+
+    /// Cancels any window-local copy and bumps the process-wide clipboard generation for an
+    /// explicit clipboard write so older background copies in any window cannot overwrite it.
+    fn claim_clipboard_generation(&mut self) -> (u64, u64) {
+        self.cancel_active_copy();
+        let global_gen = bump_clipboard_generation();
+        (self.copy_generation, global_gen)
     }
 
     fn effective_smart_copy_limit(&self) -> usize {
@@ -2191,7 +2206,11 @@ impl QuarryWindow {
 
         // Sync table selection if controller selection was unset on a single focused cell.
         if !has_range
-            && self.controller.read(cx).active_selection(self.window_id).is_none()
+            && self
+                .controller
+                .read(cx)
+                .active_selection(self.window_id)
+                .is_none()
             && let Some((row, col)) = self.table.read(cx).selected_cell()
             && col > 0
         {
@@ -2205,11 +2224,11 @@ impl QuarryWindow {
         }
 
         let limit_bytes = self.effective_smart_copy_limit();
-        let plan = match self
-            .controller
-            .read(cx)
-            .prepare_smart_copy_active(self.window_id, format, limit_bytes)
-        {
+        let plan = match self.controller.read(cx).prepare_smart_copy_active(
+            self.window_id,
+            format,
+            limit_bytes,
+        ) {
             Ok(plan) => plan,
             Err(error) => {
                 self.set_message(AppMessage::warning(error.to_string()), cx);
@@ -2222,6 +2241,7 @@ impl QuarryWindow {
             match plan.execute(&cancel) {
                 Ok(output) => {
                     let status = output.status_message();
+                    bump_clipboard_generation();
                     cx.write_to_clipboard(ClipboardItem::new_string(output.text));
                     self.set_message(AppMessage::status(status), cx);
                 }
@@ -2233,10 +2253,11 @@ impl QuarryWindow {
             return;
         }
 
+        let (local_gen, global_gen) = self.claim_clipboard_generation();
+
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         self.active_copy_cancel = Some(cancel);
-        let copy_gen = self.copy_generation;
         let doc_id = plan.doc_id;
         let instance_id = plan.instance_id;
         let view_revision = plan.view_revision;
@@ -2257,11 +2278,19 @@ impl QuarryWindow {
                 .spawn(async move { plan.execute(&worker_cancel) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.copy_generation != copy_gen || current_clipboard_generation() != copy_gen {
+                if this.copy_generation != local_gen {
                     return;
                 }
                 this.active_copy_cancel = None;
                 this.active_copy_task = None;
+                if current_clipboard_generation() != global_gen {
+                    // Superseded by a newer explicit copy in another window; clear our stale
+                    // "Copying…" status without touching the system clipboard.
+                    this.controller.update(cx, |controller, cx| {
+                        controller.set_window_message(this.window_id, None, cx);
+                    });
+                    return;
+                }
                 let fresh = this.controller.read(cx).verify_smart_copy_fresh(
                     this.window_id,
                     doc_id,
@@ -2371,6 +2400,7 @@ impl QuarryWindow {
             .copy_active_selection(self.window_id)
         {
             Ok(text) => {
+                bump_clipboard_generation();
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.set_message(
                     AppMessage::status(if is_row {
@@ -2642,7 +2672,10 @@ impl QuarryWindow {
             .read(cx)
             .scheduler()
             .active_document(self.window_id);
-        let view_revision = self.controller.read(cx).active_view_revision(self.window_id);
+        let view_revision = self
+            .controller
+            .read(cx)
+            .active_view_revision(self.window_id);
         let source_col = self
             .controller
             .read(cx)
@@ -2725,7 +2758,10 @@ impl QuarryWindow {
             .read(cx)
             .scheduler()
             .active_document(self.window_id);
-        let view_revision = self.controller.read(cx).active_view_revision(self.window_id);
+        let view_revision = self
+            .controller
+            .read(cx)
+            .active_view_revision(self.window_id);
         let source_col = self
             .controller
             .read(cx)
@@ -3712,7 +3748,7 @@ impl QuarryWindow {
                             .update(cx, |c, _| c.copy_row_active(this.window_id, source_row))
                         {
                             Ok(text) => {
-                                this.cancel_active_copy();
+                                this.claim_clipboard_generation();
                                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                                 this.set_message(AppMessage::status("Copied row."), cx);
                             }
@@ -3830,7 +3866,7 @@ impl QuarryWindow {
                                 c.copy_cell_active(this.window_id, source_row, source_col)
                             }) {
                                 Ok(text) => {
-                                    this.cancel_active_copy();
+                                    this.claim_clipboard_generation();
                                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                                     this.set_message(AppMessage::status("Copied cell."), cx);
                                 }
@@ -6292,34 +6328,33 @@ impl QuarryWindow {
                         )
                     }
                 };
-                let selection_suffix = if let Some(range) =
-                    info.cell_range.filter(|r| r.is_multi_cell())
-                {
-                    format!(
-                        "   ·   {}×{} cells selected",
-                        number(range.row_count()),
-                        number(range.col_count() as u64)
-                    )
-                } else if info.selected_rows_count > 0 {
-                    format!(
-                        "   ·   {} {} selected",
-                        number(info.selected_rows_count),
-                        if info.selected_rows_count == 1 {
-                            "row"
-                        } else {
-                            "rows"
-                        }
-                    )
-                } else if !info.selected_columns.is_empty() {
-                    let count = info.selected_columns.len();
-                    format!(
-                        "   ·   {} {} selected",
-                        number(count as u64),
-                        if count == 1 { "column" } else { "columns" }
-                    )
-                } else {
-                    String::new()
-                };
+                let selection_suffix =
+                    if let Some(range) = info.cell_range.filter(|r| r.is_multi_cell()) {
+                        format!(
+                            "   ·   {}×{} cells selected",
+                            number(range.row_count()),
+                            number(range.col_count() as u64)
+                        )
+                    } else if info.selected_rows_count > 0 {
+                        format!(
+                            "   ·   {} {} selected",
+                            number(info.selected_rows_count),
+                            if info.selected_rows_count == 1 {
+                                "row"
+                            } else {
+                                "rows"
+                            }
+                        )
+                    } else if !info.selected_columns.is_empty() {
+                        let count = info.selected_columns.len();
+                        format!(
+                            "   ·   {} {} selected",
+                            number(count as u64),
+                            if count == 1 { "column" } else { "columns" }
+                        )
+                    } else {
+                        String::new()
+                    };
                 let size_text = if info.section.is_some() {
                     format!(
                         "Section {} of {}",

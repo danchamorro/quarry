@@ -7947,4 +7947,3 @@ fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut 
         "invalid UTF-8 header must refuse Markdown and JSON Smart Copy and preserve clipboard"
     );
 }
-

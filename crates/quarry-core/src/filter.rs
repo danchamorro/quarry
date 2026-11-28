@@ -540,9 +540,8 @@ impl FilterIndex {
                             encoding,
                             crate::MAX_TRANSFORMATION_COLUMNS,
                         )?;
-                        for ((_, col), value) in self
-                            .edits
-                            .range((row_number, 0)..=(row_number, usize::MAX))
+                        for ((_, col), value) in
+                            self.edits.range((row_number, 0)..=(row_number, usize::MAX))
                         {
                             if let Some(slot) = fields.get_mut(*col) {
                                 *slot = Cow::Borrowed(value.as_slice());
@@ -565,11 +564,10 @@ impl FilterIndex {
                     } else {
                         record.extend_from_slice(&chunk[segment_start..local_end]);
                         if record.len() > max_record_bytes {
-                            deferred_error = Some(crate::VisitRowsError::Core(
-                                QuarryError::RecordTooLarge {
+                            deferred_error =
+                                Some(crate::VisitRowsError::Core(QuarryError::RecordTooLarge {
                                     limit: max_record_bytes,
-                                },
-                            ));
+                                }));
                         } else {
                             match record_matches_fast(
                                 &record,
@@ -595,10 +593,9 @@ impl FilterIndex {
                                             crate::MAX_TRANSFORMATION_COLUMNS,
                                         ) {
                                             Ok(mut fields) => {
-                                                for ((_, col), value) in self
-                                                    .edits
-                                                    .range((row_number, 0)..=(row_number, usize::MAX))
-                                                {
+                                                for ((_, col), value) in self.edits.range(
+                                                    (row_number, 0)..=(row_number, usize::MAX),
+                                                ) {
                                                     if let Some(slot) = fields.get_mut(*col) {
                                                         *slot = Cow::Borrowed(value.as_slice());
                                                     }

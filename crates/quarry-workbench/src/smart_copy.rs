@@ -1343,10 +1343,7 @@ mod tests {
             .expect_err("invalid UTF-8 must refuse copy");
         assert!(matches!(
             err,
-            SmartCopyError::InvalidUtf8 {
-                display_row: 0,
-                ..
-            }
+            SmartCopyError::InvalidUtf8 { display_row: 0, .. }
         ));
     }
 }
