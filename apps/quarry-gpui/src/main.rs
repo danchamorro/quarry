@@ -827,19 +827,14 @@ impl QuarryWindow {
                     .position(|&col| col == pending.source_col)
                 {
                     let resolved = if let Some(anchor) = pending.range_anchor {
-                        self.controller
-                            .update(cx, |controller, cx| {
-                                controller.extend_display_selection_active(
-                                    self.window_id,
-                                    anchor,
-                                    DisplayCellCoord::new(
-                                        pending.display_row as u64,
-                                        display_col_idx,
-                                    ),
-                                    cx,
-                                )
-                            })
-                            .and_then(|(_, resolved)| resolved)
+                        self.controller.update(cx, |controller, cx| {
+                            controller.extend_display_selection_active(
+                                self.window_id,
+                                anchor,
+                                DisplayCellCoord::new(pending.display_row as u64, display_col_idx),
+                                cx,
+                            )
+                        })
                     } else {
                         self.controller.update(cx, |controller, cx| {
                             controller.select_display_cell_active(
@@ -2736,7 +2731,7 @@ impl QuarryWindow {
             .read(cx)
             .active_document(self.window_id)
             .and_then(|doc| doc.columns.visible.get(active.1).copied());
-        let outcome = self.controller.update(cx, |controller, cx| {
+        let resolved = self.controller.update(cx, |controller, cx| {
             controller.request_viewport_rows(self.window_id, active.0 as u64, visible_rows, cx);
             controller.extend_display_selection_active(
                 self.window_id,
@@ -2745,7 +2740,7 @@ impl QuarryWindow {
                 cx,
             )
         });
-        if outcome.is_some_and(|(_, resolved)| resolved.is_some()) {
+        if resolved.is_some() {
             self.pending_display_cursor = None;
         } else {
             self.pending_display_cursor = match (active_doc, view_revision, source_col) {

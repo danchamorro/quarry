@@ -2442,21 +2442,19 @@ impl WorkbenchController {
 
     /// Extends or sets a display-space rectangular selection (`anchor..=active`) bound to the
     /// active document's `view_revision`. Collapses to a single cell when `anchor == active`.
+    /// Returns the resolved active `(source_row, source_col)` when currently buffered.
     pub fn extend_display_selection_active(
         &mut self,
         window: WindowId,
         anchor: DisplayCellCoord,
         active: DisplayCellCoord,
         cx: &mut Context<Self>,
-    ) -> Option<(Option<DisplayCellRange>, Option<(u64, usize)>)> {
+    ) -> Option<(u64, usize)> {
         let doc = self.active_document_mut(window)?;
         let range = doc.set_cell_range(anchor, active)?;
-        let effective_range = if range.is_multi_cell() {
-            Some(range)
-        } else {
+        if !range.is_multi_cell() {
             doc.clear_cell_range();
-            None
-        };
+        }
         let active_coord = range.active;
         let source_col = doc.columns.visible.get(active_coord.col).copied();
         let source_row = if doc.filter_active() {
@@ -2484,15 +2482,7 @@ impl WorkbenchController {
         doc.selected_columns.clear();
         doc.column_selection_anchor = None;
         cx.notify();
-        Some((effective_range, resolved))
-    }
-
-    pub fn clear_cell_range_active(&mut self, window: WindowId, cx: &mut Context<Self>) {
-        if let Some(doc) = self.active_document_mut(window)
-            && doc.cell_range.take().is_some()
-        {
-            cx.notify();
-        }
+        resolved
     }
 
     pub fn prepare_smart_copy_active(
