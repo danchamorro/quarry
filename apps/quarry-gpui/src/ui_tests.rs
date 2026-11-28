@@ -7465,3 +7465,768 @@ fn cell_inspector_drawer_json_pretty_invalid_stack_markdown_10mib_and_escape_foc
         assert!(view.read(cx).cell_inspector.read(cx).is_open());
     });
 }
+
+#[gpui_kit::test]
+fn rectangular_selection_smart_copy_contracts_streaming_and_error_preservation(
+    cx: &mut TestAppContext,
+) {
+    use super::grid::GridAction;
+    use super::menus::{CopyAsCsv, CopyAsJson, CopyAsMarkdown, CopyAsSqlIn, CopySelection};
+    use quarry_workbench::CommandId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("smart_copy_main.csv");
+    // Column 0: id, Column 1: secret (will be hidden), Column 2: note, Column 3: tag
+    // Row 1 (display 0): leading zero, large int, literal NULL, KEEP
+    // Row 2 (display 1): empty string, pipe/backslash/CRLF, KEEP
+    // Row 3 (display 2): ragged row (missing cols 2 & 3 -> Absent)
+    let mut csv = String::from("id,secret,note,tag\n");
+    csv.push_str("007,SECRET_1,NULL,KEEP\n");
+    csv.push_str("9007199254740993123,SECRET_2,\"a|b\\c\r\nO'Brien\",KEEP\n");
+    csv.push_str("\"\",SECRET_3\n");
+    for i in 4..=150 {
+        let tag = if i % 2 == 0 { "KEEP" } else { "DROP" };
+        csv.push_str(&format!("{i:04},SECRET_{i},note_{i},{tag}\n"));
+    }
+    std::fs::write(&path, &csv).unwrap();
+
+    let controller = init_test_app(cx);
+    let (win, view) = open_test_window(cx, &controller);
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.open_paths(win_id, vec![path], OpenOptions::default(), None, cx)
+                .unwrap();
+        });
+    });
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.total_rows == 150)
+    });
+
+    // 1. Select cell (0, 0) and extend with Shift+Down x2 and Shift+Right x1 -> 3x2 display range.
+    cx.update_window(win.into(), |_, window, cx| {
+        view.read(cx).table.focus_handle(cx).focus(window, cx);
+        view.update(cx, |q, cx| {
+            q.apply_display_cursor(0, 0, false, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let shift_mods = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    for key in ["down", "down", "right"] {
+        cx.dispatch_keystroke(
+            win.into(),
+            Keystroke {
+                modifiers: shift_mods,
+                key: key.into(),
+                key_char: None,
+            },
+        );
+    }
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let range = controller
+            .read(cx)
+            .active_cell_range(win_id)
+            .expect("Shift+Arrow must establish DisplayCellRange");
+        assert_eq!(range.row_count(), 3);
+        assert_eq!(range.col_count(), 2);
+        assert_eq!(range.summary_label(), "3×2 cells");
+    })
+    .unwrap();
+
+    // 2. Shift+Click extends the range to (2, 2) -> 3x3 display range.
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.handle_grid_action(
+                GridAction::ShiftSelectCell {
+                    table_row: 2,
+                    table_col: 3, // display col 2 (`note`)
+                },
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let range = controller.read(cx).active_cell_range(win_id).unwrap();
+        assert_eq!(range.row_count(), 3);
+        assert_eq!(range.col_count(), 3);
+    });
+
+    // 3. Reorder shown columns to [note(2), id(0), tag(3)], hiding `secret(1)` -> must clear cell_range!
+    cx.update_window(win.into(), |_, window, cx| {
+        controller.update(cx, |c, cx| {
+            c.set_active_shown_columns(win_id, vec![2, 0, 3], cx);
+        });
+        view.update(cx, |q, cx| {
+            q.table.update(cx, |t, cx| t.refresh(cx));
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert!(
+            controller.read(cx).active_cell_range(win_id).is_none(),
+            "column view change must cleanly clear DisplayCellRange"
+        );
+    });
+
+    // Apply sparse cell edit on source row 1 (`007` row), col 0 (`id`) -> `007_EDITED`.
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            let doc = c.active_document_mut(win_id).unwrap();
+            doc.begin_cell_edit(1, 0, b"007".to_vec()).unwrap();
+            doc.cell_edit.as_mut().unwrap().draft = "007_EDITED".into();
+            doc.commit_edits();
+            cx.notify();
+        });
+    });
+
+    // 4. Select display range rows 0..=2, shown cols 0..=1 (`note`, `id` — skipping hidden `secret`).
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.apply_display_range((0, 0), (2, 1), window, cx);
+            q.copy_action(&CopySelection, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let tsv = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("TSV copied");
+    assert!(
+        !tsv.contains("SECRET_"),
+        "Copy Range must NEVER include hidden columns: {tsv}"
+    );
+    assert_eq!(
+        tsv,
+        "NULL\t007_EDITED\n\"a|b\\c\r\nO'Brien\"\t9007199254740993123\n\t"
+    );
+
+    // 5. Smart Copy: JSON (display order, verbatim strings, null for absent, "" for empty, "NULL" for literal NULL).
+    cx.update_window(win.into(), |_, window, cx| {
+        let doc_id = controller.read(cx).scheduler().active_document(win_id);
+        view.update(cx, |q, cx| {
+            q.execute_palette_command(win_id, doc_id, CommandId::CopyAsJson, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let json = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("JSON copied");
+    assert_eq!(
+        json,
+        "[\n  {\"note\": \"NULL\", \"id\": \"007_EDITED\"},\n  {\"note\": \"a|b\\\\c\\r\\nO'Brien\", \"id\": \"9007199254740993123\"},\n  {\"note\": null, \"id\": \"\"}\n]"
+    );
+
+    // 6. Smart Copy: ANSI SQL IN multi-column row tuples.
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.copy_as_sql_in_action(&CopyAsSqlIn, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let sql_multi = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("SQL IN copied");
+    assert_eq!(
+        sql_multi,
+        "IN (('NULL', '007_EDITED'), ('a|b\\c\r\nO''Brien', '9007199254740993123'), (NULL, ''))"
+    );
+
+    // 7. Smart Copy: Markdown pipe table escaping `\` -> `\\`, `|` -> `\|`, CRLF -> `<br>`.
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.copy_as_markdown_action(&CopyAsMarkdown, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let md = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("Markdown copied");
+    assert_eq!(
+        md,
+        "| note | id |\n| --- | --- |\n| NULL | 007_EDITED |\n| a\\|b\\\\c<br>O'Brien | 9007199254740993123 |\n|  |  |"
+    );
+
+    // 8. Smart Copy: CSV verbatim strings + absent -> empty.
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.copy_as_csv_action(&CopyAsCsv, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let csv_out = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("CSV copied");
+    assert_eq!(
+        csv_out,
+        "NULL,007_EDITED\n\"a|b\\c\r\nO'Brien\",9007199254740993123\n,"
+    );
+
+    // 9. Smart Copy: single-column SQL IN on shown col 1 (`id`).
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.apply_display_range((0, 1), (2, 1), window, cx);
+            q.copy_as_sql_in_action(&CopyAsSqlIn, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let sql_single = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("single-col SQL IN copied");
+    assert_eq!(sql_single, "IN ('007_EDITED', '9007199254740993123', '')");
+
+    // 10. Post-escape byte cap overflow preserves the pre-existing clipboard sentinel cleanly.
+    cx.update_window(win.into(), |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL_CLIPBOARD".into()));
+        view.update(cx, |q, cx| {
+            q.smart_copy_limit_override = Some(32);
+            q.apply_display_range((0, 0), (2, 1), window, cx);
+            q.copy_as_json_action(&CopyAsJson, window, cx);
+            q.smart_copy_limit_override = None;
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("SENTINEL_CLIPBOARD"),
+        "post-escape byte-limit overflow must preserve the existing clipboard"
+    );
+
+    // 11. Distinct Copy Row contract: selecting row 1 via row gutter copies ALL source columns
+    // in physical file order, INCLUDING hidden `secret`!
+    cx.update_window(win.into(), |_, window, cx| {
+        controller.update(cx, |c, cx| {
+            c.select_row_active(win_id, 1, false, false, cx);
+        });
+        view.update(cx, |q, cx| {
+            q.copy_action(&CopySelection, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let copied_row = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("Copy Row output");
+    assert_eq!(
+        copied_row, "007_EDITED\tSECRET_1\tNULL\tKEEP",
+        "Copy Row must keep existing contract: every actual source field in file order, including hidden columns"
+    );
+
+    // 12. Large filtered selection (>64 rows) extending past the viewport buffer:
+    //     let controller sync & filtered page load finish BEFORE pressing Copy to verify
+    //     PendingDisplayCursor preserves the rectangular anchor instead of collapsing it.
+    cx.update_window(win.into(), |_, window, cx| {
+        controller
+            .update(cx, |c, cx| {
+                c.start_filter_active(
+                    win_id,
+                    quarry_core::FilterQuery::single(
+                        3,
+                        quarry_core::FilterOperator::Equals,
+                        b"KEEP".to_vec(),
+                    ),
+                    cx,
+                )
+            })
+            .unwrap();
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.filter_active && s.filter_done && s.available_rows == 76)
+    });
+    cx.update(|cx| {
+        assert!(
+            controller.read(cx).active_cell_range(win_id).is_none(),
+            "applying filter must clear DisplayCellRange"
+        );
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.apply_display_range((0, 0), (75, 1), window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    // Wait for filtered page read & sync_from_controller to resolve the pending endpoint.
+    wait_for_ui(cx, win, &controller, &view, |q, _, _| {
+        q.pending_display_cursor.is_none()
+    });
+    cx.update(|cx| {
+        let range = controller
+            .read(cx)
+            .active_cell_range(win_id)
+            .expect("resolving pending filtered endpoint must preserve DisplayCellRange");
+        assert_eq!(range.row_count(), 76);
+        assert_eq!(range.col_count(), 2);
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.copy_as_json_action(&CopyAsJson, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, _| {
+        q.active_copy_task.is_none()
+    });
+    let filtered_json = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("filtered background JSON copied");
+    assert!(!filtered_json.contains("SECRET_"));
+    assert!(filtered_json.contains("\"id\": \"007_EDITED\""));
+    assert!(filtered_json.contains("\"id\": \"0150\""));
+    assert!(filtered_json.contains("\"note\": \"note_150\""));
+
+    // 13. Jumping to a bookmark clears the rectangular range so Cmd/Ctrl+C targets the row.
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            let doc = c.active_document_mut(win_id).unwrap();
+            doc.clear_filter().unwrap();
+            let _ = doc.toggle_bookmark_row(5);
+            cx.notify();
+        });
+    });
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| !s.filter_active)
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.apply_display_range((0, 0), (2, 1), window, cx);
+        });
+        controller.update(cx, |c, cx| {
+            c.jump_to_bookmark_active(win_id, 5, cx).unwrap();
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert!(
+            controller.read(cx).active_cell_range(win_id).is_none(),
+            "bookmark jump must clear active DisplayCellRange"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn smart_copy_json_array_fallback_and_invalid_utf8_preserves_clipboard(cx: &mut TestAppContext) {
+    use super::menus::{CopyAsCsv, CopyAsJson, CopyAsMarkdown};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dup_path = dir.path().join("dup_headers.csv");
+    std::fs::write(&dup_path, "name,name\n007,alpha\n008,beta\n").unwrap();
+
+    let first_row_opts = OpenOptions {
+        header_mode: HeaderMode::FirstRow,
+        ..OpenOptions::default()
+    };
+    let controller = init_test_app(cx);
+    let (win, view) = open_test_window(cx, &controller);
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.open_paths(win_id, vec![dup_path], first_row_opts, None, cx)
+                .unwrap();
+        });
+    });
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.total_rows == 2)
+    });
+
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.apply_display_range((0, 0), (1, 1), window, cx);
+            q.copy_as_json_action(&CopyAsJson, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let json = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("JSON array fallback");
+    assert_eq!(json, "[\n  [\"007\", \"alpha\"],\n  [\"008\", \"beta\"]\n]");
+
+    // Invalid UTF-8 cell must refuse Smart Copy cleanly without touching clipboard.
+    let bad_path = dir.path().join("bad_utf8.csv");
+    std::fs::write(&bad_path, b"a,b\nok,\xff\xfe\n").unwrap();
+    cx.update_window(win.into(), |_, window, cx| {
+        controller.update(cx, |c, cx| {
+            c.open_paths(
+                win_id,
+                vec![bad_path.clone()],
+                first_row_opts,
+                Some(quarry_core::Encoding::Utf8),
+                cx,
+            )
+            .unwrap();
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.filename == "bad_utf8.csv" && s.index_done)
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("KEEP_EXISTING".into()));
+        view.update(cx, |q, cx| {
+            q.apply_display_range((0, 0), (0, 1), window, cx);
+            q.copy_as_csv_action(&CopyAsCsv, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("KEEP_EXISTING"),
+        "invalid UTF-8 Smart Copy must preserve the existing clipboard"
+    );
+
+    // Invalid UTF-8 in a selected header must refuse header-dependent formats (Markdown & JSON)
+    // without lossy replacement or silent JSON array fallback, preserving the existing clipboard.
+    let bad_hdr_path = dir.path().join("bad_header_utf8.csv");
+    std::fs::write(&bad_hdr_path, b"id,\xffbad\n007,ok\n").unwrap();
+    cx.update_window(win.into(), |_, window, cx| {
+        controller.update(cx, |c, cx| {
+            c.open_paths(
+                win_id,
+                vec![bad_hdr_path.clone()],
+                first_row_opts,
+                Some(quarry_core::Encoding::Utf8),
+                cx,
+            )
+            .unwrap();
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.filename == "bad_header_utf8.csv" && s.index_done)
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("KEEP_ON_BAD_HEADER".into()));
+        view.update(cx, |q, cx| {
+            q.apply_display_range((0, 0), (0, 1), window, cx);
+            q.copy_as_markdown_action(&CopyAsMarkdown, window, cx);
+            q.copy_as_json_action(&CopyAsJson, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("KEEP_ON_BAD_HEADER"),
+        "invalid UTF-8 header must refuse Markdown and JSON Smart Copy and preserve clipboard"
+    );
+}
+
+#[gpui_kit::test]
+fn shift_click_pointer_route_preserves_range_and_column_click_cancels_pending_range(
+    cx: &mut TestAppContext,
+) {
+    use super::menus::{CopyAsJson, CopySelection};
+
+    let controller = init_test_app(cx);
+    let (win, view) = open_test_window(cx, &controller);
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+
+    // 1. With no document open, Copy As handlers are not registered so native menus stay disabled.
+    cx.update_window(win.into(), |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("NO_DOC_SENTINEL".into()));
+        window.dispatch_action(Box::new(CopyAsJson), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("NO_DOC_SENTINEL")
+    );
+    cx.update(|cx| {
+        assert!(
+            controller.read(cx).window_message(win_id).is_none(),
+            "CopyAsJson must not execute when no document is open"
+        );
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shift_click.csv");
+    std::fs::write(
+        &path,
+        "id,secret,note\n001,SEC_1,alpha\n002,SEC_2,beta\n003,SEC_3,gamma\n",
+    )
+    .unwrap();
+
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![path.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.total_rows == 3)
+    });
+
+    // Hide `secret` (source col 1) so shown columns are [id (table col 1), note (table col 2)].
+    cx.update_window(win.into(), |_, _, cx| {
+        controller.update(cx, |c, cx| {
+            c.active_document_mut(win_id)
+                .unwrap()
+                .set_column_shown(1, false)
+                .unwrap();
+            cx.notify();
+        });
+    })
+    .unwrap();
+    cx.update_window(win.into(), |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // Dispatch MouseDown and MouseUp in separate window updates (matching real OS event ticks
+    // where GPUI flushes observers, table events, and renders between press and release).
+    let click_cell = |cx: &mut TestAppContext,
+                      table_row: usize,
+                      table_col: usize,
+                      down_mods: Modifiers,
+                      up_mods: Modifiers| {
+        let position = cx
+            .update_window(win.into(), |_, window, cx| {
+                let col_bounds = window.find(("col-header", table_col)).bounds();
+                let row_bounds = window.find(("row", table_row)).bounds();
+                let position = point(col_bounds.center().x, row_bounds.center().y);
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers: down_mods,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    MouseDownEvent {
+                        button: MouseButton::Left,
+                        position,
+                        modifiers: down_mods,
+                        click_count: 1,
+                        first_mouse: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.render_frame(cx);
+                position
+            })
+            .unwrap();
+        cx.update_window(win.into(), |_, window, cx| {
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: up_mods,
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+
+    // 2. Click cell (0, table col 1 = `id`), then Shift+Click cell (2, table col 2 = `note`)
+    //    sending BOTH MouseDown and MouseUp through the table's pointer route.
+    click_cell(cx, 0, 1, Modifiers::none(), Modifiers::none());
+    cx.update(|cx| {
+        assert_eq!(
+            controller.read(cx).active_selection(win_id),
+            Some(quarry_workbench::GridSelection::Cell { row: 1, column: 0 }),
+            "plain click must select cell (row 1, source col 0)"
+        );
+    });
+    click_cell(cx, 2, 2, Modifiers::shift(), Modifiers::shift());
+    cx.update(|cx| {
+        let range = controller
+            .read(cx)
+            .active_cell_range(win_id)
+            .expect("Shift+Click range must survive mouse release");
+        assert_eq!(range.row_count(), 3);
+        assert_eq!(range.col_count(), 2);
+        assert_eq!(
+            controller
+                .read(cx)
+                .active_document(win_id)
+                .unwrap()
+                .selected_row_count(),
+            0,
+            "Shift+Click mouse release must not escalate to physical row selection"
+        );
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.copy_action(&CopySelection, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("001\talpha\n002\tbeta\n003\tgamma"),
+        "Cmd/Ctrl+C after Shift+Click must copy the display-space range without hidden columns"
+    );
+
+    // 3. Even if Shift is released between MouseDown and MouseUp, mouse-up must preserve the range.
+    click_cell(cx, 1, 2, Modifiers::shift(), Modifiers::none());
+    cx.update(|cx| {
+        let range = controller
+            .read(cx)
+            .active_cell_range(win_id)
+            .expect("Shift+Click range must survive releasing Shift before MouseUp");
+        assert_eq!(range.row_count(), 2);
+        assert_eq!(range.col_count(), 2);
+        assert_eq!(
+            controller
+                .read(cx)
+                .active_document(win_id)
+                .unwrap()
+                .selected_row_count(),
+            0
+        );
+    });
+
+    // 4. Selecting a column header while a pending_display_cursor with range_anchor is queued
+    //    must cancel the pending replay rather than restoring the old rectangle on sync.
+    cx.update_window(win.into(), |_, window, cx| {
+        let (doc_id, view_revision, selection_revision) = {
+            let c = controller.read(cx);
+            let doc = c.active_document(win_id).unwrap();
+            (
+                c.scheduler().active_document(win_id).unwrap(),
+                doc.view_revision,
+                doc.selection_revision,
+            )
+        };
+        view.update(cx, |q, _| {
+            q.pending_display_cursor = Some(super::PendingDisplayCursor {
+                doc_id,
+                view_revision,
+                selection_revision,
+                display_row: 2,
+                source_col: 2,
+                range_anchor: Some(quarry_workbench::DisplayCellCoord::new(0, 0)),
+            });
+        });
+        controller.update(cx, |c, cx| {
+            c.select_column_active(win_id, 0, false, false, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let doc = controller.read(cx).active_document(win_id).unwrap();
+        assert!(
+            doc.selected_columns.contains(&0),
+            "newer column selection must remain active"
+        );
+        assert!(
+            doc.active_cell_range().is_none(),
+            "stale pending range must not overwrite the newer column selection"
+        );
+        assert!(
+            view.read(cx).pending_display_cursor.is_none(),
+            "pending_display_cursor must be cleared when selection_revision advances"
+        );
+    });
+
+    // 5. External-application clipboard changes during an in-flight background Smart Copy
+    //    must be preserved instead of overwritten when the worker finishes.
+    let big_path = dir.path().join("external_clip_race.csv");
+    let mut big_csv = String::from("id,val\n");
+    for i in 1..=80 {
+        big_csv.push_str(&format!("{i:03},row_{i}\n"));
+    }
+    std::fs::write(&big_path, big_csv).unwrap();
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![big_path.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.filename == "external_clip_race.csv" && s.index_done)
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("BEFORE_COPY".into()));
+        view.update(cx, |q, cx| {
+            q.apply_display_range((0, 0), (79, 1), window, cx);
+            q.copy_as_json_action(&CopyAsJson, window, cx);
+            assert!(
+                q.active_copy_task.is_some(),
+                "80-row range (>64 sync max) must spawn background Smart Copy task"
+            );
+        });
+        // Simulate another application updating the OS clipboard without touching Quarry's
+        // process-local GLOBAL_CLIPBOARD_GENERATION.
+        cx.write_to_clipboard(ClipboardItem::new_string("FROM_EXTERNAL_APP".into()));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, _| {
+        q.active_copy_task.is_none()
+    });
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("FROM_EXTERNAL_APP"),
+        "background Smart Copy must not overwrite newer clipboard content written by another app"
+    );
+}

@@ -34,9 +34,11 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use export::source_matches_stamp;
 use source_stamp::SourceStamp;
 
 pub use case::CaseSensitivity;
@@ -1259,6 +1261,57 @@ impl Session {
         )
     }
 
+    /// Streams indexed rows one record at a time from a single pinned, source-guard-verified file
+    /// descriptor, checking `cancel` between every chunk and record without retaining batches in RAM.
+    pub fn visit_rows_cancellable<E>(
+        &self,
+        index: &StructuralIndex,
+        start: u64,
+        count: u64,
+        cancel: &AtomicBool,
+        on_row: impl FnMut(u64, &[Cow<'_, [u8]>]) -> Result<(), E>,
+    ) -> Result<u64, VisitRowsError<E>> {
+        let (section_base, section_end) = self.active_byte_range();
+        if !index.matches_session(
+            &self.source_stamp,
+            self.dialect.delimiter,
+            self.encoding,
+            section_base,
+            section_end,
+            self.is_section(),
+        ) {
+            return Err(VisitRowsError::Core(QuarryError::InvalidOption(
+                "index does not match session source, framing, or byte range",
+            )));
+        }
+        let file = crate::source_stamp::open_regular_file(&self.path)?;
+        if !source_matches_stamp(&file, &self.path, &self.source_stamp)? {
+            return Err(VisitRowsError::Core(QuarryError::SourceChanged));
+        }
+        let end = index
+            .section_end()
+            .unwrap_or(u64::MAX)
+            .min(index.committed_record_end());
+        let visited = visit_rows_from_open_file(
+            &file,
+            self.dialect.delimiter,
+            index,
+            start,
+            count,
+            DEFAULT_MAX_RECORD_BYTES,
+            self.encoding,
+            end,
+            false,
+            !self.section_is_interior(),
+            cancel,
+            on_row,
+        )?;
+        if !source_matches_stamp(&file, &self.path, &self.source_stamp)? {
+            return Err(VisitRowsError::Core(QuarryError::SourceChanged));
+        }
+        Ok(visited)
+    }
+
     /// Resolves the byte offset where logical record `row` starts in this session's active
     /// backing file, returning `Ok(None)` if the row is not yet indexed or past EOF.
     pub fn record_start_offset(
@@ -1819,6 +1872,184 @@ fn read_bootstrap_rows_from_open_file(
         start = rec_end;
     }
     Ok(rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Error returned by streaming cancellable row visitors ([`Session::visit_rows_cancellable`],
+/// [`Session::visit_filtered_rows_cancellable`], and [`LiveWatchReader`] visitors).
+#[derive(Debug)]
+pub enum VisitRowsError<E> {
+    Core(QuarryError),
+    Cancelled,
+    Visitor(E),
+}
+
+impl<E> From<QuarryError> for VisitRowsError<E> {
+    fn from(error: QuarryError) -> Self {
+        Self::Core(error)
+    }
+}
+
+impl<E> From<io::Error> for VisitRowsError<E> {
+    fn from(error: io::Error) -> Self {
+        Self::Core(QuarryError::Io(error))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn visit_rows_from_open_file<E>(
+    file: &File,
+    delimiter: u8,
+    index: &StructuralIndex,
+    start: u64,
+    count: u64,
+    max_record_bytes: usize,
+    encoding: Encoding,
+    end: u64,
+    strict_end: bool,
+    strip_bom_at_zero: bool,
+    cancel: &AtomicBool,
+    mut on_row: impl FnMut(u64, &[Cow<'_, [u8]>]) -> Result<(), E>,
+) -> Result<u64, VisitRowsError<E>> {
+    if count == 0 {
+        return Ok(0);
+    }
+    if start >= index.indexed_rows() {
+        return Err(VisitRowsError::Core(QuarryError::RowNotIndexed {
+            requested: start,
+            indexed_rows: index.indexed_rows(),
+        }));
+    }
+
+    let target_end = start.saturating_add(count).min(index.indexed_rows());
+    let checkpoint = index.nearest_checkpoint(start);
+    let mut scanner = RecordScanner::at_offset_with_bom_handling(
+        delimiter,
+        checkpoint.offset,
+        encoding,
+        strip_bom_at_zero,
+    )?;
+    let mut chunk = vec![0; encoding.chunk_size(DEFAULT_READ_CHUNK)];
+    let mut absolute_start = checkpoint.offset;
+    let mut row_number = checkpoint.row;
+    let mut record_start = checkpoint.offset;
+    let mut record = Vec::new();
+    let mut visited = 0u64;
+
+    while row_number < target_end {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(VisitRowsError::Cancelled);
+        }
+        let remaining = end.saturating_sub(absolute_start);
+        let read = if remaining == 0 {
+            0
+        } else {
+            if strict_end && encoding.is_utf16() && remaining == 1 {
+                return Err(VisitRowsError::Core(QuarryError::SourceChanged));
+            }
+            let mut limit = chunk
+                .len()
+                .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+            if encoding.is_utf16() {
+                limit &= !1;
+            }
+            if limit == 0 {
+                if strict_end {
+                    return Err(VisitRowsError::Core(QuarryError::SourceChanged));
+                }
+                0
+            } else {
+                let got =
+                    positional_io::read_at_exact_or_eof(file, absolute_start, &mut chunk[..limit])?;
+                if strict_end && got < limit {
+                    return Err(VisitRowsError::Core(QuarryError::SourceChanged));
+                }
+                if encoding.is_utf16() && got % 2 == 1 {
+                    return Err(VisitRowsError::Core(QuarryError::EncodingAt {
+                        encoding,
+                        offset: absolute_start.saturating_add(got as u64 - 1),
+                        reason: "truncated UTF-16 code unit".into(),
+                    }));
+                }
+                got
+            }
+        };
+        if read == 0 {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(VisitRowsError::Cancelled);
+            }
+            if !record.is_empty() && row_number >= start && row_number < target_end {
+                let fields = parse_encoded_record_with_bom_and_field_limit(
+                    &record,
+                    delimiter,
+                    row_number,
+                    strip_bom_at_zero && record_start == 0,
+                    encoding,
+                    MAX_TRANSFORMATION_COLUMNS,
+                )?;
+                on_row(row_number, &fields).map_err(VisitRowsError::Visitor)?;
+                visited += 1;
+            }
+            break;
+        }
+        let mut segment_start = 0;
+        let mut deferred_error: Option<VisitRowsError<E>> = None;
+        let scan_result = scanner.scan_chunk(&chunk[..read], absolute_start, |absolute_end| {
+            let local_end = (absolute_end - absolute_start) as usize;
+            if deferred_error.is_none() && row_number < target_end {
+                if cancel.load(Ordering::Relaxed) {
+                    deferred_error = Some(VisitRowsError::Cancelled);
+                } else if row_number >= start {
+                    record.extend_from_slice(&chunk[segment_start..local_end]);
+                    if record.len() > max_record_bytes {
+                        deferred_error = Some(VisitRowsError::Core(QuarryError::RecordTooLarge {
+                            limit: max_record_bytes,
+                        }));
+                    } else {
+                        match parse_encoded_record_with_bom_and_field_limit(
+                            &record,
+                            delimiter,
+                            row_number,
+                            strip_bom_at_zero && record_start == 0,
+                            encoding,
+                            MAX_TRANSFORMATION_COLUMNS,
+                        ) {
+                            Ok(fields) => {
+                                if let Err(err) = on_row(row_number, &fields) {
+                                    deferred_error = Some(VisitRowsError::Visitor(err));
+                                } else {
+                                    visited += 1;
+                                }
+                            }
+                            Err(error) => deferred_error = Some(VisitRowsError::Core(error)),
+                        }
+                    }
+                    record.clear();
+                }
+            }
+            row_number += 1;
+            record_start = absolute_end;
+            segment_start = local_end;
+        });
+        if let Some(error) = deferred_error {
+            return Err(error);
+        }
+        if row_number >= target_end {
+            break;
+        }
+        scan_result?;
+        if row_number >= start {
+            record.extend_from_slice(&chunk[segment_start..read]);
+            if record.len() > max_record_bytes {
+                return Err(VisitRowsError::Core(QuarryError::RecordTooLarge {
+                    limit: max_record_bytes,
+                }));
+            }
+        }
+        absolute_start += read as u64;
+    }
+
+    Ok(visited)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2431,6 +2662,58 @@ mod tests {
             session.record_start_offsets(&index, &[20], &cancel),
             Err(QuarryError::SourceChanged)
         ));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn visit_rows_cancellable_bounds_reads_to_committed_record_end() {
+        // Put >1 MiB of valid rows first so `Session::open` succeeds cleanly, while keeping both
+        // the last indexed rows (15999..=16000) and the trailing malformed row (16001) in the
+        // SAME 1 MiB read chunk.
+        let mut bytes = Vec::from(&b"id,val,pad\n"[..]);
+        for i in 1..=16_000_u64 {
+            bytes.extend_from_slice(format!("{i},v{i},{i:060}\n").as_bytes());
+        }
+        bytes.extend_from_slice(b"16001,bad,\"broken\"tail\n");
+        let path = fixture(&bytes);
+        let session = Session::open(
+            &path,
+            OpenOptions {
+                rows: 4,
+                delimiter: Some(b','),
+                header_mode: HeaderMode::FirstRow,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let job = session.start_indexing(IndexConfig::default()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !job.progress().done {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let partial_index = job.snapshot();
+        assert_eq!(partial_index.indexed_rows(), 16_001);
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let visited = session
+            .visit_rows_cancellable(
+                &partial_index,
+                15_999,
+                2,
+                &cancel,
+                |row, fields| -> Result<(), std::convert::Infallible> {
+                    seen.push((row, fields[1].to_vec()));
+                    Ok(())
+                },
+            )
+            .expect("indexed rows within committed_record_end must not fail on trailing bad bytes");
+        assert_eq!(visited, 2);
+        assert_eq!(
+            seen,
+            vec![(15_999, b"v15999".to_vec()), (16_000, b"v16000".to_vec())]
+        );
         fs::remove_file(path).unwrap();
     }
 }

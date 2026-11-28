@@ -412,6 +412,243 @@ impl FilterIndex {
         }
     }
 
+    /// Streams matching filtered rows one record at a time from a pinned open file descriptor,
+    /// checking `cancel` on every chunk and scanned record so sparse filters cancel promptly and
+    /// peak RAM stays O(1) records.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn visit_matches_from_file_cancellable<E>(
+        &self,
+        file: &File,
+        delimiter: u8,
+        encoding: Encoding,
+        end_limit: u64,
+        strict_end: bool,
+        strip_bom_at_zero: bool,
+        start_match: u64,
+        count: u64,
+        max_record_bytes: usize,
+        cancel: &AtomicBool,
+        mut on_match: impl FnMut(u64, u64, &[Cow<'_, [u8]>]) -> Result<(), E>,
+    ) -> Result<u64, crate::VisitRowsError<E>> {
+        if count == 0 {
+            return Ok(0);
+        }
+        if start_match >= self.matches_found() {
+            return Err(crate::VisitRowsError::Core(QuarryError::MatchNotIndexed {
+                requested: start_match,
+                indexed_matches: self.matches_found(),
+            }));
+        }
+        let target_end = start_match.saturating_add(count).min(self.matches_found());
+        let checkpoint = self
+            .nearest_checkpoint(start_match)
+            .expect("a non-empty filter index retains match zero");
+        let scan_limit = match self.scan_limit {
+            Some(limit) => limit.min(end_limit),
+            None => end_limit,
+        };
+        let matchers = compile_matchers(self.query())?;
+        let groups = predicate_groups(self.query());
+        let mut scanner = RecordScanner::at_offset_with_bom_handling(
+            delimiter,
+            checkpoint.offset,
+            encoding,
+            strip_bom_at_zero,
+        )?;
+        let mut chunk = vec![0; encoding.chunk_size(DEFAULT_READ_CHUNK)];
+        let mut absolute_start = checkpoint.offset;
+        let mut row_number = checkpoint.row;
+        let mut record_start = checkpoint.offset;
+        let mut match_ordinal = checkpoint.match_ordinal;
+        let mut record = Vec::new();
+        let max_column = self
+            .query()
+            .predicates
+            .iter()
+            .map(|predicate| predicate.column)
+            .max()
+            .unwrap_or(0);
+        let mut field_ranges = Vec::new();
+        let mut visited = 0u64;
+
+        while match_ordinal < target_end {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(crate::VisitRowsError::Cancelled);
+            }
+            let remaining = scan_limit.saturating_sub(absolute_start);
+            let read = if remaining == 0 {
+                0
+            } else {
+                if strict_end && encoding.is_utf16() && remaining == 1 {
+                    return Err(crate::VisitRowsError::Core(QuarryError::SourceChanged));
+                }
+                let mut cap = usize::try_from(remaining)
+                    .unwrap_or(chunk.len())
+                    .min(chunk.len());
+                if encoding.is_utf16() {
+                    cap &= !1;
+                }
+                if cap == 0 {
+                    if strict_end {
+                        return Err(crate::VisitRowsError::Core(QuarryError::SourceChanged));
+                    }
+                    0
+                } else {
+                    let got = read_at_exact_or_eof(file, absolute_start, &mut chunk[..cap])?;
+                    if strict_end && got < cap {
+                        return Err(crate::VisitRowsError::Core(QuarryError::SourceChanged));
+                    }
+                    if encoding.is_utf16() && got % 2 == 1 {
+                        return Err(crate::VisitRowsError::Core(QuarryError::EncodingAt {
+                            encoding,
+                            offset: absolute_start.saturating_add(got as u64 - 1),
+                            reason: "truncated UTF-16 code unit".into(),
+                        }));
+                    }
+                    got
+                }
+            };
+            if read == 0 {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(crate::VisitRowsError::Cancelled);
+                }
+                if !record.is_empty() && match_ordinal < target_end {
+                    if record.len() > max_record_bytes {
+                        return Err(crate::VisitRowsError::Core(QuarryError::RecordTooLarge {
+                            limit: max_record_bytes,
+                        }));
+                    }
+                    if record_matches_fast(
+                        &record,
+                        delimiter,
+                        row_number,
+                        strip_bom_at_zero && record_start == 0,
+                        self.query(),
+                        &matchers,
+                        &groups,
+                        max_column,
+                        &self.edits,
+                        encoding,
+                        &mut field_ranges,
+                    )? && match_ordinal >= start_match
+                    {
+                        let mut fields = parse_encoded_record_with_bom_and_field_limit(
+                            &record,
+                            delimiter,
+                            row_number,
+                            strip_bom_at_zero && record_start == 0,
+                            encoding,
+                            crate::MAX_TRANSFORMATION_COLUMNS,
+                        )?;
+                        for ((_, col), value) in
+                            self.edits.range((row_number, 0)..=(row_number, usize::MAX))
+                        {
+                            if let Some(slot) = fields.get_mut(*col) {
+                                *slot = Cow::Borrowed(value.as_slice());
+                            }
+                        }
+                        on_match(match_ordinal, row_number, &fields)
+                            .map_err(crate::VisitRowsError::Visitor)?;
+                        visited += 1;
+                    }
+                }
+                break;
+            }
+            let mut segment_start = 0;
+            let mut deferred_error: Option<crate::VisitRowsError<E>> = None;
+            let scan_result = scanner.scan_chunk(&chunk[..read], absolute_start, |absolute_end| {
+                let local_end = (absolute_end - absolute_start) as usize;
+                if deferred_error.is_none() && match_ordinal < target_end {
+                    if cancel.load(Ordering::Relaxed) {
+                        deferred_error = Some(crate::VisitRowsError::Cancelled);
+                    } else {
+                        record.extend_from_slice(&chunk[segment_start..local_end]);
+                        if record.len() > max_record_bytes {
+                            deferred_error =
+                                Some(crate::VisitRowsError::Core(QuarryError::RecordTooLarge {
+                                    limit: max_record_bytes,
+                                }));
+                        } else {
+                            match record_matches_fast(
+                                &record,
+                                delimiter,
+                                row_number,
+                                strip_bom_at_zero && record_start == 0,
+                                self.query(),
+                                &matchers,
+                                &groups,
+                                max_column,
+                                &self.edits,
+                                encoding,
+                                &mut field_ranges,
+                            ) {
+                                Ok(true) => {
+                                    if match_ordinal >= start_match {
+                                        match parse_encoded_record_with_bom_and_field_limit(
+                                            &record,
+                                            delimiter,
+                                            row_number,
+                                            strip_bom_at_zero && record_start == 0,
+                                            encoding,
+                                            crate::MAX_TRANSFORMATION_COLUMNS,
+                                        ) {
+                                            Ok(mut fields) => {
+                                                for ((_, col), value) in self.edits.range(
+                                                    (row_number, 0)..=(row_number, usize::MAX),
+                                                ) {
+                                                    if let Some(slot) = fields.get_mut(*col) {
+                                                        *slot = Cow::Borrowed(value.as_slice());
+                                                    }
+                                                }
+                                                if let Err(err) =
+                                                    on_match(match_ordinal, row_number, &fields)
+                                                {
+                                                    deferred_error =
+                                                        Some(crate::VisitRowsError::Visitor(err));
+                                                } else {
+                                                    visited += 1;
+                                                }
+                                            }
+                                            Err(error) => {
+                                                deferred_error =
+                                                    Some(crate::VisitRowsError::Core(error));
+                                            }
+                                        }
+                                    }
+                                    match_ordinal += 1;
+                                }
+                                Ok(false) => {}
+                                Err(error) => {
+                                    deferred_error = Some(crate::VisitRowsError::Core(error));
+                                }
+                            }
+                        }
+                    }
+                }
+                record.clear();
+                row_number += 1;
+                record_start = absolute_end;
+                segment_start = local_end;
+            });
+            if let Some(error) = deferred_error {
+                return Err(error);
+            }
+            if match_ordinal >= target_end {
+                break;
+            }
+            scan_result?;
+            record.extend_from_slice(&chunk[segment_start..read]);
+            if record.len() > max_record_bytes {
+                return Err(crate::VisitRowsError::Core(QuarryError::RecordTooLarge {
+                    limit: max_record_bytes,
+                }));
+            }
+            absolute_start += read as u64;
+        }
+
+        Ok(visited)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn read_matches_from_file_cancellable(
         &self,
@@ -1236,6 +1473,45 @@ impl Session {
             count,
             DEFAULT_MAX_RECORD_BYTES,
         )
+    }
+
+    /// Streams matching filtered rows one record at a time from a single pinned,
+    /// source-guard-verified file descriptor, checking `cancel` between every chunk and record.
+    pub fn visit_filtered_rows_cancellable<E>(
+        &self,
+        index: &FilterIndex,
+        start_match: u64,
+        count: u64,
+        cancel: &AtomicBool,
+        on_match: impl FnMut(u64, u64, &[Cow<'_, [u8]>]) -> Result<(), E>,
+    ) -> Result<u64, crate::VisitRowsError<E>> {
+        self.check_filter_index(index)?;
+        let file = crate::source_stamp::open_regular_file(&self.path)?;
+        if let Some(source) = &index.source {
+            source.check_file(&file)?;
+        }
+        let end_limit = self.active_byte_range().1;
+        let strip_bom_at_zero = index
+            .source
+            .as_ref()
+            .is_none_or(|source| source.strip_bom_at_zero);
+        let visited = index.visit_matches_from_file_cancellable(
+            &file,
+            self.dialect.delimiter,
+            self.encoding,
+            end_limit,
+            false,
+            strip_bom_at_zero,
+            start_match,
+            count,
+            DEFAULT_MAX_RECORD_BYTES,
+            cancel,
+            on_match,
+        )?;
+        if let Some(source) = &index.source {
+            source.check_file(&file)?;
+        }
+        Ok(visited)
     }
 
     pub fn start_filtered_read(
@@ -4909,5 +5185,71 @@ mod tests {
         fs::remove_file(exp_serial).unwrap();
         fs::remove_file(exp_parallel).unwrap();
         fs::remove_file(big_path).unwrap();
+    }
+
+    #[test]
+    fn visit_filtered_rows_cancellable_ignores_malformed_record_past_requested_matches() {
+        // Put >1 MiB of valid rows first so `Session::open` succeeds cleanly, while keeping both
+        // the last requested match (row 16000) and the trailing malformed row (16001) in the
+        // SAME 1 MiB read chunk.
+        let mut bytes = Vec::from(&b"id,tag,pad\n"[..]);
+        for i in 1..=16_000_u64 {
+            let tag = if i == 4_000 || i == 15_999 || i == 16_000 {
+                "KEEP"
+            } else {
+                "SKIP"
+            };
+            bytes.extend_from_slice(format!("{i},{tag},{i:060}\n").as_bytes());
+        }
+        bytes.extend_from_slice(b"16001,SKIP,\"broken\"tail\n");
+        let path = fixture(&bytes);
+        let session = Session::open(
+            &path,
+            OpenOptions {
+                rows: 4,
+                delimiter: Some(b','),
+                header_mode: HeaderMode::FirstRow,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let query = FilterQuery::single(1, FilterOperator::Equals, b"KEEP".to_vec());
+        let job = session.start_filter(query).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !job.progress().done {
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let partial_index = job.snapshot();
+        assert_eq!(
+            partial_index.matches_found(),
+            3,
+            "filter producer publishes all three valid matches before failing on malformed tail"
+        );
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let visited = session
+            .visit_filtered_rows_cancellable(
+                &partial_index,
+                0,
+                3,
+                &cancel,
+                |ord, row, fields| -> Result<(), std::convert::Infallible> {
+                    seen.push((ord, row, fields[0].to_vec()));
+                    Ok(())
+                },
+            )
+            .expect("visiting already-indexed matches must not fail on trailing malformed record");
+        assert_eq!(visited, 3);
+        assert_eq!(
+            seen,
+            vec![
+                (0, 4_000, b"4000".to_vec()),
+                (1, 15_999, b"15999".to_vec()),
+                (2, 16_000, b"16000".to_vec()),
+            ]
+        );
+        fs::remove_file(path).unwrap();
     }
 }

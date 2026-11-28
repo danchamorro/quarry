@@ -2330,6 +2330,7 @@ pub fn open_about_dialog(
                             })
                             .small()
                             .on_click(move |_, _, cx| {
+                                crate::bump_clipboard_generation();
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     details_btn.clone(),
                                 ));
