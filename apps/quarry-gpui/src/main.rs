@@ -161,11 +161,12 @@ use menus::{
     OpenSection, OpenUtf8, OpenUtf16Be, OpenUtf16Le, OpenWindows1252, PauseResumeIndexing,
     PinSelectedColumn, PreviousBookmark, PreviousTab, QUARRY_KEY_CONTEXT, QuitApp, RedoEdit,
     ReloadFromDisk, RenameHeader, ReplaceText, SaveAsFile, SaveAsUtf8, SaveFile, ShowAllWhitespace,
-    SortRows, SplitColumn, TemporaryStorage, ThemeDark, ThemeLight, ThemeOmarchy, ThemeSystem,
-    ToggleBookmark, ToggleBookmarks, ToggleCellInspector, ToggleColumns, ToggleFilters,
-    ToggleFocusMode, ToggleLiveWatch, ToggleQueryBar, ToggleSemanticTinting, ToggleVimMotions,
-    ToggleWordWrap, UndoEdit, UnpinAllColumns, UnpinSelectedColumn, VerifySectionBoundary,
-    bind_shortcuts, encoding_label, install_menus, sync_menus,
+    SortRows, SplitColumn, TemporaryStorage, ThemeCustom, ThemeDark, ThemeLight,
+    ThemeMenuSelection, ThemeOmarchy, ThemeSystem, ToggleBookmark, ToggleBookmarks,
+    ToggleCellInspector, ToggleColumns, ToggleFilters, ToggleFocusMode, ToggleLiveWatch,
+    ToggleQueryBar, ToggleSemanticTinting, ToggleVimMotions, ToggleWordWrap, UndoEdit,
+    UnpinAllColumns, UnpinSelectedColumn, VerifySectionBoundary, bind_shortcuts, encoding_label,
+    install_menus, sync_menus,
 };
 
 /// Minimum desktop window size (`860 x 540`) matching Focus Mode's >= 95% data viewport guarantee.
@@ -835,12 +836,20 @@ impl QuarryWindow {
 
     fn current_menu_state(&self, cx: &App) -> MenuCheckState {
         let controller = self.controller.read(cx);
+        let theme = match &controller.resolved_theme().preference {
+            ThemePreference::System => ThemeMenuSelection::System,
+            ThemePreference::Light => ThemeMenuSelection::Light,
+            ThemePreference::Dark => ThemeMenuSelection::Dark,
+            ThemePreference::Omarchy => ThemeMenuSelection::Omarchy,
+            ThemePreference::Custom(_) => ThemeMenuSelection::Custom,
+        };
         MenuCheckState {
             focus_mode: self.focus_mode,
             semantic_tinting: controller.semantic_tinting_enabled(),
             show_all_whitespace: controller.show_all_whitespace(),
             word_wrap: controller.effective_word_wrap(self.window_id).is_active(),
             vim_motions: controller.vim_motions_enabled(),
+            theme,
         }
     }
 
@@ -3897,6 +3906,10 @@ impl QuarryWindow {
             CommandId::ThemeLight => self.theme_light_action(&ThemeLight, window, cx),
             CommandId::ThemeDark => self.theme_dark_action(&ThemeDark, window, cx),
             CommandId::ThemeOmarchy => self.theme_omarchy_action(&ThemeOmarchy, window, cx),
+            CommandId::ThemeCustom => {
+                restore_focus = false;
+                self.theme_custom_action(&ThemeCustom, window, cx);
+            }
             CommandId::NewWindow => {
                 restore_focus = false;
                 self.new_window_action(&NewWindow, window, cx);
@@ -5767,6 +5780,21 @@ impl QuarryWindow {
 
     fn theme_omarchy_action(&mut self, _: &ThemeOmarchy, _: &mut Window, cx: &mut Context<Self>) {
         self.set_theme_preference(ThemePreference::Omarchy, cx);
+    }
+
+    fn theme_custom_action(
+        &mut self,
+        _: &ThemeCustom,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing || self.confirming {
+            return;
+        }
+        self.set_editing(true, cx);
+        self.panels.update(cx, |p, cx| p.close(window, cx));
+        let on_closed = self.restore_grid_focus_callback(cx);
+        workflows_ui::open_custom_themes_dialog(self.controller.clone(), on_closed, window, cx);
     }
 
     fn about_quarry_action(
@@ -7667,6 +7695,7 @@ impl Render for QuarryWindow {
             .on_action(cx.listener(Self::theme_light_action))
             .on_action(cx.listener(Self::theme_dark_action))
             .on_action(cx.listener(Self::theme_omarchy_action))
+            .on_action(cx.listener(Self::theme_custom_action))
             .on_action(cx.listener(Self::toggle_columns_action))
             .on_action(cx.listener(Self::toggle_filters_action))
             .on_action(cx.listener(Self::toggle_query_bar_action))

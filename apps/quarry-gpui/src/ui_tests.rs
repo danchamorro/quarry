@@ -8931,3 +8931,211 @@ async fn full_grid_lines_flush_column_padding_across_gutter_pinned_and_scrolling
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+async fn custom_toml_themes_apply_persist_import_and_fallback_on_low_contrast(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let pref_file = dir.path().join("theme-preferences");
+    let sample_csv = dir.path().join("custom_theme.csv");
+    std::fs::write(&sample_csv, "id,name\n1,Ada\n2,Grace\n").unwrap();
+
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        bind_shortcuts(cx);
+        install_menus(cx);
+        WorkbenchController::reset_for_test_with_theme(
+            cx,
+            WorkbenchSchedulerConfig {
+                index_cache_enabled: false,
+                ..WorkbenchSchedulerConfig::default()
+            },
+            quarry_workbench::ThemePreferences::load_from(Some(pref_file.clone()), true),
+            Some(home.path().to_path_buf()),
+        )
+    });
+    let (handle, view) = open_test_window(cx, &controller);
+    let (handle2, view2) = open_test_window(cx, &controller);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![sample_csv.clone()],
+                OpenOptions::default(),
+                None,
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|i| i.index_done)
+    });
+
+    // 1. Open the Custom Themes dialog via action and verify it renders cleanly.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.theme_custom_action(&crate::menus::ThemeCustom, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(view.read(cx).editing);
+    })
+    .unwrap();
+
+    // 2. Create and apply the sample custom theme (`tokyo-night.toml`).
+    cx.update_window(handle.into(), |_, window, cx| {
+        let resolved = controller
+            .update(cx, |c, cx| c.install_sample_custom_theme(cx))
+            .expect("sample custom theme must install and pass WCAG AA");
+        crate::apply_resolved_theme(&resolved, cx);
+        window.render_frame(cx);
+        assert!(gpui_kit::component::Theme::global(cx).mode.is_dark());
+        assert_eq!(resolved.source_label, "Custom (Tokyo Night)");
+        assert_eq!(
+            controller.read(cx).active_palette().canvas,
+            quarry_workbench::Rgba::rgb(0x1a, 0x1b, 0x26)
+        );
+        assert_eq!(
+            view.read(cx).menu_check_state_for_test(cx).theme,
+            crate::menus::ThemeMenuSelection::Custom
+        );
+    })
+    .unwrap();
+    // Both windows must reflect the newly applied custom theme check state and render cleanly.
+    cx.update_window(handle2.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(gpui_kit::component::Theme::global(cx).mode.is_dark());
+        assert_eq!(
+            view2.read(cx).menu_check_state_for_test(cx).theme,
+            crate::menus::ThemeMenuSelection::Custom
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&pref_file).unwrap(),
+        "theme=custom:tokyo-night\n"
+    );
+
+    // 3. Import a valid external `.toml` theme and verify it applies and persists.
+    let solarized_src = dir.path().join("Solarized Light.toml");
+    std::fs::write(
+        &solarized_src,
+        "name = \"Solarized Light\"\nappearance = \"light\"\n[colors]\ncanvas = \"#fdf6e3\"\ntext = \"#3b4c52\"\naccent = \"#268bd2\"\n",
+    )
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        let resolved = controller
+            .update(cx, |c, cx| c.import_custom_theme(&solarized_src, cx))
+            .expect("valid external custom theme should import and apply");
+        crate::apply_resolved_theme(&resolved, cx);
+        window.render_frame(cx);
+        assert!(!gpui_kit::component::Theme::global(cx).mode.is_dark());
+        assert_eq!(resolved.source_label, "Custom (Solarized Light)");
+        assert_eq!(
+            controller.read(cx).active_palette().canvas,
+            quarry_workbench::Rgba::rgb(0xfd, 0xf6, 0xe3)
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&pref_file).unwrap(),
+        "theme=custom:Solarized-Light\n"
+    );
+
+    // 4. Reject a low-contrast external `.toml` import and a colliding import without altering the active theme.
+    let colliding_src = dir.path().join("Solarized-Light.toml");
+    std::fs::write(
+        &colliding_src,
+        "name = \"Collision\"\n[colors]\ncanvas = \"#000000\"\ntext = \"#ffffff\"\n",
+    )
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        let err = controller
+            .update(cx, |c, cx| c.import_custom_theme(&colliding_src, cx))
+            .expect_err("colliding import must not overwrite existing theme");
+        assert!(err.contains("already exists"), "unexpected error: {err}");
+        assert_eq!(
+            controller.read(cx).resolved_theme().source_label,
+            "Custom (Solarized Light)"
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let low_contrast_src = dir.path().join("Low Contrast.toml");
+    std::fs::write(
+        &low_contrast_src,
+        "name = \"Low Contrast\"\n[colors]\ncanvas = \"#ffffff\"\ntext = \"#bbbbbb\"\n",
+    )
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        let err = controller
+            .update(cx, |c, cx| c.import_custom_theme(&low_contrast_src, cx))
+            .expect_err("low-contrast import must fail WCAG AA validation");
+        assert!(err.contains("WCAG AA"), "unexpected import error: {err}");
+        assert!(
+            controller
+                .read(cx)
+                .theme_warning()
+                .is_some_and(|w| w.contains("WCAG AA"))
+        );
+        // Active theme stays Solarized Light.
+        assert_eq!(
+            controller.read(cx).resolved_theme().source_label,
+            "Custom (Solarized Light)"
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // 5. Switch back to Tokyo Night, then break its contrast on disk and click Reload ->
+    //    must fall back to built-in LIGHT with a visible WCAG AA warning.
+    let themes_dir = cx.update(|cx| {
+        controller
+            .read(cx)
+            .custom_themes_dir()
+            .expect("custom themes dir")
+            .to_path_buf()
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        let resolved = controller
+            .update(cx, |c, cx| {
+                c.set_theme_preference(
+                    quarry_workbench::ThemePreference::Custom("tokyo-night".into()),
+                    cx,
+                )
+            })
+            .unwrap();
+        crate::apply_resolved_theme(&resolved, cx);
+        window.render_frame(cx);
+        assert!(gpui_kit::component::Theme::global(cx).mode.is_dark());
+    })
+    .unwrap();
+
+    std::fs::write(
+        themes_dir.join("tokyo-night.toml"),
+        "name = \"Tokyo Night Broken\"\n[colors]\ncanvas = \"#1a1b26\"\ntext = \"#24283b\"\n",
+    )
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        let fallback = controller
+            .update(cx, |c, cx| c.refresh_custom_themes(cx))
+            .expect("reloading broken active custom theme must return Light fallback");
+        crate::apply_resolved_theme(&fallback, cx);
+        window.render_frame(cx);
+        assert!(!gpui_kit::component::Theme::global(cx).mode.is_dark());
+        assert_eq!(fallback.palette, quarry_workbench::LIGHT);
+        assert_eq!(fallback.source_label, "Light (Custom theme fallback)");
+        assert!(
+            controller
+                .read(cx)
+                .theme_warning()
+                .is_some_and(|w| w.contains("WCAG AA"))
+        );
+    })
+    .unwrap();
+}

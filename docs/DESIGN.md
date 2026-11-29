@@ -6,24 +6,25 @@ Quarry is a calm, high-density desktop tool for inspecting and editing massive d
 
 | Layer | Location | Responsibility |
 |---|---|---|
-| **Design tokens & palettes** | [`crates/quarry-workbench/src/theme.rs`](../crates/quarry-workbench/src/theme.rs) | Frontend-neutral RGBA semantic palettes (**Light**, WCAG AA **Dark**, and derived **Omarchy** palettes), contrast guards, theme preference persistence, and numeric-alignment classification. |
+| **Design tokens & palettes** | [`crates/quarry-workbench/src/theme.rs`](../crates/quarry-workbench/src/theme.rs) | Frontend-neutral RGBA semantic palettes (**Light**, WCAG AA **Dark**, **Omarchy**, and local **Custom TOML** palettes), contrast guards, theme preference persistence, and numeric-alignment classification. |
 | **GPUI theme bridge, window & dialogs** | [`apps/quarry-gpui/src/main.rs`](../apps/quarry-gpui/src/main.rs), `panels.rs`, `operations.rs`, `section_modal.rs`, `workflows_ui.rs`, `find_bar.rs` | Maps `quarry_workbench::theme::Palette` onto `gpui-kit` tokens and renders Quarry's window chrome, toolbar, popovers, modals, banners, and find/replace controls. |
 | **Menus & shortcuts** | [`apps/quarry-gpui/src/menus.rs`](../apps/quarry-gpui/src/menus.rs) | Native macOS application menu bar, Linux in-window `AppMenuBar`, and platform keybindings (`Command` on macOS, `Ctrl` on Linux). |
 | **Workbench shell & GPU grid** | [`apps/quarry-gpui/src/workbench.rs`](../apps/quarry-gpui/src/workbench.rs), [`apps/quarry-gpui/src/grid.rs`](../apps/quarry-gpui/src/grid.rs) | Multi-window GPUI tab/document orchestration, virtualized GPU grid, `#` row gutter (selection + bookmark dots), status bar, and Live Resource HUD. |
 | **Frontend ADR** | [ADR 0013](adr/0013-adopt-gpui-desktop-frontend.md) | Adopts GPUI (`gpui-kit`) for macOS and Linux/Omarchy, superseding the historical egui bake-off ([ADR 0003](adr/0003-select-egui-ui.md)). |
 
-Never hardcode ad-hoc RGB colors in views or dialogs. Always read semantic roles from `Palette` so every control renders legibly across **Light**, **Dark**, **System**, and **Omarchy** themes.
+Never hardcode ad-hoc RGB colors in views or dialogs. Always read semantic roles from `Palette` so every control renders legibly across **Light**, **Dark**, **System**, **Omarchy**, and **Custom** themes.
 
 ---
 
 ## Color System
 
-Quarry ships four theme modes under **View → Theme**:
+Quarry ships five theme modes under **View → Theme**:
 
 1. **System** — follows macOS or Linux dark/light appearance automatically.
 2. **Light** — warm paper neutrals with brand amber (`#E9C46A`) reserved for selection, focus, bookmarks, and primary accents.
 3. **Dark** — deep slate charcoal surfaces (`#131417` canvas, `#1A1B1E` chrome) engineered for WCAG AA contrast with brand amber accents.
 4. **Omarchy** — hardened live local theme sync on Linux/Omarchy (reading `~/.config/omarchy`, `~/.local/share/omarchy`, `~/.local/state/omarchy` within a strict symlink allowlist and 64 KiB file cap; falls back to Dark if unavailable).
+5. **Custom Themes…** — local lowercase `.toml` theme files stored in `$XDG_CONFIG_HOME/quarry/themes/` (when `XDG_CONFIG_HOME` is an absolute path) or `~/.config/quarry/themes/` on macOS/Linux (`%APPDATA%\quarry\themes\` on Windows). Files are loaded with strict non-symlink containment and a 64 KiB cap, require at least `canvas`/`background` and `text`/`foreground`, preserve explicit color overrides verbatim, derive omitted roles accessibly, and validate every rendered text/surface pair against WCAG AA (`>= 4.5:1`). Malformed or low-contrast selected themes are rejected with a clear warning and fall back to **Light**.
 
 ### Semantic Palette Roles (`quarry_workbench::theme::Palette`)
 

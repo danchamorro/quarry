@@ -19,18 +19,20 @@ use quarry_workbench::compressed::{
 };
 use quarry_workbench::{
     AppMessage, CellCoord, CombineWorkflow, CommandContext, CommandId, CommandResolution,
-    CommandTarget, DEFAULT_NOFILE_TARGET, DelimiterMode, DisplayCellCoord, DisplayCellRange,
-    Document, DocumentId, EffectiveWordWrap, FailedOpen, GridSelection, HudAnnouncement,
-    HudAnnouncementTracker, HudIndexPhase, InspectWorkflow, JOIN_INPUT_RESERVED, JoinWorkflow,
-    MessageSeverity, OmarchyThemeWatcher, Palette, ResidencyState, ResolvedTheme,
+    CommandTarget, CustomThemeEntry, DEFAULT_NOFILE_TARGET, DelimiterMode, DisplayCellCoord,
+    DisplayCellRange, Document, DocumentId, EffectiveWordWrap, FailedOpen, GridSelection,
+    HudAnnouncement, HudAnnouncementTracker, HudIndexPhase, InspectWorkflow, JOIN_INPUT_RESERVED,
+    JoinWorkflow, MessageSeverity, OmarchyThemeWatcher, Palette, ResidencyState, ResolvedTheme,
     ResourceHudSample, ResourceHudSampler, ResourceHudTargets, SchedulerError, SelectionModifiers,
     SemanticTintPreferences, SmartCopyError, SmartCopyFormat, SmartCopyPlan, StoragePreferences,
     StructuralDialog, StructuralJob, ThemeAppearance, ThemePreference, ThemePreferences,
     VimMotionPreferences, WakeOutcome, WindowId, WordWrapPreferences, WordWrapToggleOutcome,
     WorkbenchScheduler, WorkbenchSchedulerConfig, WorkbenchTab, clear_index_cache_summary,
-    command_disabled_reason, evaluate_command, inspect_temporary_storage, materialization_progress,
-    omarchy_theme_fingerprint, resolve_theme, resolve_word_wrap, select_column, sort_progress,
-    whitespace,
+    command_disabled_reason, custom_themes_dir_for_home, default_custom_themes_dir,
+    discover_custom_themes, evaluate_command, import_custom_theme_file, inspect_temporary_storage,
+    install_sample_custom_theme as install_sample_custom_theme_file, load_custom_theme,
+    materialization_progress, omarchy_theme_fingerprint, resolve_theme_with_dirs,
+    resolve_word_wrap, select_column, sort_progress, whitespace,
 };
 
 /// Shared global concurrency cap across document saves, exports, structural edits, decompressions,
@@ -336,6 +338,8 @@ pub struct WorkbenchController {
     storage_prefs: StoragePreferences,
     theme_prefs: ThemePreferences,
     theme_home: Option<PathBuf>,
+    custom_themes_dir: Option<PathBuf>,
+    custom_themes: Vec<CustomThemeEntry>,
     system_appearance: ThemeAppearance,
     resolved_theme: ResolvedTheme,
     theme_error: Option<String>,
@@ -394,6 +398,7 @@ impl WorkbenchController {
             storage_prefs,
             ThemePreferences::load_from(None, false),
             None,
+            None,
         )
     }
 
@@ -402,6 +407,7 @@ impl WorkbenchController {
         storage_prefs: StoragePreferences,
         theme_prefs: ThemePreferences,
         theme_home: Option<PathBuf>,
+        custom_themes_dir: Option<PathBuf>,
     ) -> Self {
         if let Some(dir) = storage_prefs.scratch_directory.clone() {
             config.working_directory = dir;
@@ -410,14 +416,17 @@ impl WorkbenchController {
         if let Some(enabled) = storage_prefs.index_cache_enabled {
             config.index_cache_enabled = enabled;
         }
+        let custom_themes_dir = custom_themes_dir
+            .or_else(|| theme_home.as_deref().and_then(custom_themes_dir_for_home));
         let system_appearance = ThemeAppearance::Light;
         let pre_fingerprint = (theme_prefs.preference == ThemePreference::Omarchy)
             .then(|| theme_home.as_deref().and_then(omarchy_theme_fingerprint))
             .flatten();
-        let resolved_theme = resolve_theme(
-            theme_prefs.preference,
+        let resolved_theme = resolve_theme_with_dirs(
+            theme_prefs.preference.clone(),
             system_appearance,
             theme_home.as_deref(),
+            custom_themes_dir.as_deref(),
         );
         let omarchy_fingerprint = if theme_prefs.preference == ThemePreference::Omarchy
             && resolved_theme.warning.is_none()
@@ -460,6 +469,8 @@ impl WorkbenchController {
             storage_prefs,
             theme_prefs,
             theme_home,
+            custom_themes_dir,
+            custom_themes: Vec::new(),
             system_appearance,
             resolved_theme,
             theme_error: None,
@@ -524,16 +535,23 @@ impl WorkbenchController {
         let vim_prefs = VimMotionPreferences::application();
         let semantic_tint_prefs = SemanticTintPreferences::load_default();
         let theme_home = std::env::var_os("HOME").map(PathBuf::from);
+        let custom_themes_dir = default_custom_themes_dir();
         let config = WorkbenchSchedulerConfig {
             defer_gzip_decompression: true,
             ..WorkbenchSchedulerConfig::default()
         };
         let entity = cx.new(|_| {
-            Self::new_with_all_prefs(config, storage_prefs, theme_prefs, theme_home)
-                .with_whitespace_prefs(whitespace_prefs)
-                .with_word_wrap_prefs(word_wrap_prefs)
-                .with_vim_prefs(vim_prefs)
-                .with_semantic_tint_prefs(semantic_tint_prefs)
+            Self::new_with_all_prefs(
+                config,
+                storage_prefs,
+                theme_prefs,
+                theme_home,
+                custom_themes_dir,
+            )
+            .with_whitespace_prefs(whitespace_prefs)
+            .with_word_wrap_prefs(word_wrap_prefs)
+            .with_vim_prefs(vim_prefs)
+            .with_semantic_tint_prefs(semantic_tint_prefs)
         });
         cx.set_global(WorkbenchGlobal(entity.clone()));
         Self::attach_coordinator(&entity, cx);
@@ -629,13 +647,14 @@ impl WorkbenchController {
                 StoragePreferences::default(),
                 theme_prefs,
                 theme_home,
+                None,
             )
         });
         cx.set_global(WorkbenchGlobal(entity.clone()));
         entity
     }
 
-    // --- Theme management (Light / Dark / System / Omarchy) ---
+    // --- Theme management (Light / Dark / System / Omarchy / Custom TOML) ---
 
     pub fn active_palette(&self) -> Palette {
         self.resolved_theme.palette
@@ -643,6 +662,122 @@ impl WorkbenchController {
 
     pub fn resolved_theme(&self) -> &ResolvedTheme {
         &self.resolved_theme
+    }
+
+    pub fn custom_themes_dir(&self) -> Option<&Path> {
+        self.custom_themes_dir.as_deref()
+    }
+
+    pub fn custom_themes(&self) -> &[CustomThemeEntry] {
+        &self.custom_themes
+    }
+
+    pub fn refresh_custom_themes(&mut self, cx: &mut Context<Self>) -> Option<ResolvedTheme> {
+        let active_id = self.theme_prefs.preference.custom_id().map(str::to_owned);
+        let preloaded_active = active_id
+            .as_deref()
+            .map(|id| match &self.custom_themes_dir {
+                Some(dir) => load_custom_theme(dir, id),
+                None => Err("Could not determine custom themes directory.".to_owned()),
+            });
+        let (entries, discovery_warning) = match self.custom_themes_dir.as_deref() {
+            Some(dir) => {
+                let discovery =
+                    discover_custom_themes(dir, active_id.as_deref(), preloaded_active.as_ref());
+                (discovery.entries, discovery.warning)
+            }
+            None => (Vec::new(), None),
+        };
+        self.custom_themes = entries;
+        self.theme_error = discovery_warning;
+        let updated = if let (Some(id), Some(result)) = (active_id, preloaded_active) {
+            let resolved = match result {
+                Ok(resolved) => resolved,
+                Err(error) => ResolvedTheme {
+                    preference: ThemePreference::Custom(id),
+                    appearance: ThemeAppearance::Light,
+                    palette: quarry_workbench::LIGHT,
+                    source_label: "Light (Custom theme fallback)".into(),
+                    warning: Some(error),
+                },
+            };
+            if resolved != self.resolved_theme {
+                self.resolved_theme = resolved.clone();
+                Some(resolved)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        cx.notify();
+        updated
+    }
+
+    pub fn install_sample_custom_theme(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<ResolvedTheme, String> {
+        let Some(dir) = self.custom_themes_dir.clone() else {
+            let err = "Could not determine local custom themes directory.".to_owned();
+            self.theme_error = Some(err.clone());
+            cx.notify();
+            return Err(err);
+        };
+        let id = match install_sample_custom_theme_file(&dir) {
+            Ok(id) => id,
+            Err(error) => {
+                self.custom_themes =
+                    discover_custom_themes(&dir, self.theme_prefs.preference.custom_id(), None)
+                        .entries;
+                self.theme_error = Some(error.clone());
+                cx.notify();
+                return Err(error);
+            }
+        };
+        self.custom_themes = discover_custom_themes(&dir, Some(id.as_str()), None).entries;
+        self.set_theme_preference(ThemePreference::Custom(id), cx)
+    }
+
+    pub fn import_custom_theme(
+        &mut self,
+        source: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<ResolvedTheme, String> {
+        let Some(dir) = self.custom_themes_dir.clone() else {
+            let err = "Could not determine local custom themes directory.".to_owned();
+            self.theme_error = Some(err.clone());
+            cx.notify();
+            return Err(err);
+        };
+        let id = match import_custom_theme_file(source, &dir) {
+            Ok(id) => id,
+            Err(error) => {
+                self.custom_themes =
+                    discover_custom_themes(&dir, self.theme_prefs.preference.custom_id(), None)
+                        .entries;
+                self.theme_error = Some(error.clone());
+                cx.notify();
+                return Err(error);
+            }
+        };
+        self.custom_themes = discover_custom_themes(&dir, Some(id.as_str()), None).entries;
+        match self.set_theme_preference(ThemePreference::Custom(id.clone()), cx) {
+            Ok(resolved) => Ok(resolved),
+            Err(pref_err) => {
+                let err = format!(
+                    "Imported `{id}.toml`, but could not save theme preference ({pref_err}). Click Apply on `{id}` after fixing the preference path."
+                );
+                self.theme_error = Some(err.clone());
+                cx.notify();
+                Err(err)
+            }
+        }
+    }
+
+    pub fn set_theme_error(&mut self, error: String, cx: &mut Context<Self>) {
+        self.theme_error = Some(error);
+        cx.notify();
     }
 
     pub fn theme_warning(&self) -> Option<&str> {
@@ -662,33 +797,34 @@ impl WorkbenchController {
         preference: ThemePreference,
         cx: &mut Context<Self>,
     ) -> Result<ResolvedTheme, String> {
-        if let Err(error) = self.theme_prefs.set_preference(preference) {
+        if let Err(error) = self.theme_prefs.set_preference(preference.clone()) {
             self.theme_error = Some(error.clone());
             cx.notify();
             return Err(error);
         }
         self.theme_error = None;
         self.omarchy_last_check = Instant::now();
-        let pre_fingerprint = (preference == ThemePreference::Omarchy)
+        let is_omarchy = preference == ThemePreference::Omarchy;
+        let pre_fingerprint = is_omarchy
             .then(|| {
                 self.theme_home
                     .as_deref()
                     .and_then(omarchy_theme_fingerprint)
             })
             .flatten();
-        let resolved = resolve_theme(
+        let resolved = resolve_theme_with_dirs(
             preference,
             self.system_appearance,
             self.theme_home.as_deref(),
+            self.custom_themes_dir.as_deref(),
         );
         self.resolved_theme = resolved.clone();
-        self.omarchy_fingerprint =
-            if preference == ThemePreference::Omarchy && resolved.warning.is_none() {
-                pre_fingerprint
-            } else {
-                None
-            };
-        self.omarchy_watcher = if preference == ThemePreference::Omarchy {
+        self.omarchy_fingerprint = if is_omarchy && resolved.warning.is_none() {
+            pre_fingerprint
+        } else {
+            None
+        };
+        self.omarchy_watcher = if is_omarchy {
             self.theme_home.clone().map(|home| {
                 let theme_wakeup = Arc::clone(&self.ui_wakeup);
                 OmarchyThemeWatcher::start(
@@ -722,10 +858,11 @@ impl WorkbenchController {
             watcher.set_system_appearance(appearance);
             return None;
         }
-        let resolved = resolve_theme(
-            self.theme_prefs.preference,
+        let resolved = resolve_theme_with_dirs(
+            self.theme_prefs.preference.clone(),
             self.system_appearance,
             self.theme_home.as_deref(),
+            self.custom_themes_dir.as_deref(),
         );
         if resolved != self.resolved_theme {
             self.resolved_theme = resolved.clone();
@@ -785,10 +922,11 @@ impl WorkbenchController {
         if self.resolved_theme.warning.is_none() && next_fp == self.omarchy_fingerprint {
             return None;
         }
-        let resolved = resolve_theme(
+        let resolved = resolve_theme_with_dirs(
             ThemePreference::Omarchy,
             self.system_appearance,
             self.theme_home.as_deref(),
+            self.custom_themes_dir.as_deref(),
         );
         self.omarchy_fingerprint = if resolved.warning.is_none() {
             next_fp

@@ -601,6 +601,14 @@ const PALETTE_COMMANDS: &[PaletteCommand] = &[
         keywords: &["appearance", "linux"],
     },
     PaletteCommand {
+        id: CommandId::ThemeCustom,
+        label: "Theme: Custom Themes…",
+        category: "View",
+        shortcut_macos: None,
+        shortcut_other: None,
+        keywords: &["appearance", "toml", "palette", "import", "custom"],
+    },
+    PaletteCommand {
         id: CommandId::NewWindow,
         label: "New Window",
         category: "Window",
