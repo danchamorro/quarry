@@ -9145,6 +9145,7 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
     cx: &mut TestAppContext,
 ) {
     use gpui_kit::Action as _;
+    use gpui_kit::component::WindowExt as _;
 
     let dir = tempfile::tempdir().unwrap();
     let keymap_path = dir.path().join("quarry/keymap.toml");
