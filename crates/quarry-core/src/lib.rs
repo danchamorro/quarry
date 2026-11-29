@@ -3467,6 +3467,63 @@ mod tests {
             Some(1)
         );
         assert_eq!(sec_mid_verified.data_start_row(), 2);
+
+        // Filtered export on the mid-band verified section must exclude both remaining frozen
+        // rows (preamble row 1 "Generated" and header row 2 "id") and export only matching data.
+        let exp_preamble = dir.path().join("sec_mid_preamble.csv");
+        let out_preamble = sec_mid_verified
+            .start_filtered_export(
+                crate::FilterQuery::single(0, crate::FilterOperator::Equals, b"Generated".to_vec()),
+                &exp_preamble,
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        let crate::FilterExportOutcome::Complete(sum_preamble) = out_preamble else {
+            panic!("expected completed preamble filter export");
+        };
+        assert_eq!(sum_preamble.rows_written, 0);
+        assert_eq!(fs::read_to_string(&exp_preamble).unwrap(), "id,val\n");
+
+        let exp_header = dir.path().join("sec_mid_header.csv");
+        let out_header = sec_mid_verified
+            .start_filtered_export(
+                crate::FilterQuery::single(0, crate::FilterOperator::Equals, b"id".to_vec()),
+                &exp_header,
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        let crate::FilterExportOutcome::Complete(sum_header) = out_header else {
+            panic!("expected completed header filter export");
+        };
+        assert_eq!(sum_header.rows_written, 0);
+        assert_eq!(fs::read_to_string(&exp_header).unwrap(), "id,val\n");
+
+        let exp_data = dir.path().join("sec_mid_data.csv");
+        let out_data = sec_mid_verified
+            .start_filtered_export(
+                crate::FilterQuery::single(1, crate::FilterOperator::Equals, b"a".to_vec()),
+                &exp_data,
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        let crate::FilterExportOutcome::Complete(sum_data) = out_data else {
+            panic!("expected completed data filter export");
+        };
+        assert_eq!(sum_data.rows_written, 1);
+        assert_eq!(fs::read_to_string(&exp_data).unwrap(), "id,val\n1,a\n");
+
+        // Save Section As New on the mid-band verified section emits synthesized header + data only.
+        let save_sec = dir.path().join("sec_mid_saved.csv");
+        let save_out = sec_mid_verified
+            .start_save_as_with_edits(BTreeMap::new(), BTreeMap::new(), &save_sec)
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(matches!(save_out, crate::SaveAsOutcome::Complete(_)));
+        assert_eq!(fs::read_to_string(&save_sec).unwrap(), "id,val\n1,a\n2,b\n");
     }
 }
 

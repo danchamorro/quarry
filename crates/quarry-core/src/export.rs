@@ -884,6 +884,7 @@ impl FilterExportJob {
         section_base: u64,
         section_end: u64,
         section_is_interior: bool,
+        data_start: u64,
         source_had_bom: bool,
         delimiter: u8,
         has_header: bool,
@@ -899,11 +900,6 @@ impl FilterExportJob {
                 "filter export chunk must be non-zero",
             ));
         }
-        let data_start = if section_is_interior {
-            0
-        } else {
-            (config.header_offset_rows as u64).saturating_add(u64::from(has_header))
-        };
         validate_query(&query)?;
         validate_filter_edits(&edits.cells, data_start, config.max_record_bytes)?;
         if !has_header && !edits.headers.is_empty() {
@@ -931,6 +927,7 @@ impl FilterExportJob {
                     section_base,
                     section_end,
                     section_is_interior,
+                    data_start,
                     source_had_bom,
                     delimiter,
                     has_header,
@@ -1719,6 +1716,7 @@ impl SaveAsJob {
         section_base: u64,
         section_end: u64,
         section_is_interior: bool,
+        data_start: u64,
         source_had_bom: bool,
         delimiter: u8,
         has_header: bool,
@@ -1736,11 +1734,6 @@ impl SaveAsJob {
                 "header renames require a header row",
             ));
         }
-        let data_start = if section_is_interior {
-            0
-        } else {
-            (config.header_offset_rows as u64).saturating_add(u64::from(has_header))
-        };
         if cell_edits
             .first_key_value()
             .is_some_and(|((row, _), _)| *row < data_start)
@@ -1783,6 +1776,7 @@ impl SaveAsJob {
                     section_base,
                     section_end,
                     section_is_interior,
+                    data_start,
                     source_had_bom,
                     delimiter,
                     has_header,
@@ -2023,6 +2017,7 @@ impl Session {
                 read_base,
                 read_end,
                 self.section_is_interior(),
+                self.data_start_row(),
                 meta.bom_len > 0,
                 self.dialect.delimiter,
                 self.dialect.has_header,
@@ -2119,6 +2114,7 @@ impl Session {
                 read_base,
                 read_end,
                 self.section_is_interior(),
+                self.data_start_row(),
                 meta.bom_len > 0,
                 self.dialect.delimiter,
                 self.dialect.has_header,
@@ -2263,6 +2259,7 @@ impl Session {
                 read_base,
                 read_end,
                 self.section_is_interior(),
+                self.data_start_row(),
                 meta.bom_len > 0,
                 self.dialect.delimiter,
                 self.dialect.has_header,
@@ -4086,6 +4083,7 @@ fn run_section_filtered_export(
     section_base: u64,
     section_end: u64,
     section_is_interior: bool,
+    data_start: u64,
     source_had_bom: bool,
     delimiter: u8,
     has_header: bool,
@@ -4133,11 +4131,6 @@ fn run_section_filtered_export(
     let scan_outcome = (|| -> Result<ScanOutcome, QuarryError> {
         let matchers = compile_matchers(query)?;
         let groups = predicate_groups(query);
-        let data_start = if section_is_interior {
-            0
-        } else {
-            (config.header_offset_rows as u64).saturating_add(u64::from(has_header))
-        };
         let mut rows_written = 0u64;
         let mut bytes_written = 0u64;
 
@@ -4223,7 +4216,7 @@ fn run_section_filtered_export(
                             deferred_error = Some(QuarryError::RecordTooLarge {
                                 limit: config.max_record_bytes,
                             });
-                        } else {
+                        } else if !(section_is_interior && local_row < data_start) {
                             let rec: &[u8] = if record.is_empty() {
                                 slice
                             } else {
@@ -4291,27 +4284,29 @@ fn run_section_filtered_export(
                 finished = true;
             })?;
             if finished {
-                process_record(
-                    &record,
-                    local_row,
-                    !section_is_interior && local_row == 0,
-                    data_start,
-                    if section_is_interior {
-                        0
-                    } else {
-                        config.header_offset_rows
-                    },
-                    delimiter,
-                    query,
-                    edits,
-                    &matchers,
-                    &groups,
-                    config.max_record_bytes,
-                    source_had_bom && !section_is_interior,
-                    &mut output,
-                    &mut rows_written,
-                    &mut bytes_written,
-                )?;
+                if !(section_is_interior && local_row < data_start) {
+                    process_record(
+                        &record,
+                        local_row,
+                        !section_is_interior && local_row == 0,
+                        data_start,
+                        if section_is_interior {
+                            0
+                        } else {
+                            config.header_offset_rows
+                        },
+                        delimiter,
+                        query,
+                        edits,
+                        &matchers,
+                        &groups,
+                        config.max_record_bytes,
+                        source_had_bom && !section_is_interior,
+                        &mut output,
+                        &mut rows_written,
+                        &mut bytes_written,
+                    )?;
+                }
                 local_row += 1;
                 shared.rows_scanned.store(local_row, Ordering::Release);
                 shared.rows_written.store(rows_written, Ordering::Release);
@@ -6352,6 +6347,7 @@ fn run_save_section_as(
     section_base: u64,
     section_end: u64,
     section_is_interior: bool,
+    data_start: u64,
     source_had_bom: bool,
     delimiter: u8,
     has_header: bool,
@@ -6455,6 +6451,9 @@ fn run_save_section_as(
                        rows_written: &mut u64,
                        next_edit: &mut Option<u64>|
      -> Result<(), QuarryError> {
+        if section_is_interior && row_idx < data_start {
+            return Ok(());
+        }
         let is_header_in_section =
             !section_is_interior && has_header && row_idx == config.header_offset_rows as u64;
         let has_header_rename = is_header_in_section && !header_renames.is_empty();
