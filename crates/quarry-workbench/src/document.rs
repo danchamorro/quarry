@@ -4120,16 +4120,14 @@ impl Document {
     }
 
     /// Returns the 1-based global data row number for a local physical `row` when a counted scan
-    /// proved exact global ordinals, or `None` (*"global row unknown"*).
+    /// proved exact global ordinals, or `None` (*"global row unknown"* or inside the frozen header band).
     pub fn global_data_row_number(&self, local_physical_row: u64) -> Option<u64> {
         let first_physical = self.section_first_global_row()?;
         let global_physical = first_physical.saturating_add(local_physical_row);
-        if self.session.dialect.has_header {
-            // Global physical row 0 is the header; physical row 1 is data row 1.
-            Some(global_physical)
-        } else {
-            Some(global_physical.saturating_add(1))
-        }
+        let global_frozen = self.session.frozen_header_row_count() as u64;
+        global_physical
+            .checked_sub(global_frozen)
+            .map(|zero_based| zero_based.saturating_add(1))
     }
 
     /// Returns the 1-based global data row ordinal for bookmark keying: always `Some` on whole
@@ -4438,19 +4436,19 @@ impl Document {
     pub fn refresh_bookmark_global_ordinals(&mut self) {
         let is_section = self.is_section();
         let data_start = self.data_start;
-        let has_header = self.session.dialect.has_header;
+        let global_frozen = self.session.frozen_header_row_count() as u64;
         let first_global = self.section_first_global_row();
         self.bookmarks.backfill_global_ordinals(|local_row| {
             if is_section {
                 let first_physical = first_global?;
                 let global_physical = first_physical.saturating_add(local_row);
-                if has_header {
-                    Some(global_physical)
-                } else {
-                    Some(global_physical.saturating_add(1))
-                }
+                global_physical
+                    .checked_sub(global_frozen)
+                    .map(|zero_based| zero_based.saturating_add(1))
             } else {
-                Some(local_row.saturating_add(1).saturating_sub(data_start))
+                local_row
+                    .checked_sub(data_start)
+                    .map(|zero_based| zero_based.saturating_add(1))
             }
         });
     }
@@ -10031,7 +10029,9 @@ mod tests {
         );
         doc.selection = Some(GridSelection::Cell { row: 0, column: 0 });
         doc.toggle_bookmark_row(0).unwrap();
+        doc.toggle_bookmark_row(2).unwrap();
         assert!(doc.bookmarks.contains_row(0));
+        assert!(doc.bookmarks.contains_row(2));
 
         doc.start_verify_section_boundary(None).unwrap();
         let outcome = loop {
@@ -10054,6 +10054,17 @@ mod tests {
         assert_eq!(doc.buffer_start, 2);
         assert!(doc.selection.is_none());
         assert!(!doc.bookmarks.contains_row(0));
+        assert_eq!(doc.global_data_row_number(0), None);
+        assert_eq!(doc.global_data_row_number(1), None);
+        assert_eq!(doc.global_data_row_number(2), Some(1));
+        assert_eq!(doc.global_data_row_number(3), Some(2));
+        assert_eq!(
+            doc.bookmarks
+                .get(2)
+                .and_then(|entry| entry.key.global_ordinal),
+            Some(1),
+            "verified section bookmark on first data record must match whole-file data row 1"
+        );
         assert_eq!(
             doc.buffered_rows[0].fields[0].as_slice(),
             b"1",

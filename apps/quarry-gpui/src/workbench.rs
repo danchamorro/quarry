@@ -2413,6 +2413,7 @@ impl WorkbenchController {
         }
     }
 
+    #[cfg(test)]
     pub fn set_active_shown_columns(
         &mut self,
         window: WindowId,

@@ -2493,6 +2493,7 @@ impl WorkbenchScheduler {
             && replacement.session.source_guard() == prev_guard
             && replacement.session.dialect.delimiter == prev_dialect.delimiter
             && replacement.session.dialect.has_header == prev_dialect.has_header
+            && replacement.session.dialect.header_offset_rows == prev_dialect.header_offset_rows
             && replacement.session.encoding() == prev_encoding
             && replacement.data_start == prev_data_start
             && replacement.section_bounds() == prev_bounds
