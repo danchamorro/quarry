@@ -2775,7 +2775,7 @@ impl QuarryWindow {
     fn toggle_whitespace_action(
         &mut self,
         _: &ShowAllWhitespace,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let warning = self.controller.update(cx, |controller, cx| {
@@ -2784,7 +2784,7 @@ impl QuarryWindow {
         if let Some(warning) = warning {
             self.set_message(AppMessage::warning(warning), cx);
         }
-        self.sync_app_menus(window, cx);
+        self.sync_app_menus_force(cx);
         self.table.update(cx, |table, cx| {
             table.delegate_mut().clear_wrap_cache();
             cx.notify();
@@ -2794,7 +2794,7 @@ impl QuarryWindow {
     fn toggle_word_wrap_action(
         &mut self,
         _: &ToggleWordWrap,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let top_row = self.table.read(cx).delegate().visible_rows().start;
@@ -2807,7 +2807,7 @@ impl QuarryWindow {
         } else if let Some(notice) = outcome.status_notice {
             self.set_message(AppMessage::status(notice), cx);
         }
-        self.sync_app_menus(window, cx);
+        self.sync_app_menus_force(cx);
         self.table.update(cx, |table, cx| {
             table.delegate_mut().clear_wrap_cache();
             table.scroll_to_row(top_row, cx);
@@ -2818,7 +2818,7 @@ impl QuarryWindow {
     fn toggle_vim_motions_action(
         &mut self,
         _: &ToggleVimMotions,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (enabled, warning) = self.controller.update(cx, |controller, cx| {
@@ -2839,14 +2839,14 @@ impl QuarryWindow {
                 cx,
             );
         }
-        self.sync_app_menus(window, cx);
+        self.sync_app_menus_force(cx);
         cx.notify();
     }
 
     fn toggle_semantic_tinting_action(
         &mut self,
         _: &ToggleSemanticTinting,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (enabled, warning) = self.controller.update(cx, |controller, cx| {
@@ -2864,7 +2864,7 @@ impl QuarryWindow {
                 cx,
             );
         }
-        self.sync_app_menus(window, cx);
+        self.sync_app_menus_force(cx);
         self.table.update(cx, |table, cx| {
             table.delegate_mut().clear_semantic_cache();
             cx.notify();
@@ -2901,7 +2901,7 @@ impl QuarryWindow {
         self.controller.update(cx, |controller, cx| {
             controller.push_hud_announcement(win_id, announcement, false, cx);
         });
-        self.sync_app_menus(window, cx);
+        self.sync_app_menus_force(cx);
         self.restore_grid_focus(window, cx);
         cx.notify();
     }
