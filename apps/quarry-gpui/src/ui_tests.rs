@@ -9285,7 +9285,8 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
     // Real keystroke dispatch on Window 1: old primary-k must NOT open palette; new primary-p MUST!
     cx.update_window(handle.into(), |_, window, cx| {
         window.activate_window();
-        view.read(cx).focus_handle.focus(window, cx);
+        let fh = view.read(cx).focus_handle.clone();
+        fh.focus(window, cx);
         window.render_frame(cx);
     })
     .unwrap();
@@ -9369,7 +9370,8 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
-        view.read(cx).focus_handle.focus(window, cx);
+        let fh = view.read(cx).focus_handle.clone();
+        fh.focus(window, cx);
         window.render_frame(cx);
     })
     .unwrap();
