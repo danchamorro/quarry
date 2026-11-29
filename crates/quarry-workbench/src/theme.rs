@@ -221,7 +221,7 @@ pub fn contrast_ratio(a: Rgba, b: Rgba) -> f64 {
 /// Validates every semantic text/surface pair in `palette` against WCAG AA (`>= 4.5:1`),
 /// returning the first failing pair label and measured contrast ratio when validation fails.
 pub fn validate_palette_wcag_aa(palette: &Palette) -> Result<(), (&'static str, f64)> {
-    let pairs: [(&'static str, Rgba, Rgba); 32] = [
+    let pairs: [(&'static str, Rgba, Rgba); 35] = [
         ("text on canvas", palette.text, palette.canvas),
         ("text on zebra", palette.text, palette.zebra),
         ("text on chrome", palette.text, palette.chrome),
@@ -270,9 +270,24 @@ pub fn validate_palette_wcag_aa(palette: &Palette) -> Result<(), (&'static str, 
             palette.warning_fill,
         ),
         (
+            "warning_text on canvas",
+            palette.warning_text,
+            palette.canvas,
+        ),
+        (
+            "warning_text on chrome",
+            palette.warning_text,
+            palette.chrome,
+        ),
+        (
             "success_text on canvas",
             palette.success_text,
             palette.canvas,
+        ),
+        (
+            "success_text on chrome",
+            palette.success_text,
+            palette.chrome,
         ),
         (
             "semantic_number on canvas",
@@ -1264,15 +1279,14 @@ pub fn parse_custom_theme_toml(
     let warning_fill = colors.get("warning_fill").copied().unwrap_or_else(|| {
         derive_surface_preserving_text(canvas.blend(raw_warning, if is_dark { 0.18 } else { 0.14 }))
     });
-    let warning_text = colors
-        .get("warning_text")
-        .copied()
-        .unwrap_or_else(|| ensure_contrast(raw_warning, warning_fill, text, 4.5));
+    let warning_text = colors.get("warning_text").copied().unwrap_or_else(|| {
+        ensure_contrast_all(raw_warning, &[warning_fill, canvas, chrome], text, 4.5)
+    });
 
     let success_text = colors
         .get("success_text")
         .copied()
-        .unwrap_or_else(|| ensure_contrast(base.success_text, canvas, text, 4.5));
+        .unwrap_or_else(|| ensure_contrast_all(base.success_text, &[canvas, chrome], text, 4.5));
 
     let mark = colors.get("mark").copied().unwrap_or(text_tertiary);
     let indicator_fill = colors
@@ -2400,8 +2414,9 @@ fn parse_omarchy_palette(
             error_text = ensure_contrast(error_text, surface, base.error_text, 4.5);
         }
     }
-    let warning_text = ensure_contrast(raw_yellow, warning_fill, base.warning_text, 4.5);
-    let success_text = ensure_contrast(raw_green, canvas, base.success_text, 4.5);
+    let warning_text =
+        ensure_contrast_all(raw_yellow, &[warning_fill, canvas, chrome], foreground, 4.5);
+    let success_text = ensure_contrast_all(raw_green, &[canvas, chrome], foreground, 4.5);
 
     let cell_surfaces = [canvas, zebra, selection];
     let semantic_number =
@@ -3403,6 +3418,23 @@ accent = "#268bd2"
         assert!(
             err.contains("text on pressed"),
             "expected text on pressed WCAG failure, got: {err}"
+        );
+
+        // 1b. `warning_text` matching dark `canvas`/`chrome` even with white `warning_fill` must
+        //     be rejected (HUD draws `warning_text` directly on `chrome`).
+        let bad_warning_on_chrome = r##"
+name = "Invisible HUD Warning"
+[colors]
+canvas = "#000000"
+chrome = "#000000"
+text = "#ffffff"
+warning_fill = "#ffffff"
+warning_text = "#000000"
+"##;
+        let err = parse_custom_theme_toml("bad-warning", bad_warning_on_chrome).unwrap_err();
+        assert!(
+            err.contains("warning_text on canvas") || err.contains("warning_text on chrome"),
+            "expected warning_text surface WCAG failure, got: {err}"
         );
 
         // 2. Minimal accessible theme right near 4.5:1 (`#767676` on `#ffffff` = 4.54:1) must
