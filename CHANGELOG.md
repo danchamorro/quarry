@@ -23,6 +23,7 @@ GitHub pull requests.
 
 ### Changed
 
+- Restored the full `README.md` presentation with all three inline macOS and Linux/Omarchy screenshots, the 9-workload benchmark results table, partitioned hash-join numbers, capability overview, and documentation links while keeping retired-doc references removed. (#248)
 - Updated the installation and user guides to distinguish published beta features from changes on `main`. The documentation index now points to GitHub Issues for open work, GitHub Releases for downloads, and the benchmark index for measurements. (#245)
 
 ### Removed
