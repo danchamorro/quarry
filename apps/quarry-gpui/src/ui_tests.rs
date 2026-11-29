@@ -8932,14 +8932,15 @@ async fn full_grid_lines_flush_column_padding_across_gutter_pinned_and_scrolling
     .unwrap();
 }
 
-#[gpui::test]
-fn custom_toml_themes_apply_persist_import_and_fallback_on_low_contrast(
-    cx: &mut gpui::TestAppContext,
+#[gpui_kit::test]
+async fn custom_toml_themes_apply_persist_import_and_fallback_on_low_contrast(
+    cx: &mut TestAppContext,
 ) {
     let dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let pref_file = dir.path().join("theme-preferences");
-    let sample_csv = write_sample(dir.path(), "custom_theme.csv", "id,name\n1,Ada\n2,Grace\n");
+    let sample_csv = dir.path().join("custom_theme.csv");
+    std::fs::write(&sample_csv, "id,name\n1,Ada\n2,Grace\n").unwrap();
 
     let controller = cx.update(|cx| {
         gpui_kit::init(cx);
