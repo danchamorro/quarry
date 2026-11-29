@@ -8645,7 +8645,7 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
                     name,
                     checked: true,
                     ..
-                } if name.as_ref() == "Focus Mode"
+                } if name == "Focus Mode"
             )
         });
         assert!(
@@ -8699,7 +8699,7 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
                     name,
                     checked: true,
                     ..
-                } if name.as_ref() == "Focus Mode"
+                } if name == "Focus Mode"
             )
         });
         let tint_checked = view_menu.items.iter().any(|item| {
@@ -8709,7 +8709,7 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
                     name,
                     checked: true,
                     ..
-                } if name.as_ref() == "Semantic Value Tinting"
+                } if name == "Semantic Value Tinting"
             )
         });
         assert!(
