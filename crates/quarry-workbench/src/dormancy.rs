@@ -3095,8 +3095,13 @@ impl WorkbenchScheduler {
                         replacement.decompression_slots = self.decompression_slots.clone();
                         replacement.source_generation = next_generation;
                         replacement.bookmarks = carried_bookmarks;
-                        if carried_columns.hidden.len() == replacement.total_columns {
-                            replacement.columns = carried_columns;
+                        if !carried_columns.hidden.is_empty() {
+                            let mut carried = carried_columns;
+                            let target_cols = replacement.total_columns.max(carried.hidden.len());
+                            carried.extend_to(target_cols);
+                            carried.refresh();
+                            replacement.total_columns = target_cols;
+                            replacement.columns = carried;
                             replacement.refresh_column_headers();
                         }
                         replacement.refresh_bookmark_offsets_from_buffers();
@@ -3416,8 +3421,15 @@ impl WorkbenchScheduler {
         match &ready.column_transform {
             crate::ColumnTransformKind::Preserve => {
                 let mut carried = current.columns.clone();
-                if carried.hidden.len() <= replacement.total_columns {
-                    carried.extend_to(replacement.total_columns);
+                if !carried.hidden.is_empty() {
+                    if carried.hidden.len() <= replacement.total_columns {
+                        carried.extend_to(replacement.total_columns);
+                    } else if replacement.index.is_some() {
+                        let keep: Vec<usize> = (0..replacement.total_columns).collect();
+                        carried.remap_after_arrangement(&keep);
+                    } else {
+                        replacement.total_columns = carried.hidden.len();
+                    }
                     carried.refresh();
                     replacement.columns = carried;
                     replacement.refresh_column_headers();

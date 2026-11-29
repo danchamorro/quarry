@@ -9789,4 +9789,91 @@ mod tests {
         );
         doc.shutdown();
     }
+
+    #[test]
+    fn in_place_save_preserves_pins_when_saved_ragged_file_preview_is_narrower() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ragged_pins.csv");
+        let mut content = String::from("A,B\n");
+        for i in 1..=250 {
+            content.push_str(&format!("{i},v{i}\n"));
+        }
+        content.push_str("251,v251,late_col\n");
+        std::fs::write(&path, &content).unwrap();
+
+        let mut scheduler =
+            crate::WorkbenchScheduler::new(crate::WorkbenchSchedulerConfig::default());
+        let win = crate::WindowId::PRIMARY;
+        scheduler
+            .open_path(
+                win,
+                path.clone(),
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+            )
+            .unwrap();
+        let id = scheduler.active_document(win).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .progress
+            .done
+        {
+            assert!(Instant::now() < deadline);
+            scheduler.poll_all();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Full index discovered 3 columns (including late_col on row 251). Pin B (col 1) and rename A.
+        {
+            let doc = scheduler.tab_mut(id).unwrap().document.as_mut().unwrap();
+            assert_eq!(doc.total_columns, 3);
+            assert_eq!(doc.set_column_pinned(1, true), Ok(true));
+            doc.begin_header_edit(0);
+            doc.header_edit.as_mut().unwrap().draft = "A_renamed".into();
+            doc.commit_header_edit();
+            doc.start_save().unwrap();
+        }
+        while scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .save_job
+            .is_some()
+        {
+            assert!(Instant::now() < deadline);
+            let _ = scheduler.poll_saves();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Wait for replacement document's background reindexing to finish.
+        while !scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .progress
+            .done
+        {
+            assert!(Instant::now() < deadline);
+            scheduler.poll_all();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let doc = scheduler.tab(id).unwrap().document.as_ref().unwrap();
+        assert_eq!(doc.total_columns, 3);
+        assert_eq!(doc.columns.pinned, vec![1]);
+        assert_eq!(doc.headers[0], "B");
+        assert_eq!(doc.headers[1], "A_renamed");
+        let _ = scheduler.close_window(win);
+    }
 }
