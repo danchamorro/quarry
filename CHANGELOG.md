@@ -23,8 +23,11 @@ GitHub pull requests.
 
 ### Changed
 
-- Updated the installation and user guides to distinguish published beta features from changes on `main`. The documentation index now points to GitHub Issues for open work, GitHub Releases for downloads, and the benchmark index for measurements.
-- Removed superseded prototype benchmarks, beta installation logs, and intermediate feature reports. The retained reports identify the builds and datasets behind engine comparisons and desktop verification.
+- Updated the installation and user guides to distinguish published beta features from changes on `main`. The documentation index now points to GitHub Issues for open work, GitHub Releases for downloads, and the benchmark index for measurements. (#245)
+
+### Removed
+
+- Removed superseded prototype benchmarks, beta installation logs, and intermediate feature reports. The retained reports identify the builds and datasets behind engine comparisons and desktop verification. (#245)
 
 ## [2026-11-27]
 
