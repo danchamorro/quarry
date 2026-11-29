@@ -26,8 +26,8 @@ cargo build --release -p quarry-workbench --example bench_phase6_exploration
   --hn hacknernews.csv \
   --threads 8 --runs 3
 
-# 3. Run independent Python oracle verification (CLI --where vs flag CLI vs Python SHA-256 + search --regex)
-python3 scripts/verify-phase6-oracles.py \
+# 3. Run independent Python oracle verification (CLI --where vs flag CLI vs Python raw-record SHA-256 + search --regex; -O proves checks do not rely on assert)
+python3 -O scripts/verify-phase6-oracles.py \
   --quarry ./target/release/quarry \
   --weather daily_weather_preprocessed_1896_2023.csv \
   --hn hacknernews.csv \
@@ -43,7 +43,7 @@ python3 scripts/verify-phase6-oracles.py \
 
 Initial Phase 6.9 measurements on `main` (`351b110`) exposed a multi-core scaling bottleneck when evaluating `FilterOperator::Regex` across 131.99M short 6-byte `StationId` cells in Weather:
 
-- **1-thread scaling check (`quarry export`, Weather):** Single-threaded `^C0X100$` added only `1.07 CPU-s` (`8.1 ns/row`) over literal `Contains` (`38.34 s` vs. `37.65 s`).
+- **1-thread scaling check (`quarry export`, Weather):** Single-threaded `^C0X100$` added only `1.07 CPU-s` (`8.1 ns/row`) of user CPU time over literal `Contains` (`user 37.11 s vs. 36.04 s`; wall `38.34 s vs. 37.65 s`, delta `0.69 s`).
 - **8-thread bottleneck before fix (`351b110`):** Sharing one `Arc<Vec<PredicateMatcher>>` across 8 workers caused all threads to contend on `regex::bytes::Regex`'s internal `Pool` cache (`18.90 CPU-s` vs. `4.69 CPU-s` for literal `Contains`), dropping Weather regex throughput to `2.29–2.92 GiB/s` (`5.21×–6.63×` slower than literal `Contains`).
 - **Fix (`crates/quarry-core/src/regex_match.rs`, `filter.rs`, `export_parallel.rs`, `search.rs`):** Introduced `ParallelWorkerPool<T>`, a bounded per-`ThreadId` lazy matcher cache capped at `MAX_PARALLEL_REGEX_WORKERS = 16` with slot reservation before releasing the mutex (preventing excess concurrent builds and releasing reservations on unwind). Per-worker NFA and lazy-DFA limits are partitioned by `MAX_PARALLEL_REGEX_WORKERS + 1` (`123,361 B` each) so `shared` plus all 16 worker NFAs stay within `MAX_REGEX_COMPILED_SIZE_BYTES` (`2 MiB`) and all 16 worker lazy-DFA caches stay strictly within `MAX_REGEX_DFA_SIZE_BYTES` (`2 MiB`), while oversized patterns that exceed the split limit disable worker compilation and fall back cleanly to `shared`. Compound queries share immutable `Text` (`Arc<ByteMatcher>`) and `Numeric` (`Arc<[u8]>`) matchers by `Arc`, and non-regex / single-threaded jobs bypass locking completely.
 
@@ -78,7 +78,7 @@ Initial Phase 6.9 measurements on `main` (`351b110`) exposed a multi-core scalin
 | Simple char class | `C0X10[01]` | `1,043.90 ms` | `8.72 GiB/s` | **`1.82×`** | `93,773` | Above ratio on 6-byte fields (`8.72 GiB/s` abs.) |
 | Simple alternation | `C0X100\|C0X101` | `1,160.76 ms` | `7.84 GiB/s` | **`2.02×`** | `93,773` | Above ratio on 6-byte fields (`7.84 GiB/s` abs.) |
 
-**Analysis of the Weather ratio:** On Weather's 6-byte `StationId` column, Quarry evaluates `131,985,330` fields in ~1 second (`114M–126M` regex evaluations/sec at `7.84–8.72 GiB/s`). Literal `Contains` runs an inlined `memchr::memmem::Finder` directly on each 6-byte slice at near-DRAM bandwidth (`15.87 GiB/s`, `~35 ns/row` including SIMD CSV newline scanning and delimiter search), whereas `regex::bytes::Regex::is_match` pays `~28–35 ns/row` of per-call `PoolGuard` and meta-engine dispatch overhead on every tiny field. On realistic text columns (Hacker News `text`, ~350 B/row), that per-call overhead is amortized and all three regex classes pass at **`0.98×–1.01×`**. Avoiding a direct `regex-automata` dependency keeps `regex` as the sole Phase 6 crate (`T19`).
+**Analysis of the Weather ratio:** On Weather's 6-byte `StationId` column, Quarry evaluates `131,985,330` fields in ~1 second (`114M–126M` regex evaluations/sec at `7.84–8.72 GiB/s`). Literal `Contains` runs an inlined `memchr::memmem::Finder` directly on each 6-byte slice at near-DRAM bandwidth (`15.87 GiB/s`, `~35 ns/row` including SIMD CSV newline scanning and delimiter search), whereas `regex::bytes::Regex::is_match` pays `~28–35 ns/row` of per-call `PoolGuard` and meta-engine dispatch overhead on every tiny field. On realistic text columns (Hacker News `text`, ~350 B/row), that per-call overhead is amortized and all three regex classes pass at **`0.98×–1.01×`** (and **`1.00×–1.07×`** at `7.95–8.56 GiB/s` across alternating forward/reverse/forward round order, confirming `< 1%` execution-order variance). Avoiding a direct `regex-automata` dependency keeps `regex` as the sole Phase 6 crate (`T19`).
 
 ---
 
@@ -115,14 +115,14 @@ Each query separates three headless core timings:
 
 ## 4. Independent Python Oracle Parity (`C33`)
 
-Verified via `python3 scripts/verify-phase6-oracles.py --threads 8`, comparing `quarry export --where ...`, `quarry export --column ... --operator ...`, and independent Python `csv.reader` / `re` scans byte-for-byte (SHA-256 digest, exact byte size, and ordered row/ID parity), plus `quarry search --regex`:
+Verified via `python3 -O scripts/verify-phase6-oracles.py --threads 8` (explicit `require()` checks active under `-O`), comparing `quarry export --where ...`, `quarry export --column ... --operator ...`, and independent Python raw-record SHA-256 scans (hashing the exact raw header and matched source records, including multi-line quoted Hacker News records) byte-for-byte, plus `quarry search --regex`:
 
 | Dataset | Query | Matching Rows | Output Bytes | CLI Wall (`--threads 8`) | Full Expected SHA-256 (`--where` == Flag CLI == Python Oracle) | Status |
 |---|---|---:|---:|---|---|---|
 | Weather | `StationId =~ /^C0X10[01]$/` | `93,773` | `7,803,508 B` | `--where` `1.89 s`, flag `1.07 s` | `f9fd4543f52edac307850a3949acd36d68f9e850fc49de60105fffa058f3aa58` | **100% Match** |
 | Weather | `StationId == "C0X100" AND Tx >= 30` | `16,151` | `1,344,794 B` | `--where` `0.71 s`, flag `0.71 s` | `3233cc5069840e5d151fd5ec03742e5106e879b1c66a3426eb749ab09bffc6c0` | **100% Match** |
-| Hacker News | `type == "story" AND score >= 500 AND title =~ /^Show HN:/` | `244` | `181,828 B` | `--where` `1.87 s`, flag `1.68 s` | `c7edb68273b75c3ecede945ffe5fd83260e63ec895f1883391e050fba2085606` | **100% Match** |
-| Hacker News | `./target/release/quarry search hacknernews.csv --query '^Show HN:.*Rust' --regex --threads 8` | First hit: row `155,155`, col `13` | `62.00 MiB` scanned | `0.013 s` (`4.58 GiB/s`, `33.30 MiB` peak RSS) | Matches Python `csv.reader` first hit (`Show HN: SliceUp - building the world's fastest time series database in Rust`) | **100% Match** |
+| Hacker News | `type == "story" AND score >= 500 AND title =~ /^Show HN:/` | `244` | `181,828 B` | `--where` `1.64 s`, flag `1.54 s` | `c7edb68273b75c3ecede945ffe5fd83260e63ec895f1883391e050fba2085606` | **100% Match** |
+| Hacker News | `./target/release/quarry search hacknernews.csv --query '^Show HN:.*Rust' --regex --threads 8` | First hit: row `155,155`, col `13` | `62.00 MiB` scanned | `0.013 s` (`4.51–4.58 GiB/s`, `33.30–33.67 MiB` peak RSS) | Matches Python `csv.reader` first hit (`Show HN: SliceUp - building the world's fastest time series database in Rust`) | **100% Match** |
 
 ---
 
@@ -133,22 +133,22 @@ Verified via `python3 scripts/verify-phase6-oracles.py --threads 8`, comparing `
 | Cell Fixture | `p50` | `p95` | `p99` | Detected Format | Preview Bytes | Truncated |
 |---|---:|---:|---:|---|---:|---|
 | Short normal (`12 B`, skipped) | `0.04 µs` | `0.04 µs` | `0.04 µs` | `PlainText` | `0 B` | `false` |
-| Clipped text (`588 B`) | `1.33 µs` | `1.46 µs` | `1.54 µs` | `PlainText` | `127 B` | `true` |
-| Multiline stack trace (`4.1 KiB`) | `6.21 µs` | `6.54 µs` | `6.79 µs` | `StackTrace` | `494 B` | `true` |
-| Large JSON (`54.7 KiB`, `56,034 B`) | `1.75 µs` | `1.96 µs` | `2.12 µs` | `Json` | `147 B` | `true` |
-| Hostile `10 MiB` single-line cell | **`2.42 µs`** | **`2.62 µs`** | **`2.67 µs`** | `PlainText` | `150 B` | `true` |
+| Clipped text (`588 B`) | `0.79 µs` | `0.92 µs` | `0.96 µs` | `PlainText` | `127 B` | `true` |
+| Multiline stack trace (`4.1 KiB`) | `3.58 µs` | `3.92 µs` | `4.12 µs` | `StackTrace` | `494 B` | `true` |
+| Large JSON (`54.7 KiB`, `56,034 B`) | `1.12 µs` | `1.29 µs` | `1.46 µs` | `Json` | `147 B` | `true` |
+| Hostile `10 MiB` single-line cell | **`1.62 µs`** | **`1.79 µs`** | **`2.04 µs`** | `PlainText` | `150 B` | `true` |
 
-### Cell Inspector Snapshot + Bounded Line Slice + Tokenization (`C36`)
+### Cell Inspector Snapshot + Bounded Line Slice (`MAX_INSPECTOR_LINE_BYTES`) + Tokenization (`C36`)
 
 | Cell Fixture | Iters | `p50` | `p95` | `p99` | Detected Format | Lines | Raw Bytes |
 |---|---:|---:|---:|---:|---|---:|---:|
-| JSON (`3.4 KiB`) | `100` | `28.88 µs` | `31.25 µs` | `36.38 µs` | `Json` | `1` | `3,472 B` |
-| Python stack trace (`4.1 KiB`) | `100` | `6.83 µs` | `7.25 µs` | `8.50 µs` | `StackTrace` | `96` | `4,152 B` |
-| Markdown (`3.5 KiB`) | `100` | `7.67 µs` | `8.04 µs` | `10.00 µs` | `Markdown` | `224` | `3,584 B` |
-| Hostile `10 MiB` single-line plain cell | `20` | **`5.94 ms`** | **`8.08 ms`** | **`9.00 ms`** | `PlainText` | `1` | `10,485,760 B` |
-| Hostile `10 MiB` single-line JSON cell | `20` | **`5.81 ms`** | **`5.87 ms`** | **`5.92 ms`** | `Json` | `1` | `10,485,746 B` |
+| JSON (`3.4 KiB`) | `100` | `21.75 µs` | `25.46 µs` | `55.08 µs` | `Json` | `1` | `3,472 B` |
+| Python stack trace (`4.1 KiB`) | `100` | `4.92 µs` | `5.21 µs` | `5.54 µs` | `StackTrace` | `96` | `4,152 B` |
+| Markdown (`3.5 KiB`) | `100` | `5.50 µs` | `5.71 µs` | `5.96 µs` | `Markdown` | `224` | `3,584 B` |
+| Hostile `10 MiB` single-line plain cell | `20` | **`6.00 ms`** | **`6.85 ms`** | **`7.37 ms`** | `PlainText` | `1` | `10,485,760 B` |
+| Hostile `10 MiB` single-line JSON cell | `20` | **`5.53 ms`** | **`5.88 ms`** | **`5.90 ms`** | `Json` | `1` | `10,485,746 B` |
 
-- `pretty_print_json_streaming` formats the `3.4 KiB` (`3,472 B`) JSON payload in `22.46 µs` (`Ready`) while preserving duplicate keys and exact numeric lexemes.
+- `pretty_print_json_streaming` formats the `3.4 KiB` (`3,472 B`) JSON payload in `25.21 µs` (`Ready`) while preserving duplicate keys and exact numeric lexemes.
 - On the hostile `10 MiB` single-line JSON cell, the `4 MiB` pretty-print guard rejects immediately in `< 1 µs` (`TooLarge { actual_bytes: 10485746, limit_bytes: 4194304 }`), leaving raw text inspectable and horizontally pannable under the per-line byte budget.
 
 > **Measured boundary:** Section 5 times the `quarry-workbench` preview, line-indexing, slicing, tokenization, and pretty-print helpers in a headless benchmark. End-to-end GPUI text layout, popover jank, and 120 Hz presentation frame drops remain tracked separately under `C07`/`C11`/`C36`/`T18`.

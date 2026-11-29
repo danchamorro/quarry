@@ -208,7 +208,7 @@ fn bench_cell_inspector() {
             .expect("snapshot should complete");
             let slice = snap
                 .raw_lines
-                .line_slice(snap.raw.bytes(), 0, 0)
+                .line_slice(snap.raw.bytes(), 0, MAX_INSPECTOR_LINE_BYTES)
                 .expect("line 0 slice");
             let toks = tokenize_line(
                 &slice.text,
@@ -338,33 +338,53 @@ fn bench_public_dataset(
     }
 
     println!(
-        "  --- Regex vs Literal Contains on col {} (same column, <= 1.5x gate) ---",
+        "  --- Regex vs Literal Contains on col {} (alternating round order, <= 1.5x gate) ---",
         col_zero_based + 1
     );
-    let mut literal_median_ms: Option<f64> = None;
-    for (label, op, value) in pattern_cases {
-        let mut wall_samples = Vec::with_capacity(runs);
-        let mut matches = 0u64;
-        for _ in 0..runs {
+    let mut all_samples: Vec<Vec<f64>> = vec![Vec::with_capacity(runs); pattern_cases.len()];
+    let mut match_counts: Vec<u64> = vec![0; pattern_cases.len()];
+    for round in 0..runs {
+        let indices: Vec<usize> = if round % 2 == 0 {
+            (0..pattern_cases.len()).collect()
+        } else {
+            (0..pattern_cases.len()).rev().collect()
+        };
+        let order_names: Vec<&str> = indices.iter().map(|&idx| pattern_cases[idx].0).collect();
+        let mut round_timings = Vec::with_capacity(indices.len());
+        for &idx in &indices {
+            let (label, op, value) = pattern_cases[idx];
             let query = FilterQuery {
                 predicates: vec![FilterPredicate {
                     column: col_zero_based,
-                    operator: *op,
+                    operator: op,
                     value: value.as_bytes().to_vec(),
                     upper_bound: None,
                 }],
                 case_sensitivity: CaseSensitivity::Sensitive,
             };
             let r = run_filter_split(&session, query, threads);
-            wall_samples.push(r.complete_ms);
-            matches = r.matches;
+            all_samples[idx].push(r.complete_ms);
+            match_counts[idx] = r.matches;
+            round_timings.push(format!("{label}={:.2}ms", r.complete_ms));
         }
-        let med_ms = median_f64(&mut wall_samples);
+        println!(
+            "  [round {}/{} order: {}] {}",
+            round + 1,
+            runs,
+            order_names.join(" -> "),
+            round_timings.join(", ")
+        );
+    }
+    let mut literal_median_ms: Option<f64> = None;
+    for (idx, (label, _, value)) in pattern_cases.iter().enumerate() {
+        let mut sorted = all_samples[idx].clone();
+        let med_ms = median_f64(&mut sorted);
         let gib_s = gib / (med_ms / 1000.0);
         if literal_median_ms.is_none() {
             literal_median_ms = Some(med_ms);
         }
         let ratio = med_ms / literal_median_ms.unwrap();
+        let matches = match_counts[idx];
         println!(
             "  {label:<32} | val={value:<24} | med={med_ms:8.2} ms | {gib_s:5.2} GiB/s | ratio={ratio:4.2}x | matches={matches}"
         );

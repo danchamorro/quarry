@@ -11,8 +11,15 @@ import re
 import subprocess
 import tempfile
 import time
+from typing import BinaryIO
 
 csv.field_size_limit(64 * 1024 * 1024)
+
+
+def require(condition: bool, message: str) -> None:
+    """Enforce an oracle check even when Python is run with -O (optimized)."""
+    if not condition:
+        raise SystemExit(f"ORACLE FAILURE: {message}")
 
 
 def sha256_file(path: str) -> tuple[str, int, int]:
@@ -32,6 +39,29 @@ def run_quarry(quarry: str, args: list[str]) -> tuple[str, float]:
     proc = subprocess.run([quarry, *args], capture_output=True, text=True, check=True)
     dt = time.perf_counter() - t0
     return proc.stdout.strip(), dt
+
+
+class RawRecordLineReader:
+    """Line iterator over a binary CSV that preserves the exact raw bytes consumed per csv.reader record."""
+
+    def __init__(self, binary_file: BinaryIO) -> None:
+        self._f = binary_file
+        self._buf = bytearray()
+
+    def __iter__(self) -> RawRecordLineReader:
+        return self
+
+    def __next__(self) -> str:
+        raw = self._f.readline()
+        if not raw:
+            raise StopIteration
+        self._buf.extend(raw)
+        return raw.decode("utf-8", errors="surrogateescape")
+
+    def take_raw(self) -> bytes:
+        out = bytes(self._buf)
+        self._buf.clear()
+        return out
 
 
 def verify_weather(quarry: str, weather: str, threads: int, tmp: str) -> None:
@@ -108,11 +138,11 @@ def verify_weather(quarry: str, weather: str, threads: int, tmp: str) -> None:
 
     h_wr, sz_wr, ln_wr = sha256_file(out_where_re)
     h_fr, _, _ = sha256_file(out_flag_re)
-    assert h_wr == h_fr, f"Weather regex --where vs flag mismatch: {h_wr} != {h_fr}"
+    require(h_wr == h_fr, f"Weather regex --where vs flag mismatch: {h_wr} != {h_fr}")
 
     h_wc, sz_wc, ln_wc = sha256_file(out_where_cmp)
     h_fc, _, _ = sha256_file(out_flag_cmp)
-    assert h_wc == h_fc, f"Weather compound --where vs flag mismatch: {h_wc} != {h_fc}"
+    require(h_wc == h_fc, f"Weather compound --where vs flag mismatch: {h_wc} != {h_fc}")
 
     # Independent Python byte-exact oracle (Weather CSV has no quoted newlines).
     pat = re.compile(rb"^C0X10[01]$")
@@ -144,13 +174,15 @@ def verify_weather(quarry: str, weather: str, threads: int, tmp: str) -> None:
                         pass
     dt_oracle = time.perf_counter() - t0
 
-    assert oracle_re_hash.hexdigest() == h_wr, (
+    require(
+        oracle_re_hash.hexdigest() == h_wr,
         f"Weather regex Python oracle mismatch: {oracle_re_hash.hexdigest()} != {h_wr} "
-        f"(rows {oracle_re_rows} vs {ln_wr - 1})"
+        f"(rows {oracle_re_rows} vs {ln_wr - 1})",
     )
-    assert oracle_cmp_hash.hexdigest() == h_wc, (
+    require(
+        oracle_cmp_hash.hexdigest() == h_wc,
         f"Weather compound Python oracle mismatch: {oracle_cmp_hash.hexdigest()} != {h_wc} "
-        f"(rows {oracle_cmp_rows} vs {ln_wc - 1})"
+        f"(rows {oracle_cmp_rows} vs {ln_wc - 1})",
     )
     print(
         f"  [PASS] Weather regex (^C0X10[01]$): {oracle_re_rows:,} rows | {sz_wr:,} B | "
@@ -208,7 +240,7 @@ def verify_hn(quarry: str, hn: str, threads: int, tmp: str) -> None:
     )
     h_w, sz_w, _ = sha256_file(out_where)
     h_f, _, _ = sha256_file(out_flag)
-    assert h_w == h_f, f"HN --where vs flag mismatch: {h_w} != {h_f}"
+    require(h_w == h_f, f"HN --where vs flag mismatch: {h_w} != {h_f}")
 
     search_out, dt_search = run_quarry(
         quarry,
@@ -225,13 +257,20 @@ def verify_hn(quarry: str, hn: str, threads: int, tmp: str) -> None:
 
     pat_show = re.compile(r"^Show HN:")
     pat_search = re.compile(r"^Show HN:.*Rust")
+    oracle_hash = hashlib.sha256()
+    oracle_bytes = 0
     oracle_ids: list[str] = []
     first_search_hit: tuple[int, int, str] | None = None
     t0 = time.perf_counter()
-    with open(hn, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
-        reader = csv.reader(f)
+    with open(hn, "rb") as raw_f:
+        line_reader = RawRecordLineReader(raw_f)
+        reader = csv.reader(line_reader)
         _header = next(reader)
+        raw_header = line_reader.take_raw()
+        oracle_hash.update(raw_header)
+        oracle_bytes += len(raw_header)
         for row_idx, row in enumerate(reader, start=1):
+            raw_record = line_reader.take_raw()
             if first_search_hit is None:
                 for col_idx, field in enumerate(row, start=1):
                     if pat_search.search(field):
@@ -241,6 +280,8 @@ def verify_hn(quarry: str, hn: str, threads: int, tmp: str) -> None:
                 try:
                     if float(row[11]) >= 500.0:
                         oracle_ids.append(row[0])
+                        oracle_hash.update(raw_record)
+                        oracle_bytes += len(raw_record)
                 except ValueError:
                     pass
     dt_oracle = time.perf_counter() - t0
@@ -252,13 +293,21 @@ def verify_hn(quarry: str, hn: str, threads: int, tmp: str) -> None:
         for row in reader:
             quarry_ids.append(row[0])
 
-    assert quarry_ids == oracle_ids, (
-        f"HN Python oracle ID list mismatch: quarry={len(quarry_ids)} vs oracle={len(oracle_ids)}"
+    require(
+        quarry_ids == oracle_ids,
+        f"HN Python oracle ID list mismatch: quarry={len(quarry_ids)} vs oracle={len(oracle_ids)}",
     )
-    assert first_search_hit is not None, "Expected at least one regex search match in Hacker News"
+    require(
+        oracle_hash.hexdigest() == h_w and oracle_bytes == sz_w,
+        f"HN Python oracle SHA-256/byte mismatch: oracle=({oracle_hash.hexdigest()}, {oracle_bytes} B) "
+        f"!= quarry=({h_w}, {sz_w} B)",
+    )
+    if first_search_hit is None:
+        raise SystemExit("ORACLE FAILURE: Expected at least one regex search match in Hacker News")
     expected_match = f"Match: data row {first_search_hit[0]}, column {first_search_hit[1]},"
-    assert expected_match in search_out, (
-        f"HN search --regex output did not contain {expected_match!r}:\n{search_out}"
+    require(
+        expected_match in search_out,
+        f"HN search --regex output did not contain {expected_match!r}:\n{search_out}",
     )
 
     print(
@@ -271,7 +320,7 @@ def verify_hn(quarry: str, hn: str, threads: int, tmp: str) -> None:
         f"         Independent Python first hit: row={first_search_hit[0]} "
         f"col={first_search_hit[1]} val={first_search_hit[2]!r}"
     )
-    print(f"  Independent Python csv.reader oracle scan: {dt_oracle:.2f}s")
+    print(f"  Independent Python csv.reader + raw-record SHA-256 oracle scan: {dt_oracle:.2f}s")
 
 
 def main() -> None:
