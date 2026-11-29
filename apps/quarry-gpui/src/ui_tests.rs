@@ -9145,7 +9145,6 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
     cx: &mut TestAppContext,
 ) {
     use gpui_kit::Action as _;
-    use gpui_kit::component::WindowExt as _;
 
     let dir = tempfile::tempdir().unwrap();
     let keymap_path = dir.path().join("quarry/keymap.toml");
@@ -9211,38 +9210,29 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
         "expected base + Quarry bindings, got {base_count}"
     );
 
-    // 2. Open the Keybindings dialog and verify it renders cleanly, then close it.
+    // 2. Open the Keybindings dialog and click "Create Sample Keymap" to create keymap.toml.
     cx.update_window(handle.into(), |_, window, cx| {
         view.update(cx, |q, cx| {
             q.open_keybindings_action(&crate::menus::OpenKeybindings, window, cx);
         });
         window.render_frame(cx);
         assert!(view.read(cx).editing);
-        window.close_all_dialogs(cx);
+        window.click("keybindings-create-sample", cx);
         window.render_frame(cx);
     })
     .unwrap();
     cx.run_until_parked();
-
-    // 3. Create sample keymap.toml without overwriting existing content.
+    assert!(keymap_path.exists());
+    let sample_bytes = std::fs::read(&keymap_path).unwrap();
+    // Clicking "Create Sample Keymap" again must preserve the existing file.
     cx.update_window(handle.into(), |_, window, cx| {
-        let (created, resolved) = controller
-            .update(cx, |c, cx| c.install_sample_keymap(cx))
-            .expect("sample keymap creation should succeed");
-        assert!(created);
-        assert_eq!(resolved.override_count, 0);
-        crate::menus::apply_keymap_bindings(&resolved, cx).expect("sample defaults must bind");
+        window.click("keybindings-create-sample", cx);
         window.render_frame(cx);
-        let (created_again, _) = controller
-            .update(cx, |c, cx| c.install_sample_keymap(cx))
-            .expect("second call should preserve existing file");
-        assert!(!created_again);
     })
     .unwrap();
-    assert!(keymap_path.exists());
+    assert_eq!(std::fs::read(&keymap_path).unwrap(), sample_bytes);
 
-    // 4. Write custom overrides, open Keybindings dialog (which triggers reload + menu sync),
-    //    close dialog, and verify live keystroke dispatch + actual Window 2 menu sync!
+    // 3. Write custom overrides, click the real "Reload" button, then click "Close".
     std::fs::write(
         &keymap_path,
         "[bindings]\ncommand_palette = \"primary-p\"\ntoggle_word_wrap = \"alt-w\"\ngo_to_row_or_column = \"\"\n",
@@ -9251,9 +9241,7 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
     let gen_before = cx.update(|cx| view2.read(cx).last_menu_state_for_test().keymap_generation);
     cx.update_window(handle.into(), |_, window, cx| {
         window.activate_window();
-        view.update(cx, |q, cx| {
-            q.open_keybindings_action(&crate::menus::OpenKeybindings, window, cx);
-        });
+        window.click("keybindings-reload", cx);
         window.render_frame(cx);
         let resolved = controller.read(cx).resolved_keymap().clone();
         assert_eq!(resolved.override_count, 3);
@@ -9276,11 +9264,12 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
             ),
             Some(None)
         );
-        window.close_all_dialogs(cx);
+        window.click("keybindings-close", cx);
         window.render_frame(cx);
     })
     .unwrap();
     cx.run_until_parked();
+    assert!(!cx.update(|cx| view.read(cx).editing));
 
     // Real keystroke dispatch on Window 1: old primary-k must NOT open palette; new primary-p MUST!
     cx.update_window(handle.into(), |_, window, cx| {
@@ -9322,7 +9311,7 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
     })
     .unwrap();
 
-    // 5. Reject a global override that would shadow Paste in text inputs and safely fall back.
+    // 4. Reject a global override that would shadow Paste in text inputs and safely fall back.
     std::fs::write(&keymap_path, "[bindings]\nnew_window = \"primary-v\"\n").unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         window.activate_window();
@@ -9337,23 +9326,18 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
                 .keymap_warning()
                 .is_some_and(|w| w.contains("text inputs"))
         );
-        window.close_all_dialogs(cx);
-        window.render_frame(cx);
     })
     .unwrap();
     cx.run_until_parked();
 
-    // 6. Write a conflicting keymap.toml, reload, verify safe fallback warning + restored primary-k dispatch.
+    // 5. Write a conflicting keymap.toml, click "Reload", close dialog, verify restored primary-k dispatch.
     std::fs::write(
         &keymap_path,
         "[bindings]\ncommand_palette = \"primary-f\"\n",
     )
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
-        window.activate_window();
-        view.update(cx, |q, cx| {
-            q.open_keybindings_action(&crate::menus::OpenKeybindings, window, cx);
-        });
+        window.click("keybindings-reload", cx);
         window.render_frame(cx);
         assert!(controller.read(cx).resolved_keymap().using_fallback);
         assert!(
@@ -9364,7 +9348,7 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
         );
         assert!(has_action_key(cx, palette_action_name, "k"));
         assert!(!has_action_key(cx, palette_action_name, "p"));
-        window.close_all_dialogs(cx);
+        window.click("keybindings-close", cx);
         window.render_frame(cx);
     })
     .unwrap();
