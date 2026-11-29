@@ -2400,14 +2400,6 @@ pub fn open_custom_themes_dialog(
             )
         };
 
-        let c_sample = ctrl.clone();
-        let c_import = ctrl.clone();
-        let c_reload = ctrl.clone();
-        let c_sys = ctrl.clone();
-        let c_light = ctrl.clone();
-        let c_dark = ctrl.clone();
-        let c_omarchy = ctrl.clone();
-
         dialog
             .title("Custom Themes")
             .w(px(540.))
@@ -2415,6 +2407,13 @@ pub fn open_custom_themes_dialog(
             .close_button(true)
             .keyboard(true)
             .content(move |content, _, cx| {
+                let c_sample = ctrl.clone();
+                let c_import = ctrl.clone();
+                let c_reload = ctrl.clone();
+                let c_sys = ctrl.clone();
+                let c_light = ctrl.clone();
+                let c_dark = ctrl.clone();
+                let c_omarchy = ctrl.clone();
                 content.child(
                     div()
                         .flex()
