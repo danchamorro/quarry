@@ -8287,9 +8287,8 @@ async fn pinned_columns_cap_unpin_on_hide_structural_remap_and_jump_across_col_6
         controller.update(cx, |c, cx| {
             c.select_cell_active(win_id, Some((1, 1)), cx);
         });
-        view.read(cx)
-            .table
-            .update(cx, |table, cx| table.set_selected_cell(0, 2, cx));
+        let table = view.read(cx).table.clone();
+        table.update(cx, |table, cx| table.set_selected_cell(0, 2, cx));
         assert_eq!(view.read(cx).table.read(cx).selected_cell(), Some((0, 2)));
 
         // Pin source col 2 left -> visible columns become [2, 0, 1, 3, ...], so source col 1 moves
