@@ -31,4 +31,4 @@ These runs used earlier builds. Their revisions, fixtures, and UI observations b
 | [Inspection and recovery](../INSPECTION_VALIDATION.md) | Inspection of UTF-8 and UTF-16, cancellation, and byte-for-byte recovery checks |
 | [Gzip input](2026-11-20-compressed-files.md) | Compressed-input limits, resource observations, and [machine-readable results](2026-11-20-compressed-files.json) |
 
-For a retired release, select its tag to read the reports that accompanied it. The [claim ledger](../V1_CLAIM_LEDGER.md) records which product targets have sufficient evidence and which still need testing.
+The [archived benchmark directory](https://github.com/danchamorro/quarry/tree/c3febf35a86dfde37122fa6cf49b44d454288156/docs/benchmarks) includes the verification reports for v0.1.0 beta builds 127, 140, and 167. Each report identifies the archive tested and the limits of those checks. The [claim ledger](../V1_CLAIM_LEDGER.md) records which product targets have sufficient evidence and which still need testing.

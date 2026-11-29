@@ -437,7 +437,7 @@ Use **File → Join Files…** to match records from two different files and bri
 their columns into a new file. For example, match an orders file's customer ID
 to a customers file's ID to add the customer's city to each order.
 
-1. Under **Main input** and **Additional input**, use **Browse File…** for a saved file or choose an open tab to include its current edits. Set **First row is header** for each input as appropriate.
+1. Under **Main input** and **Additional input**, use **Browse File…** for a saved file or choose an open tab to include its current edits. For a saved file, set **First row is header** in the join dialog. An open tab uses its existing header setting. To change it, use **Format** in that tab before starting the join.
 2. Choose the **Join mode**. **Inner** keeps matching pairs. **Left** also keeps unmatched Main rows, **Right** also keeps unmatched Additional rows, and **Full Outer** keeps unmatched rows from both inputs.
 3. Choose the matching column on each side. Use **+ Add key pair** for a compound key of up to 16 pairs. All components must match. Select **Require unique keys on this input** if repeated nonempty keys should stop the join.
 4. In **Output columns**, select the fields to write and use the arrows to set their order.

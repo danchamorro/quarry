@@ -15,4 +15,4 @@ Use a fresh checklist for each candidate. Record the tag, commit, archive filena
 - [ ] Exercise the [tester workflows](BETA_TESTER_GUIDE.md#what-to-test) and the user-visible changes in this release on the relevant platforms. Compare saved or exported bytes with expected data and verify source preservation.
 - [ ] Record fresh install, update, offline launch, accessibility, and large-file checks individually, including any untested combinations or failures.
 
-Publish the draft only after owner approval. Include the tested platforms and remaining limitations with the release. Historical evidence applies to the specific archive named in its release notes or verification report. For retired candidates, consult the documentation at the corresponding release tag.
+Publish the draft only after owner approval. Include the tested platforms and remaining limitations with the release. Historical evidence applies to the specific archive named in its release notes or verification report. For v0.1.0 beta builds 127, 140, and 167, consult the [archived verification reports](https://github.com/danchamorro/quarry/tree/c3febf35a86dfde37122fa6cf49b44d454288156/docs/benchmarks).
