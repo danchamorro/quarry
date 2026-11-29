@@ -22,16 +22,18 @@ use quarry_workbench::{
     CommandTarget, CustomThemeEntry, DEFAULT_NOFILE_TARGET, DelimiterMode, DisplayCellCoord,
     DisplayCellRange, Document, DocumentId, EffectiveWordWrap, FailedOpen, GridSelection,
     HudAnnouncement, HudAnnouncementTracker, HudIndexPhase, InspectWorkflow, JOIN_INPUT_RESERVED,
-    JoinWorkflow, MessageSeverity, OmarchyThemeWatcher, Palette, ResidencyState, ResolvedTheme,
-    ResourceHudSample, ResourceHudSampler, ResourceHudTargets, SchedulerError, SelectionModifiers,
-    SemanticTintPreferences, SmartCopyError, SmartCopyFormat, SmartCopyPlan, StoragePreferences,
-    StructuralDialog, StructuralJob, ThemeAppearance, ThemePreference, ThemePreferences,
-    VimMotionPreferences, WakeOutcome, WindowId, WordWrapPreferences, WordWrapToggleOutcome,
-    WorkbenchScheduler, WorkbenchSchedulerConfig, WorkbenchTab, clear_index_cache_summary,
-    command_disabled_reason, custom_themes_dir_for_home, default_custom_themes_dir,
-    discover_custom_themes, evaluate_command, import_custom_theme_file, inspect_temporary_storage,
-    install_sample_custom_theme as install_sample_custom_theme_file, load_custom_theme,
-    materialization_progress, omarchy_theme_fingerprint, resolve_theme_with_dirs,
+    JoinWorkflow, MessageSeverity, OmarchyThemeWatcher, Palette, ResidencyState, ResolvedKeymap,
+    ResolvedTheme, ResourceHudSample, ResourceHudSampler, ResourceHudTargets, SchedulerError,
+    SelectionModifiers, SemanticTintPreferences, SmartCopyError, SmartCopyFormat, SmartCopyPlan,
+    StoragePreferences, StructuralDialog, StructuralJob, ThemeAppearance, ThemePreference,
+    ThemePreferences, VimMotionPreferences, WakeOutcome, WindowId, WordWrapPreferences,
+    WordWrapToggleOutcome, WorkbenchScheduler, WorkbenchSchedulerConfig, WorkbenchTab,
+    clear_index_cache_summary, command_disabled_reason, custom_themes_dir_for_home,
+    default_custom_themes_dir, default_keymap_path, discover_custom_themes, evaluate_command,
+    import_custom_theme_file, inspect_temporary_storage,
+    install_sample_custom_theme as install_sample_custom_theme_file,
+    install_sample_keymap as install_sample_keymap_file, keymap_path_for_home, load_custom_theme,
+    load_keymap, materialization_progress, omarchy_theme_fingerprint, resolve_theme_with_dirs,
     resolve_word_wrap, select_column, sort_progress, whitespace,
 };
 
@@ -343,6 +345,10 @@ pub struct WorkbenchController {
     system_appearance: ThemeAppearance,
     resolved_theme: ResolvedTheme,
     theme_error: Option<String>,
+    keymap_path: Option<PathBuf>,
+    resolved_keymap: ResolvedKeymap,
+    keymap_error: Option<String>,
+    keymap_generation: u64,
     omarchy_last_check: Instant,
     omarchy_fingerprint: Option<String>,
     omarchy_watcher: Option<OmarchyThemeWatcher>,
@@ -399,6 +405,7 @@ impl WorkbenchController {
             ThemePreferences::load_from(None, false),
             None,
             None,
+            None,
         )
     }
 
@@ -408,6 +415,7 @@ impl WorkbenchController {
         theme_prefs: ThemePreferences,
         theme_home: Option<PathBuf>,
         custom_themes_dir: Option<PathBuf>,
+        keymap_path: Option<PathBuf>,
     ) -> Self {
         if let Some(dir) = storage_prefs.scratch_directory.clone() {
             config.working_directory = dir;
@@ -418,6 +426,18 @@ impl WorkbenchController {
         }
         let custom_themes_dir = custom_themes_dir
             .or_else(|| theme_home.as_deref().and_then(custom_themes_dir_for_home));
+        let keymap_path = keymap_path.or_else(|| {
+            if cfg!(windows) {
+                None
+            } else {
+                theme_home.as_deref().and_then(keymap_path_for_home)
+            }
+        });
+        let is_macos = cfg!(target_os = "macos");
+        let resolved_keymap = match keymap_path.as_deref() {
+            Some(path) => load_keymap(path, is_macos),
+            None => ResolvedKeymap::defaults_at(None, is_macos),
+        };
         let system_appearance = ThemeAppearance::Light;
         let pre_fingerprint = (theme_prefs.preference == ThemePreference::Omarchy)
             .then(|| theme_home.as_deref().and_then(omarchy_theme_fingerprint))
@@ -474,6 +494,10 @@ impl WorkbenchController {
             system_appearance,
             resolved_theme,
             theme_error: None,
+            keymap_path,
+            resolved_keymap,
+            keymap_error: None,
+            keymap_generation: 0,
             omarchy_last_check: Instant::now(),
             omarchy_fingerprint,
             omarchy_watcher,
@@ -536,6 +560,7 @@ impl WorkbenchController {
         let semantic_tint_prefs = SemanticTintPreferences::load_default();
         let theme_home = std::env::var_os("HOME").map(PathBuf::from);
         let custom_themes_dir = default_custom_themes_dir();
+        let keymap_path = default_keymap_path();
         let config = WorkbenchSchedulerConfig {
             defer_gzip_decompression: true,
             ..WorkbenchSchedulerConfig::default()
@@ -547,6 +572,7 @@ impl WorkbenchController {
                 theme_prefs,
                 theme_home,
                 custom_themes_dir,
+                keymap_path,
             )
             .with_whitespace_prefs(whitespace_prefs)
             .with_word_wrap_prefs(word_wrap_prefs)
@@ -648,10 +674,104 @@ impl WorkbenchController {
                 theme_prefs,
                 theme_home,
                 None,
+                None,
             )
         });
         cx.set_global(WorkbenchGlobal(entity.clone()));
         entity
+    }
+
+    #[cfg(test)]
+    pub fn reset_for_test_with_keymap(
+        cx: &mut App,
+        config: WorkbenchSchedulerConfig,
+        keymap_path: Option<PathBuf>,
+    ) -> Entity<Self> {
+        let entity = cx.new(|_| {
+            Self::new_with_all_prefs(
+                config,
+                StoragePreferences::default(),
+                ThemePreferences::load_from(None, false),
+                None,
+                None,
+                keymap_path,
+            )
+        });
+        cx.set_global(WorkbenchGlobal(entity.clone()));
+        entity
+    }
+
+    // --- Custom keymap management ---
+
+    pub fn resolved_keymap(&self) -> &ResolvedKeymap {
+        &self.resolved_keymap
+    }
+
+    pub fn keymap_path(&self) -> Option<&Path> {
+        self.keymap_path.as_deref()
+    }
+
+    pub fn keymap_generation(&self) -> u64 {
+        self.keymap_generation
+    }
+
+    pub fn keymap_warning(&self) -> Option<&str> {
+        self.keymap_error
+            .as_deref()
+            .or(self.resolved_keymap.warning.as_deref())
+    }
+
+    pub fn clear_keymap_error(&mut self, cx: &mut Context<Self>) {
+        if self.keymap_error.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn fallback_keymap_with_warning(
+        &mut self,
+        warning: String,
+        cx: &mut Context<Self>,
+    ) -> ResolvedKeymap {
+        self.keymap_error = None;
+        self.resolved_keymap =
+            ResolvedKeymap::fallback(self.keymap_path.clone(), warning, cfg!(target_os = "macos"));
+        self.keymap_generation = self.keymap_generation.wrapping_add(1);
+        cx.notify();
+        self.resolved_keymap.clone()
+    }
+
+    pub fn reload_keymap(&mut self, cx: &mut Context<Self>) -> ResolvedKeymap {
+        let is_macos = cfg!(target_os = "macos");
+        self.keymap_error = None;
+        self.resolved_keymap = match self.keymap_path.as_deref() {
+            Some(path) => load_keymap(path, is_macos),
+            None => ResolvedKeymap::defaults_at(None, is_macos),
+        };
+        self.keymap_generation = self.keymap_generation.wrapping_add(1);
+        cx.notify();
+        self.resolved_keymap.clone()
+    }
+
+    pub fn install_sample_keymap(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<(bool, ResolvedKeymap), String> {
+        let Some(path) = self.keymap_path.clone() else {
+            let err = "Could not determine local keymap.toml path.".to_owned();
+            self.keymap_error = Some(err.clone());
+            cx.notify();
+            return Err(err);
+        };
+        let created = match install_sample_keymap_file(&path) {
+            Ok(created) => created,
+            Err(error) => {
+                self.keymap_error = Some(error.clone());
+                cx.notify();
+                return Err(error);
+            }
+        };
+        let resolved = self.reload_keymap(cx);
+        Ok((created, resolved))
     }
 
     // --- Theme management (Light / Dark / System / Omarchy / Custom TOML) ---

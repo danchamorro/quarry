@@ -7,6 +7,7 @@ pub mod compressed;
 pub mod document;
 pub mod dormancy;
 pub mod history;
+pub mod keymap;
 pub mod navigation;
 pub mod palette;
 pub mod resource_hud;
@@ -45,6 +46,12 @@ pub use dormancy::{
     SaveCompletion, SchedulerError, SearchCompletion, SectionVerifyCompletion,
     StructuralCompletion, WakeKind, WakeOutcome, WorkbenchScheduler, WorkbenchSchedulerConfig,
     document_overlay_bytes,
+};
+pub use keymap::{
+    KeyChord, KeyModifiers, KeymapAction, KeymapContext, KeymapEntry, MAX_CHORDS_PER_ACTION,
+    MAX_KEYMAP_BYTES, ResolvedKeymap, default_keymap_path, install_sample_keymap,
+    keymap_path_for_home, load_keymap, load_keymap_for_current_user, parse_keymap_toml,
+    sample_keymap_toml,
 };
 pub use navigation::{
     CursorMotion, GridKeyModifiers, VIM_GG_TIMEOUT, VimAction, VimKeyState, VimMotionPreferences,

@@ -1353,6 +1353,35 @@ setting.
 | Select a row or column range | `Shift+Click` row/column numbers | `Shift+Click` row/column numbers |
 | Add or remove selected rows/columns | `Command+Click` row/column numbers | `Ctrl+Click` row/column numbers |
 
+### Customize keybindings
+
+You can customize desktop shortcuts in a single local TOML file without leaving Quarry's offline guarantee:
+
+- **macOS / Linux:** `$XDG_CONFIG_HOME/quarry/keymap.toml` (when `XDG_CONFIG_HOME` is an absolute path), otherwise `~/.config/quarry/keymap.toml`.
+- **Windows:** `%APPDATA%\quarry\keymap.toml`.
+
+Open **View → Keybindings…** (or run **Keybindings: Customize Keymap…** from the Command Palette) to inspect every customizable action, its TOML key, and its active shortcut:
+
+1. Click **Create Sample Keymap** to generate a commented starter `keymap.toml` (existing files are never overwritten), or click **Copy Path** to open it directly in your editor.
+2. Add overrides under `[bindings]`, then click **Reload** (or restart Quarry). Both keyboard shortcuts, native menu key equivalents, and Command Palette shortcut hints update immediately.
+
+```toml
+[bindings]
+# `primary` resolves to Cmd on macOS and Ctrl on Linux/Windows.
+command_palette = "primary-p"
+toggle_word_wrap = "alt-w"
+toggle_focus_mode = ["primary-shift-enter", "f11"]
+# Use "" or [] to unbind an action (for example before reusing its chord).
+go_to_row_or_column = ""
+```
+
+**Safety & recovery rules:**
+
+- Quarry reads `keymap.toml` with strict non-symlink containment and a `64 KiB` size cap.
+- `Quit Quarry` (`Command+Q` / `Ctrl+Q`) and OS-reserved shortcuts (`Command+H`, `Command+M`, `Command+Tab`, `Command+Space`, `Alt+F4`, `Alt+Tab`, `Ctrl+Alt+Delete`, etc.) cannot be reassigned.
+- Unmodified printable keys are rejected so typing in the grid and inputs is never hijacked; function keys `F1`–`F12` may be bound without modifiers.
+- If `keymap.toml` has a syntax error, unknown action, OS-reserved chord, or two active actions sharing the same chord, Quarry safely falls back to platform defaults and displays an actionable warning banner and dialog diagnostic.
+
 ## Troubleshooting
 
 | Problem | What to do |

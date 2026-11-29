@@ -1,7 +1,10 @@
 //! Native macOS application menus, Linux in-window menu bar sync, and platform shortcuts.
 
-use gpui_kit::{App, KeyBinding, Menu, MenuItem};
+use std::rc::Rc;
+
+use gpui_kit::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem};
 use quarry_core::Encoding;
+use quarry_workbench::{KeymapAction, ResolvedKeymap};
 
 gpui_kit::actions!(
     quarry_app,
@@ -72,6 +75,7 @@ gpui_kit::actions!(
         ThemeDark,
         ThemeOmarchy,
         ThemeCustom,
+        OpenKeybindings,
         ToggleColumns,
         ToggleFilters,
         ToggleQueryBar,
@@ -115,88 +119,110 @@ pub fn encoding_label(encoding: Encoding) -> &'static str {
     encoding.label()
 }
 
-pub fn bind_shortcuts(cx: &mut App) {
+struct BaseKeyBindings(Vec<KeyBinding>);
+
+impl Global for BaseKeyBindings {}
+
+fn action_for_keymap(action: KeymapAction) -> Box<dyn Action> {
+    match action {
+        KeymapAction::NewWindow => Box::new(NewWindow),
+        KeymapAction::OpenFile => Box::new(OpenFile),
+        KeymapAction::OpenSection => Box::new(OpenSection),
+        KeymapAction::CloseTab => Box::new(CloseTab),
+        KeymapAction::CloseWindow => Box::new(CloseWindow),
+        KeymapAction::SaveFile => Box::new(SaveFile),
+        KeymapAction::SaveAsFile => Box::new(SaveAsFile),
+        KeymapAction::ReloadFromDisk => Box::new(ReloadFromDisk),
+        KeymapAction::Find => Box::new(FindText),
+        KeymapAction::ToggleQueryBar => Box::new(ToggleQueryBar),
+        KeymapAction::ToggleCellInspector => Box::new(ToggleCellInspector),
+        KeymapAction::FindNext => Box::new(FindNext),
+        KeymapAction::FindPrevious => Box::new(FindPrevious),
+        KeymapAction::Replace => Box::new(ReplaceText),
+        KeymapAction::OpenCommandPalette => Box::new(OpenCommandPalette),
+        KeymapAction::GoToRowOrColumn => Box::new(GoToRowOrColumn),
+        KeymapAction::EditCell => Box::new(EditCell),
+        KeymapAction::OpenContextMenu => Box::new(OpenContextMenu),
+        KeymapAction::Undo => Box::new(UndoEdit),
+        KeymapAction::Redo => Box::new(RedoEdit),
+        KeymapAction::Copy => Box::new(CopySelection),
+        KeymapAction::ToggleBookmark => Box::new(ToggleBookmark),
+        KeymapAction::NextBookmark => Box::new(NextBookmark),
+        KeymapAction::PreviousBookmark => Box::new(PreviousBookmark),
+        KeymapAction::ToggleWordWrap => Box::new(ToggleWordWrap),
+        KeymapAction::ToggleLiveWatch => Box::new(ToggleLiveWatch),
+        KeymapAction::ToggleFocusMode => Box::new(ToggleFocusMode),
+        KeymapAction::NextTab => Box::new(NextTab),
+        KeymapAction::PreviousTab => Box::new(PreviousTab),
+        KeymapAction::OpenKeybindings => Box::new(OpenKeybindings),
+    }
+}
+
+/// Replaces Quarry's active GPUI keybindings with `keymap` while preserving all base
+/// `gpui-component` bindings captured on initial startup and keeping `QuitApp` fixed.
+///
+/// Validates every replacement binding before clearing the live keymap so a parse error can never
+/// leave Quarry with partial or empty bindings.
+pub fn apply_keymap_bindings(keymap: &ResolvedKeymap, cx: &mut App) -> Result<(), String> {
+    let mut quarry_bindings = Vec::with_capacity(keymap.entries.len() + 2);
     #[cfg(target_os = "macos")]
-    let bindings = [
-        KeyBinding::new("cmd-n", NewWindow, None),
-        KeyBinding::new("cmd-o", OpenFile, None),
-        KeyBinding::new("cmd-shift-o", OpenSection, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("cmd-shift-w", CloseWindow, None),
-        KeyBinding::new("cmd-s", SaveFile, None),
-        KeyBinding::new("cmd-shift-s", SaveAsFile, None),
-        KeyBinding::new("cmd-r", ReloadFromDisk, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("cmd-q", QuitApp, None),
-        KeyBinding::new("cmd-f", FindText, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("cmd-shift-f", ToggleQueryBar, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("cmd-i", ToggleCellInspector, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("cmd-g", FindNext, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("cmd-shift-g", FindPrevious, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("cmd-alt-f", ReplaceText, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("cmd-k", OpenCommandPalette, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("cmd-l", GoToRowOrColumn, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("f2", EditCell, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("shift-f10", OpenContextMenu, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("cmd-z", UndoEdit, Some("QuarryWindow && !Input")),
-        KeyBinding::new("cmd-shift-z", RedoEdit, Some("QuarryWindow && !Input")),
-        KeyBinding::new("cmd-c", CopySelection, Some("QuarryWindow && !Input")),
-        KeyBinding::new("cmd-b", ToggleBookmark, Some("QuarryWindow && !Input")),
-        KeyBinding::new("cmd-]", NextBookmark, Some("QuarryWindow && !Input")),
-        KeyBinding::new("cmd-[", PreviousBookmark, Some("QuarryWindow && !Input")),
-        KeyBinding::new("alt-z", ToggleWordWrap, Some("QuarryWindow && !Input")),
-        KeyBinding::new(
-            "cmd-shift-l",
-            ToggleLiveWatch,
-            Some("QuarryWindow && !Input"),
-        ),
-        KeyBinding::new("cmd-shift-enter", ToggleFocusMode, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("f11", ToggleFocusMode, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("cmd-shift-]", NextTab, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("cmd-shift-[", PreviousTab, Some(QUARRY_KEY_CONTEXT)),
-    ];
+    quarry_bindings.push(KeyBinding::new("cmd-q", QuitApp, None));
     #[cfg(not(target_os = "macos"))]
-    let bindings = [
-        KeyBinding::new("ctrl-n", NewWindow, None),
-        KeyBinding::new("ctrl-o", OpenFile, None),
-        KeyBinding::new("ctrl-shift-o", OpenSection, None),
-        KeyBinding::new("ctrl-w", CloseTab, None),
-        KeyBinding::new("ctrl-shift-w", CloseWindow, None),
-        KeyBinding::new("ctrl-s", SaveFile, None),
-        KeyBinding::new("ctrl-shift-s", SaveAsFile, None),
-        KeyBinding::new("ctrl-r", ReloadFromDisk, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-q", QuitApp, None),
-        KeyBinding::new("ctrl-f", FindText, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-f", ToggleQueryBar, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-i", ToggleCellInspector, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-g", FindNext, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-g", FindPrevious, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-h", ReplaceText, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-k", OpenCommandPalette, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-l", GoToRowOrColumn, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("f2", EditCell, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("shift-f10", OpenContextMenu, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-z", UndoEdit, Some("QuarryWindow && !Input")),
-        KeyBinding::new("ctrl-shift-z", RedoEdit, Some("QuarryWindow && !Input")),
-        KeyBinding::new("ctrl-c", CopySelection, Some("QuarryWindow && !Input")),
-        KeyBinding::new("ctrl-b", ToggleBookmark, Some("QuarryWindow && !Input")),
-        KeyBinding::new("ctrl-]", NextBookmark, Some("QuarryWindow && !Input")),
-        KeyBinding::new("ctrl-[", PreviousBookmark, Some("QuarryWindow && !Input")),
-        KeyBinding::new("alt-z", ToggleWordWrap, Some("QuarryWindow && !Input")),
-        KeyBinding::new(
-            "ctrl-shift-l",
-            ToggleLiveWatch,
-            Some("QuarryWindow && !Input"),
-        ),
-        KeyBinding::new(
-            "ctrl-shift-enter",
-            ToggleFocusMode,
-            Some(QUARRY_KEY_CONTEXT),
-        ),
-        KeyBinding::new("f11", ToggleFocusMode, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-tab", NextTab, Some(QUARRY_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(QUARRY_KEY_CONTEXT)),
-    ];
-    cx.bind_keys(bindings);
+    quarry_bindings.push(KeyBinding::new("ctrl-q", QuitApp, None));
+
+    let window_ctx: Rc<KeyBindingContextPredicate> =
+        KeyBindingContextPredicate::parse(QUARRY_KEY_CONTEXT)
+            .expect("valid QuarryWindow key context")
+            .into();
+    let grid_no_input_ctx: Rc<KeyBindingContextPredicate> =
+        KeyBindingContextPredicate::parse("QuarryWindow && !Input")
+            .expect("valid QuarryWindow && !Input key context")
+            .into();
+
+    for entry in &keymap.entries {
+        let context = match entry.action.context() {
+            quarry_workbench::KeymapContext::Global => None,
+            quarry_workbench::KeymapContext::Window => Some(Rc::clone(&window_ctx)),
+            quarry_workbench::KeymapContext::GridNoInput => Some(Rc::clone(&grid_no_input_ctx)),
+        };
+        for chord in &entry.chords {
+            let stroke = chord.to_gpui_string();
+            let binding = KeyBinding::load(
+                &stroke,
+                action_for_keymap(entry.action),
+                context.clone(),
+                false,
+                None,
+                cx,
+            )
+            .map_err(|err| {
+                format!(
+                    "Could not bind `{stroke}` to `{}`: {err}",
+                    entry.action.id()
+                )
+            })?;
+            quarry_bindings.push(binding);
+        }
+    }
+
+    let base_bindings = if let Some(saved) = cx.try_global::<BaseKeyBindings>() {
+        saved.0.clone()
+    } else {
+        let captured: Vec<KeyBinding> = cx.key_bindings().borrow().bindings().cloned().collect();
+        cx.set_global(BaseKeyBindings(captured.clone()));
+        captured
+    };
+
+    cx.clear_key_bindings();
+    cx.bind_keys(base_bindings);
+    cx.bind_keys(quarry_bindings);
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn bind_shortcuts(cx: &mut App) {
+    let defaults = ResolvedKeymap::defaults_at(None, cfg!(target_os = "macos"));
+    apply_keymap_bindings(&defaults, cx).expect("built-in default keymap must bind");
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -217,6 +243,7 @@ pub struct MenuCheckState {
     pub word_wrap: bool,
     pub vim_motions: bool,
     pub theme: ThemeMenuSelection,
+    pub keymap_generation: u64,
 }
 
 pub fn build_app_menus_with_state(state: MenuCheckState) -> Vec<Menu> {
@@ -359,6 +386,7 @@ pub fn build_app_menus_with_state(state: MenuCheckState) -> Vec<Menu> {
                             .checked(state.theme == ThemeMenuSelection::Custom),
                     ],
                 }),
+                MenuItem::action("Keybindings…", OpenKeybindings),
                 MenuItem::separator(),
                 MenuItem::action("Columns…", ToggleColumns),
                 MenuItem::action("Filters…", ToggleFilters),

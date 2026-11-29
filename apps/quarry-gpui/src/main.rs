@@ -158,15 +158,15 @@ use menus::{
     FindDuplicates, FindNext, FindPrevious, FindText, GoToRowOrColumn, InsertColumns, InsertRows,
     InspectFile, JoinFiles, MenuCheckState, MoveColumns, MoveTabToNewWindow, NewWindow,
     NextBookmark, NextTab, OpenCommandPalette, OpenContextMenu, OpenFile, OpenIso88591,
-    OpenSection, OpenUtf8, OpenUtf16Be, OpenUtf16Le, OpenWindows1252, PauseResumeIndexing,
-    PinSelectedColumn, PreviousBookmark, PreviousTab, QUARRY_KEY_CONTEXT, QuitApp, RedoEdit,
-    ReloadFromDisk, RenameHeader, ReplaceText, SaveAsFile, SaveAsUtf8, SaveFile, ShowAllWhitespace,
-    SortRows, SplitColumn, TemporaryStorage, ThemeCustom, ThemeDark, ThemeLight,
+    OpenKeybindings, OpenSection, OpenUtf8, OpenUtf16Be, OpenUtf16Le, OpenWindows1252,
+    PauseResumeIndexing, PinSelectedColumn, PreviousBookmark, PreviousTab, QUARRY_KEY_CONTEXT,
+    QuitApp, RedoEdit, ReloadFromDisk, RenameHeader, ReplaceText, SaveAsFile, SaveAsUtf8, SaveFile,
+    ShowAllWhitespace, SortRows, SplitColumn, TemporaryStorage, ThemeCustom, ThemeDark, ThemeLight,
     ThemeMenuSelection, ThemeOmarchy, ThemeSystem, ToggleBookmark, ToggleBookmarks,
     ToggleCellInspector, ToggleColumns, ToggleFilters, ToggleFocusMode, ToggleLiveWatch,
     ToggleQueryBar, ToggleSemanticTinting, ToggleVimMotions, ToggleWordWrap, UndoEdit,
-    UnpinAllColumns, UnpinSelectedColumn, VerifySectionBoundary, bind_shortcuts, encoding_label,
-    install_menus, sync_menus,
+    UnpinAllColumns, UnpinSelectedColumn, VerifySectionBoundary, apply_keymap_bindings,
+    encoding_label, install_menus, sync_menus,
 };
 
 /// Minimum desktop window size (`860 x 540`) matching Focus Mode's >= 95% data viewport guarantee.
@@ -850,6 +850,7 @@ impl QuarryWindow {
             word_wrap: controller.effective_word_wrap(self.window_id).is_active(),
             vim_motions: controller.vim_motions_enabled(),
             theme,
+            keymap_generation: controller.keymap_generation(),
         }
     }
 
@@ -886,6 +887,11 @@ impl QuarryWindow {
     #[cfg(test)]
     pub(crate) fn menu_check_state_for_test(&self, cx: &App) -> MenuCheckState {
         self.current_menu_state(cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_menu_state_for_test(&self) -> MenuCheckState {
+        self.last_menu_state
     }
 
     fn command_enabled(&self, command: CommandId, cx: &App) -> bool {
@@ -2912,13 +2918,16 @@ impl QuarryWindow {
             self.close_grid_context_menu(cx);
         }
         let announcement = if self.focus_mode {
-            #[cfg(target_os = "macos")]
-            {
-                "Focus Mode on — press Cmd+Shift+Enter or F11 to exit.".to_owned()
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                "Focus Mode on — press Ctrl+Shift+Enter or F11 to exit.".to_owned()
+            let is_macos = cfg!(target_os = "macos");
+            let exit_hint = self
+                .controller
+                .read(cx)
+                .resolved_keymap()
+                .entry(quarry_workbench::KeymapAction::ToggleFocusMode)
+                .and_then(|e| e.active_display(is_macos));
+            match exit_hint {
+                Some(shortcut) => format!("Focus Mode on — press {shortcut} to exit."),
+                None => "Focus Mode on — choose View → Focus Mode to exit.".to_owned(),
             }
         } else {
             "Focus Mode off.".to_owned()
@@ -3910,6 +3919,10 @@ impl QuarryWindow {
                 restore_focus = false;
                 self.theme_custom_action(&ThemeCustom, window, cx);
             }
+            CommandId::Keybindings => {
+                restore_focus = false;
+                self.open_keybindings_action(&OpenKeybindings, window, cx);
+            }
             CommandId::NewWindow => {
                 restore_focus = false;
                 self.new_window_action(&NewWindow, window, cx);
@@ -4898,6 +4911,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let initial_target = self
             .snapshot(cx)
@@ -5308,6 +5323,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let initial_col = self.active_selected_column(cx);
         let on_closed = self.restore_grid_focus_callback(cx);
@@ -5337,6 +5354,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let selected = info.selected_columns;
         let on_closed = self.restore_grid_focus_callback(cx);
@@ -5366,6 +5385,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let selected = self.active_selected_columns_or_current(cx);
         let on_closed = self.restore_grid_focus_callback(cx);
@@ -5395,6 +5416,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let on_closed = self.restore_grid_focus_callback(cx);
         operations::open_insert_dialog(
@@ -5432,6 +5455,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let on_closed = self.restore_grid_focus_callback(cx);
         operations::open_insert_dialog(
@@ -5505,6 +5530,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let selected = self.active_selected_columns_or_current(cx);
         let on_closed = self.restore_grid_focus_callback(cx);
@@ -5534,6 +5561,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let initial_col = self.active_selected_column(cx);
         let on_closed = self.restore_grid_focus_callback(cx);
@@ -5563,6 +5592,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let selected = self.active_selected_columns_or_current(cx);
         let on_closed = self.restore_grid_focus_callback(cx);
@@ -5619,6 +5650,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let on_open = self.open_output_path_callback(cx);
         let on_closed = self.workflow_dialog_closed_callback(WorkflowDialogKind::Combine, cx);
@@ -5635,6 +5668,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let on_open = self.open_output_path_callback(cx);
         let on_closed = self.workflow_dialog_closed_callback(WorkflowDialogKind::Join, cx);
@@ -5660,6 +5695,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         self.controller.update(cx, |c, cx| {
             if let Some(failed) = failed_target {
@@ -5712,6 +5749,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let on_closed = self.restore_grid_focus_callback(cx);
         workflows_ui::open_temporary_storage_dialog(self.controller.clone(), on_closed, window, cx);
@@ -5792,9 +5831,87 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let on_closed = self.restore_grid_focus_callback(cx);
         workflows_ui::open_custom_themes_dialog(self.controller.clone(), on_closed, window, cx);
+    }
+
+    #[inline(never)]
+    fn render_keymap_banner(
+        &self,
+        tokens: &quarry_workbench::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let text = self.controller.read(cx).keymap_warning()?.to_owned();
+        let can_dismiss = self.controller.read(cx).resolved_keymap().warning.is_none();
+        Some(
+            div()
+                .id("keymap-warning-banner")
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .bg(rgb(tokens.warning_fill.to_rgb_hex()))
+                .text_color(rgb(tokens.warning_text.to_rgb_hex()))
+                .child(div().flex_1().min_w_0().child(text))
+                .when(can_dismiss, |bar| {
+                    bar.child(
+                        Button::new("dismiss-keymap-warning")
+                            .label("×")
+                            .accessibility_label("Dismiss keymap notice")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.controller.update(cx, |c, cx| c.clear_keymap_error(cx));
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn open_keybindings_action(
+        &mut self,
+        _: &OpenKeybindings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing || self.confirming {
+            return;
+        }
+        self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
+        self.panels.update(cx, |p, cx| p.close(window, cx));
+        let initial = self.controller.update(cx, |c, cx| c.reload_keymap(cx));
+        apply_keymap_or_fallback(&self.controller, &initial, cx);
+        self.sync_app_menus_force(cx);
+        let view = cx.entity().downgrade();
+        let ctrl_for_apply = self.controller.clone();
+        let on_keymap_applied = move |resolved: &quarry_workbench::ResolvedKeymap, cx: &mut App| {
+            apply_keymap_or_fallback(&ctrl_for_apply, resolved, cx);
+            let view = view.clone();
+            cx.defer(move |cx| {
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |this, cx| this.sync_app_menus_force(cx));
+                }
+            });
+        };
+        let on_closed = self.restore_grid_focus_callback(cx);
+        workflows_ui::open_keybindings_dialog(
+            self.controller.clone(),
+            on_keymap_applied,
+            on_closed,
+            window,
+            cx,
+        );
     }
 
     fn about_quarry_action(
@@ -5807,6 +5924,8 @@ impl QuarryWindow {
             return;
         }
         self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let on_closed = self.restore_grid_focus_callback(cx);
         workflows_ui::open_about_dialog(on_closed, window, cx);
@@ -7202,11 +7321,23 @@ impl QuarryWindow {
                     )
                 }
             } else {
-                #[cfg(target_os = "macos")]
-                let hint = "⌘O to open · ⌘N new window";
-                #[cfg(not(target_os = "macos"))]
-                let hint = "Ctrl+O to open · Ctrl+N new window";
-                (hint.into(), None, None, false)
+                let is_macos = cfg!(target_os = "macos");
+                let keymap = self.controller.read(cx).resolved_keymap();
+                let open_hint = match keymap
+                    .entry(quarry_workbench::KeymapAction::OpenFile)
+                    .and_then(|e| e.active_display(is_macos))
+                {
+                    Some(sc) => format!("{sc} to open"),
+                    None => "File → Open…".to_owned(),
+                };
+                let new_win_hint = match keymap
+                    .entry(quarry_workbench::KeymapAction::NewWindow)
+                    .and_then(|e| e.active_display(is_macos))
+                {
+                    Some(sc) => format!("{sc} new window"),
+                    None => "Window → New Window".to_owned(),
+                };
+                (format!("{open_hint} · {new_win_hint}"), None, None, false)
             };
 
         let (hud_memory, hud_volumes) = self
@@ -7696,6 +7827,7 @@ impl Render for QuarryWindow {
             .on_action(cx.listener(Self::theme_dark_action))
             .on_action(cx.listener(Self::theme_omarchy_action))
             .on_action(cx.listener(Self::theme_custom_action))
+            .on_action(cx.listener(Self::open_keybindings_action))
             .on_action(cx.listener(Self::toggle_columns_action))
             .on_action(cx.listener(Self::toggle_filters_action))
             .on_action(cx.listener(Self::toggle_query_bar_action))
@@ -7917,6 +8049,10 @@ impl Render for QuarryWindow {
                 body = body.child(theme_banner);
             }
 
+            if let Some(keymap_banner) = self.render_keymap_banner(&tokens, cx) {
+                body = body.child(keymap_banner);
+            }
+
             if let Some(msg) = message {
                 let pending_diag_msg = info
                     .as_ref()
@@ -7939,6 +8075,16 @@ impl Render for QuarryWindow {
                         body.child(self.render_status_banner(msg, pending_diag_msg, &tokens, cx));
                 }
             }
+            let focus_exit_tooltip = match self
+                .controller
+                .read(cx)
+                .resolved_keymap()
+                .entry(quarry_workbench::KeymapAction::ToggleFocusMode)
+                .and_then(|e| e.active_display(cfg!(target_os = "macos")))
+            {
+                Some(shortcut) => format!("Exit Focus Mode ({shortcut})"),
+                None => "Exit Focus Mode".to_owned(),
+            };
             body = body.relative().child(
                 div()
                     .id("focus-mode-exit-overlay")
@@ -7949,7 +8095,7 @@ impl Render for QuarryWindow {
                         Button::new("exit-focus-mode")
                             .label("Exit Focus")
                             .accessibility_label("Exit Focus Mode")
-                            .tooltip("Exit Focus Mode (F11 or Cmd/Ctrl+Shift+Enter)")
+                            .tooltip(focus_exit_tooltip)
                             .xsmall()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_focus_mode_action(&ToggleFocusMode, window, cx);
@@ -8364,6 +8510,17 @@ fn open_quarry_window(
     }
 }
 
+fn apply_keymap_or_fallback(
+    controller: &Entity<WorkbenchController>,
+    keymap: &quarry_workbench::ResolvedKeymap,
+    cx: &mut App,
+) {
+    if let Err(err) = apply_keymap_bindings(keymap, cx) {
+        let fallback = controller.update(cx, |c, cx| c.fallback_keymap_with_warning(err, cx));
+        let _ = apply_keymap_bindings(&fallback, cx);
+    }
+}
+
 fn main() {
     #[cfg(target_os = "macos")]
     let _install_lock = match quarry_core::acquire_macos_install_lock(APP_ID) {
@@ -8414,9 +8571,10 @@ fn main() {
     });
     application.run(move |cx| {
         gpui_kit::init(cx);
-        bind_shortcuts(cx);
-        install_menus(cx);
         let controller = WorkbenchController::init(cx);
+        let initial_keymap = controller.read(cx).resolved_keymap().clone();
+        apply_keymap_or_fallback(&controller, &initial_keymap, cx);
+        install_menus(cx);
         let initial_theme = controller.read(cx).resolved_theme().clone();
         apply_resolved_theme(&initial_theme, cx);
         let quit_controller = controller.clone();

@@ -2746,3 +2746,329 @@ pub fn open_custom_themes_dialog(
             })
     });
 }
+
+pub fn open_keybindings_dialog(
+    controller: Entity<WorkbenchController>,
+    on_keymap_applied: impl Fn(&quarry_workbench::ResolvedKeymap, &mut App) + 'static,
+    on_closed: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let status_note: Entity<Option<String>> = cx.new(|_| None);
+    let on_keymap_applied = std::rc::Rc::new(on_keymap_applied);
+    let on_closed = std::rc::Rc::new(on_closed);
+    let anchor = DialogAnchor::new(cx);
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let on_keymap_applied = on_keymap_applied.clone();
+        let on_closed = on_closed.clone();
+        let ctrl = controller.clone();
+        let status_entity = status_note.clone();
+        let anchor_el = anchor.clone();
+        let anchor_close = anchor.clone();
+        let is_macos = cfg!(target_os = "macos");
+
+        let (active_label, path_display, path_raw, warning_text, palette, entries) = {
+            let c = ctrl.read(cx);
+            let resolved = c.resolved_keymap();
+            let raw = c.keymap_path().map(|p| p.display().to_string());
+            let display = raw.clone().unwrap_or_else(|| "Unavailable".to_owned());
+            (
+                resolved.source_label.clone(),
+                display,
+                raw,
+                c.keymap_warning().map(str::to_owned),
+                c.active_palette(),
+                resolved.entries.clone(),
+            )
+        };
+        let note_text = status_entity.read(cx).clone();
+
+        dialog
+            .title("Keybindings")
+            .w(px(600.))
+            .overlay_closable(true)
+            .close_button(true)
+            .keyboard(true)
+            .content(move |content, _, cx| {
+                let c_sample = ctrl.clone();
+                let c_reload = ctrl.clone();
+                let on_applied_sample = on_keymap_applied.clone();
+                let on_applied_reload = on_keymap_applied.clone();
+                let status_sample = status_entity.clone();
+                let status_reload = status_entity.clone();
+                let status_copy = status_entity.clone();
+                let path_for_copy = path_raw.clone();
+
+                content.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id("keybindings-active-label")
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("Active keymap: {active_label}")),
+                                )
+                                .child(
+                                    div()
+                                        .id("keybindings-file-path")
+                                        .text_size(px(11.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!("Keymap file: {path_display}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("Edit [bindings] in keymap.toml and click Reload. OS-reserved shortcuts and conflicts safely fall back to defaults."),
+                                ),
+                        )
+                        .when_some(warning_text.clone(), |col, msg| {
+                            col.child(
+                                div()
+                                    .id("keybindings-warning")
+                                    .role(Role::Alert)
+                                    .p_2()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .bg(rgb(palette.warning_fill.to_rgb_hex()))
+                                    .text_color(rgb(palette.warning_text.to_rgb_hex()))
+                                    .text_size(px(11.))
+                                    .child(msg),
+                            )
+                        })
+                        .when_some(note_text.clone(), |col, msg| {
+                            col.child(
+                                div()
+                                    .id("keybindings-status-note")
+                                    .role(Role::Status)
+                                    .text_size(px(11.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(msg),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Button::new("keybindings-create-sample")
+                                        .label("Create Sample Keymap")
+                                        .small()
+                                        .on_click(move |_, _, cx| {
+                                            match c_sample
+                                                .update(cx, |c, cx| c.install_sample_keymap(cx))
+                                            {
+                                                Ok((created, resolved)) => {
+                                                    on_applied_sample(&resolved, cx);
+                                                    status_sample.update(cx, |note, cx| {
+                                                        *note = Some(if created {
+                                                            "Created sample keymap.toml.".to_owned()
+                                                        } else {
+                                                            "keymap.toml already exists — reloaded."
+                                                                .to_owned()
+                                                        });
+                                                        cx.notify();
+                                                    });
+                                                    cx.refresh_windows();
+                                                }
+                                                Err(_) => {
+                                                    status_sample.update(cx, |note, cx| {
+                                                        *note = None;
+                                                        cx.notify();
+                                                    });
+                                                    cx.refresh_windows();
+                                                }
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("keybindings-reload")
+                                        .label("Reload")
+                                        .small()
+                                        .on_click(move |_, _, cx| {
+                                            let resolved = c_reload
+                                                .update(cx, |c, cx| c.reload_keymap(cx));
+                                            on_applied_reload(&resolved, cx);
+                                            status_reload.update(cx, |note, cx| {
+                                                *note = if resolved.warning.is_none() {
+                                                    Some(format!(
+                                                        "Reloaded: {}.",
+                                                        resolved.source_label
+                                                    ))
+                                                } else {
+                                                    None
+                                                };
+                                                cx.notify();
+                                            });
+                                            cx.refresh_windows();
+                                        }),
+                                )
+                                .when_some(path_for_copy, |row, copy_path| {
+                                    row.child(
+                                        Button::new("keybindings-copy-path")
+                                            .label("Copy Path")
+                                            .small()
+                                            .on_click(move |_, _, cx| {
+                                                crate::bump_clipboard_generation(cx);
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    copy_path.clone(),
+                                                ));
+                                                status_copy.update(cx, |note, cx| {
+                                                    *note = Some(
+                                                        "Copied keymap.toml path to clipboard."
+                                                            .to_owned(),
+                                                    );
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("keybindings-list")
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .rounded(px(4.))
+                                .p_2()
+                                .min_h(px(140.))
+                                .max_h(px(280.))
+                                .overflow_y_scroll()
+                                .children(entries.iter().enumerate().map(|(ix, entry)| {
+                                    let active = entry
+                                        .active_display(is_macos)
+                                        .unwrap_or_else(|| "Unbound".to_owned());
+                                    let default_hint = entry.overridden.then(|| {
+                                        format!(
+                                            "default: {}",
+                                            entry
+                                                .default_display(is_macos)
+                                                .unwrap_or_else(|| "Unbound".to_owned())
+                                        )
+                                    });
+                                    div()
+                                        .id(("keybinding-row", ix))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(4.))
+                                        .when(entry.overridden, |row| row.bg(cx.theme().secondary))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.))
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .w(px(52.))
+                                                        .flex_shrink_0()
+                                                        .child(entry.action.category()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .min_w_0()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .truncate()
+                                                                .child(entry.action.label()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(10.))
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                )
+                                                                .child(entry.action.id()),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .flex_shrink_0()
+                                                .when_some(default_hint, |col, hint| {
+                                                    col.child(
+                                                        div()
+                                                            .text_size(px(10.))
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .child(hint),
+                                                    )
+                                                })
+                                                .when(entry.overridden, |col| {
+                                                    col.child(
+                                                        div()
+                                                            .px_1()
+                                                            .rounded(px(3.))
+                                                            .bg(cx.theme().accent)
+                                                            .text_color(cx.theme().accent_foreground)
+                                                            .text_size(px(10.))
+                                                            .child("Custom"),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .px_1p5()
+                                                        .py_0p5()
+                                                        .rounded(px(3.))
+                                                        .border_1()
+                                                        .border_color(cx.theme().border)
+                                                        .text_size(px(11.))
+                                                        .text_color(if entry.is_unbound() {
+                                                            cx.theme().muted_foreground
+                                                        } else {
+                                                            cx.theme().foreground
+                                                        })
+                                                        .child(active),
+                                                ),
+                                        )
+                                })),
+                        ),
+                )
+            })
+            .footer(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(anchor_el.element())
+                    .child(
+                        Button::new("keybindings-close")
+                            .label("Close")
+                            .primary()
+                            .small()
+                            .on_click(move |_, window, cx| {
+                                anchor_close.cancel(window, cx);
+                            }),
+                    ),
+            )
+            .on_close(move |_, window, cx| {
+                on_closed(window, cx);
+            })
+    });
+}
