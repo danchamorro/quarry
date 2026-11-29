@@ -185,6 +185,15 @@ pub const WINDOW_RADIUS: u8 = 10;
 /// Maximum accepted file size for Omarchy local theme files (64 KiB).
 pub const MAX_OMARCHY_THEME_BYTES: u64 = 64 * 1024;
 
+/// Maximum accepted file size for local custom TOML theme files (64 KiB).
+pub const MAX_CUSTOM_THEME_BYTES: u64 = 64 * 1024;
+
+/// Maximum number of `.toml` custom themes discovered in the local themes directory.
+pub const MAX_CUSTOM_THEMES: usize = 64;
+
+/// Maximum length in bytes of a custom theme identifier (`.toml` file stem).
+pub const MAX_CUSTOM_THEME_ID_LEN: usize = 64;
+
 const MAX_THEME_PREFERENCES_BYTES: u64 = 4 * 1024;
 const MAX_OMARCHY_GENERATION_BYTES: u64 = 256;
 
@@ -209,37 +218,132 @@ pub fn contrast_ratio(a: Rgba, b: Rgba) -> f64 {
     (hi + 0.05) / (lo + 0.05)
 }
 
+/// Validates every semantic text/surface pair in `palette` against WCAG AA (`>= 4.5:1`),
+/// returning the first failing pair label and measured contrast ratio when validation fails.
+pub fn validate_palette_wcag_aa(palette: &Palette) -> Result<(), (&'static str, f64)> {
+    let pairs: [(&'static str, Rgba, Rgba); 29] = [
+        ("text on canvas", palette.text, palette.canvas),
+        ("text on zebra", palette.text, palette.zebra),
+        ("text on chrome", palette.text, palette.chrome),
+        ("text on selection", palette.text, palette.selection),
+        ("text on control", palette.text, palette.control),
+        ("text on hover", palette.text, palette.hover),
+        (
+            "text_secondary on canvas",
+            palette.text_secondary,
+            palette.canvas,
+        ),
+        (
+            "text_secondary on chrome",
+            palette.text_secondary,
+            palette.chrome,
+        ),
+        (
+            "text_secondary on header_fill",
+            palette.text_secondary,
+            palette.header_fill,
+        ),
+        (
+            "text_secondary on control",
+            palette.text_secondary,
+            palette.control,
+        ),
+        (
+            "on_accent on selection_strong",
+            palette.on_accent,
+            palette.selection_strong,
+        ),
+        ("accent_text on canvas", palette.accent_text, palette.canvas),
+        (
+            "error_text on error_fill",
+            palette.error_text,
+            palette.error_fill,
+        ),
+        ("error_text on canvas", palette.error_text, palette.canvas),
+        ("error_text on chrome", palette.error_text, palette.chrome),
+        (
+            "warning_text on warning_fill",
+            palette.warning_text,
+            palette.warning_fill,
+        ),
+        (
+            "success_text on canvas",
+            palette.success_text,
+            palette.canvas,
+        ),
+        (
+            "semantic_number on canvas",
+            palette.semantic_number,
+            palette.canvas,
+        ),
+        (
+            "semantic_number on zebra",
+            palette.semantic_number,
+            palette.zebra,
+        ),
+        (
+            "semantic_number on selection",
+            palette.semantic_number,
+            palette.selection,
+        ),
+        (
+            "semantic_boolean on canvas",
+            palette.semantic_boolean,
+            palette.canvas,
+        ),
+        (
+            "semantic_boolean on zebra",
+            palette.semantic_boolean,
+            palette.zebra,
+        ),
+        (
+            "semantic_boolean on selection",
+            palette.semantic_boolean,
+            palette.selection,
+        ),
+        (
+            "semantic_timestamp on canvas",
+            palette.semantic_timestamp,
+            palette.canvas,
+        ),
+        (
+            "semantic_timestamp on zebra",
+            palette.semantic_timestamp,
+            palette.zebra,
+        ),
+        (
+            "semantic_timestamp on selection",
+            palette.semantic_timestamp,
+            palette.selection,
+        ),
+        (
+            "semantic_null on canvas",
+            palette.semantic_null,
+            palette.canvas,
+        ),
+        (
+            "semantic_null on zebra",
+            palette.semantic_null,
+            palette.zebra,
+        ),
+        (
+            "semantic_null on selection",
+            palette.semantic_null,
+            palette.selection,
+        ),
+    ];
+    for (label, fg, bg) in pairs {
+        let ratio = contrast_ratio(fg, bg);
+        if ratio < 4.5 {
+            return Err((label, ratio));
+        }
+    }
+    Ok(())
+}
+
 /// Checks whether every semantic text/surface pair in `palette` meets WCAG AA (`>= 4.5:1`).
 pub fn palette_meets_wcag_aa(palette: &Palette) -> bool {
-    contrast_ratio(palette.text, palette.canvas) >= 4.5
-        && contrast_ratio(palette.text, palette.zebra) >= 4.5
-        && contrast_ratio(palette.text, palette.chrome) >= 4.5
-        && contrast_ratio(palette.text, palette.selection) >= 4.5
-        && contrast_ratio(palette.text, palette.control) >= 4.5
-        && contrast_ratio(palette.text, palette.hover) >= 4.5
-        && contrast_ratio(palette.text_secondary, palette.canvas) >= 4.5
-        && contrast_ratio(palette.text_secondary, palette.chrome) >= 4.5
-        && contrast_ratio(palette.text_secondary, palette.header_fill) >= 4.5
-        && contrast_ratio(palette.text_secondary, palette.control) >= 4.5
-        && contrast_ratio(palette.on_accent, palette.selection_strong) >= 4.5
-        && contrast_ratio(palette.accent_text, palette.canvas) >= 4.5
-        && contrast_ratio(palette.error_text, palette.error_fill) >= 4.5
-        && contrast_ratio(palette.error_text, palette.canvas) >= 4.5
-        && contrast_ratio(palette.error_text, palette.chrome) >= 4.5
-        && contrast_ratio(palette.warning_text, palette.warning_fill) >= 4.5
-        && contrast_ratio(palette.success_text, palette.canvas) >= 4.5
-        && [
-            palette.semantic_number,
-            palette.semantic_boolean,
-            palette.semantic_timestamp,
-            palette.semantic_null,
-        ]
-        .into_iter()
-        .all(|token| {
-            contrast_ratio(token, palette.canvas) >= 4.5
-                && contrast_ratio(token, palette.zebra) >= 4.5
-                && contrast_ratio(token, palette.selection) >= 4.5
-        })
+    validate_palette_wcag_aa(palette).is_ok()
 }
 
 /// Effective Light or Dark polarity for a resolved theme.
@@ -258,42 +362,73 @@ impl ThemeAppearance {
     }
 }
 
+/// Returns true when `id` is a safe custom theme file stem (no path separators, no `..`,
+/// no leading dot, ASCII alphanumeric plus `-`, `_`, `.`, up to `MAX_CUSTOM_THEME_ID_LEN` bytes).
+pub fn is_valid_custom_theme_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_CUSTOM_THEME_ID_LEN
+        && !id.starts_with('.')
+        && !id.ends_with('.')
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 /// User-selected theme preference persisted across launches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum ThemePreference {
     #[default]
     System,
     Light,
     Dark,
     Omarchy,
+    Custom(String),
 }
 
 impl ThemePreference {
-    pub fn as_str(self) -> &'static str {
+    pub fn as_pref_value(&self) -> String {
         match self {
-            Self::System => "system",
-            Self::Light => "light",
-            Self::Dark => "dark",
-            Self::Omarchy => "omarchy",
+            Self::System => "system".to_owned(),
+            Self::Light => "light".to_owned(),
+            Self::Dark => "dark".to_owned(),
+            Self::Omarchy => "omarchy".to_owned(),
+            Self::Custom(id) => format!("custom:{id}"),
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> String {
         match self {
-            Self::System => "System",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
-            Self::Omarchy => "Omarchy",
+            Self::System => "System".to_owned(),
+            Self::Light => "Light".to_owned(),
+            Self::Dark => "Dark".to_owned(),
+            Self::Omarchy => "Omarchy".to_owned(),
+            Self::Custom(id) => format!("Custom ({id})"),
+        }
+    }
+
+    pub fn custom_id(&self) -> Option<&str> {
+        match self {
+            Self::Custom(id) => Some(id.as_str()),
+            _ => None,
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
+        let trimmed = value.trim();
+        match trimmed.to_ascii_lowercase().as_str() {
             "system" => Some(Self::System),
             "light" => Some(Self::Light),
             "dark" => Some(Self::Dark),
             "omarchy" => Some(Self::Omarchy),
-            _ => None,
+            _ => {
+                let (prefix, rest) = trimmed.split_once(':')?;
+                if prefix.eq_ignore_ascii_case("custom") && is_valid_custom_theme_id(rest) {
+                    Some(Self::Custom(rest.to_owned()))
+                } else {
+                    None
+                }
+            }
         }
     }
 }
@@ -386,7 +521,12 @@ impl ThemePreferences {
     }
 
     pub fn set_preference(&mut self, preference: ThemePreference) -> Result<(), String> {
-        let previous = self.preference;
+        if let Some(id) = preference.custom_id()
+            && !is_valid_custom_theme_id(id)
+        {
+            return Err(format!("Invalid custom theme identifier `{id}`."));
+        }
+        let previous = self.preference.clone();
         self.preference = preference;
         if let Err(error) = self.save() {
             self.preference = previous;
@@ -432,7 +572,7 @@ impl ThemePreferences {
                 .map_or(0, |d| d.as_nanos())
         );
         let tmp_path = parent.join(tmp_name);
-        let payload = format!("theme={}\n", self.preference.as_str());
+        let payload = format!("theme={}\n", self.preference.as_pref_value());
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -474,10 +614,7 @@ fn parse_theme_pref(content: &str) -> Option<ThemePreference> {
     None
 }
 
-fn unix_theme_preferences_path(
-    config_root: Option<PathBuf>,
-    user_root: Option<PathBuf>,
-) -> Option<PathBuf> {
+fn unix_config_dir(config_root: Option<PathBuf>, user_root: Option<PathBuf>) -> Option<PathBuf> {
     config_root
         .filter(|root| root.is_absolute())
         .or_else(|| {
@@ -485,7 +622,14 @@ fn unix_theme_preferences_path(
                 .filter(|root| root.is_absolute())
                 .map(|root| root.join(".config"))
         })
-        .map(|root| root.join("quarry/theme-preferences"))
+        .map(|root| root.join("quarry"))
+}
+
+fn unix_theme_preferences_path(
+    config_root: Option<PathBuf>,
+    user_root: Option<PathBuf>,
+) -> Option<PathBuf> {
+    unix_config_dir(config_root, user_root).map(|dir| dir.join("theme-preferences"))
 }
 
 fn default_theme_preferences_path() -> Option<PathBuf> {
@@ -503,6 +647,33 @@ fn default_theme_preferences_path() -> Option<PathBuf> {
             std::env::var_os("HOME").map(PathBuf::from),
         )
     }
+}
+
+/// Returns the default local directory where Quarry discovers custom `.toml` themes
+/// (`~/.config/quarry/themes` on Unix, or `$XDG_CONFIG_HOME/quarry/themes` when set;
+/// `%APPDATA%\quarry\themes` on Windows).
+pub fn default_custom_themes_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .filter(|root| root.is_absolute())
+            .map(|root| root.join("quarry").join("themes"))
+    }
+    #[cfg(not(windows))]
+    {
+        unix_config_dir(
+            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+            std::env::var_os("HOME").map(PathBuf::from),
+        )
+        .map(|dir| dir.join("themes"))
+    }
+}
+
+/// Returns the default custom themes directory beneath `home` (`<home>/.config/quarry/themes`).
+pub fn custom_themes_dir_for_home(home: &Path) -> Option<PathBuf> {
+    home.is_absolute()
+        .then(|| home.join(".config/quarry/themes"))
 }
 
 /// Returns the strictly allowlisted Omarchy theme roots beneath `home`:
@@ -752,13 +923,781 @@ pub fn load_omarchy_theme_from_home(
     })
 }
 
-/// Resolves a [`ThemePreference`] against the current system polarity and optional user home.
-pub fn resolve_theme(
+/// Summary entry for a discovered local custom `.toml` theme file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomThemeEntry {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub appearance: Option<ThemeAppearance>,
+    pub error: Option<String>,
+}
+
+/// Built-in sample TOML theme (`tokyo-night.toml`) meeting WCAG AA (`>= 4.5:1`) contrast.
+pub fn sample_custom_theme_toml() -> &'static str {
+    r##"# Quarry Custom Theme (local TOML)
+# Place .toml files in ~/.config/quarry/themes/ (or %APPDATA%\quarry\themes\ on Windows).
+# Every text/surface pair is validated against WCAG AA (>= 4.5:1 contrast).
+name = "Tokyo Night"
+appearance = "dark"
+
+[colors]
+canvas = "#1a1b26"
+chrome = "#16161e"
+zebra = "#1f2335"
+grid_line = "#292e42"
+header_fill = "#16161e"
+text = "#c0caf5"
+text_secondary = "#a9b1d6"
+accent = "#7aa2f7"
+selection = "#283457"
+selection_strong = "#7aa2f7"
+on_accent = "#15161e"
+accent_text = "#7aa2f7"
+error_text = "#f7768e"
+warning_text = "#e0af68"
+success_text = "#9ece6a"
+semantic_number = "#7aa2f7"
+semantic_boolean = "#9ece6a"
+semantic_date = "#bb9af7"
+semantic_null = "#a9b1d6"
+"##
+}
+
+/// Parses and validates a local custom TOML theme document.
+///
+/// Requires at minimum `canvas` (or `background`) and `text` (or `foreground`). Omitted
+/// roles are derived cleanly with WCAG AA contrast, while explicitly supplied colors are
+/// used verbatim and strictly validated against `>= 4.5:1` contrast (never silently altered).
+pub fn parse_custom_theme_toml(
+    id: &str,
+    content: &str,
+) -> Result<(String, ThemeAppearance, Palette), String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Root,
+        Colors,
+    }
+
+    let mut section = Section::Root;
+    let mut name: Option<String> = None;
+    let mut appearance_override: Option<ThemeAppearance> = None;
+    let mut colors: BTreeMap<String, Rgba> = BTreeMap::new();
+
+    for (line_idx, raw_line) in content.lines().enumerate() {
+        let line_no = line_idx + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('[') {
+            let (header_part, comment_rest) = match rest.find(']') {
+                Some(end) => (&rest[..end], rest[end + 1..].trim()),
+                None => {
+                    return Err(format!(
+                        "Custom theme `{id}` line {line_no}: unclosed TOML section header."
+                    ));
+                }
+            };
+            if !comment_rest.is_empty() && !comment_rest.starts_with('#') {
+                return Err(format!(
+                    "Custom theme `{id}` line {line_no}: unexpected trailing tokens after section header."
+                ));
+            }
+            match header_part.trim().to_ascii_lowercase().as_str() {
+                "colors" => section = Section::Colors,
+                other => {
+                    return Err(format!(
+                        "Custom theme `{id}` line {line_no}: unsupported section `[{other}]` (expected `[colors]`)."
+                    ));
+                }
+            }
+            continue;
+        }
+
+        let Some((raw_key, raw_val)) = trimmed.split_once('=') else {
+            return Err(format!(
+                "Custom theme `{id}` line {line_no}: expected `key = value`."
+            ));
+        };
+        let key = raw_key.trim().to_ascii_lowercase();
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(format!(
+                "Custom theme `{id}` line {line_no}: invalid key `{}`.",
+                raw_key.trim()
+            ));
+        }
+
+        let parsed_val = parse_strict_toml_string_value(raw_val.trim())
+            .map_err(|reason| format!("Custom theme `{id}` line {line_no} (`{key}`): {reason}"))?;
+
+        if section == Section::Root && key == "name" {
+            if name.is_some() {
+                return Err(format!(
+                    "Custom theme `{id}` line {line_no}: duplicate `name` key."
+                ));
+            }
+            let cleaned: String = parsed_val
+                .trim()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(64)
+                .collect();
+            if !cleaned.is_empty() {
+                name = Some(cleaned);
+            }
+            continue;
+        }
+        if section == Section::Root && (key == "appearance" || key == "mode") {
+            if appearance_override.is_some() {
+                return Err(format!(
+                    "Custom theme `{id}` line {line_no}: duplicate `appearance` key."
+                ));
+            }
+            appearance_override = Some(match parsed_val.trim().to_ascii_lowercase().as_str() {
+                "light" => ThemeAppearance::Light,
+                "dark" => ThemeAppearance::Dark,
+                other => {
+                    return Err(format!(
+                        "Custom theme `{id}` line {line_no}: invalid appearance `{other}` (expected \"light\" or \"dark\")."
+                    ));
+                }
+            });
+            continue;
+        }
+
+        let canonical_key = match key.as_str() {
+            "canvas" | "background" => "canvas",
+            "text" | "foreground" => "text",
+            "chrome" => "chrome",
+            "separator" => "separator",
+            "zebra" => "zebra",
+            "grid_line" => "grid_line",
+            "header_fill" => "header_fill",
+            "text_secondary" => "text_secondary",
+            "text_tertiary" => "text_tertiary",
+            "hover" => "hover",
+            "pressed" => "pressed",
+            "control" => "control",
+            "control_border" => "control_border",
+            "accent" => "accent",
+            "selection" => "selection",
+            "selection_strong" => "selection_strong",
+            "on_accent" => "on_accent",
+            "accent_text" => "accent_text",
+            "error_text" => "error_text",
+            "error_fill" => "error_fill",
+            "warning_text" => "warning_text",
+            "warning_fill" => "warning_fill",
+            "success_text" => "success_text",
+            "mark" => "mark",
+            "indicator_fill" => "indicator_fill",
+            "indicator_stroke" => "indicator_stroke",
+            "semantic_number" => "semantic_number",
+            "semantic_boolean" => "semantic_boolean",
+            "semantic_timestamp" | "semantic_date" => "semantic_timestamp",
+            "semantic_null" => "semantic_null",
+            unknown => {
+                return Err(format!(
+                    "Custom theme `{id}` line {line_no}: unknown color key `{unknown}`."
+                ));
+            }
+        };
+
+        let rgba = parse_hex_color(&parsed_val).ok_or_else(|| {
+            format!(
+                "Custom theme `{id}` line {line_no}: invalid hex color `{parsed_val}` for `{key}` (expected `#RRGGBB`)."
+            )
+        })?;
+        if colors.insert(canonical_key.to_owned(), rgba).is_some() {
+            return Err(format!(
+                "Custom theme `{id}` line {line_no}: duplicate color key `{canonical_key}`."
+            ));
+        }
+    }
+
+    let display_name = name.unwrap_or_else(|| id.to_owned());
+    let canvas = colors.get("canvas").copied().ok_or_else(|| {
+        format!(
+            "Custom theme `{display_name}` is missing required color `canvas` (or `background`)."
+        )
+    })?;
+    let text = colors.get("text").copied().ok_or_else(|| {
+        format!("Custom theme `{display_name}` is missing required color `text` (or `foreground`).")
+    })?;
+
+    let primary_ratio = contrast_ratio(text, canvas);
+    if primary_ratio < 4.5 {
+        return Err(format!(
+            "Custom theme `{display_name}` failed WCAG AA contrast: text on canvas is {primary_ratio:.2}:1 (minimum 4.5:1 required)."
+        ));
+    }
+
+    let appearance = appearance_override.unwrap_or_else(|| {
+        if relative_luminance(canvas) < 0.25 {
+            ThemeAppearance::Dark
+        } else {
+            ThemeAppearance::Light
+        }
+    });
+    let base = appearance.fallback_palette();
+    let is_dark = appearance == ThemeAppearance::Dark;
+
+    let chrome = colors.get("chrome").copied().unwrap_or_else(|| {
+        if is_dark {
+            canvas.blend(Rgba::rgb(0, 0, 0), 0.18)
+        } else {
+            canvas.blend(Rgba::rgb(0, 0, 0), 0.04)
+        }
+    });
+    let lighter = if is_dark {
+        canvas.blend(text, 0.08)
+    } else {
+        canvas.blend(Rgba::rgb(255, 255, 255), 0.08)
+    };
+    let muted = canvas.blend(text, 0.28);
+    let accent = colors
+        .get("accent")
+        .or_else(|| colors.get("selection_strong"))
+        .copied()
+        .unwrap_or(base.selection_strong);
+
+    let zebra = colors
+        .get("zebra")
+        .copied()
+        .unwrap_or_else(|| canvas.blend(lighter, if is_dark { 0.35 } else { 0.55 }));
+    let header_fill = colors
+        .get("header_fill")
+        .copied()
+        .unwrap_or_else(|| canvas.blend(chrome, 0.65));
+    let separator = colors
+        .get("separator")
+        .copied()
+        .unwrap_or_else(|| canvas.blend(muted, 0.45));
+    let grid_line = colors
+        .get("grid_line")
+        .copied()
+        .unwrap_or_else(|| canvas.blend(muted, 0.24));
+    let hover = colors
+        .get("hover")
+        .copied()
+        .unwrap_or_else(|| canvas.blend(lighter, 0.75));
+    let pressed = colors
+        .get("pressed")
+        .copied()
+        .unwrap_or_else(|| canvas.blend(muted, 0.45));
+    let control = colors.get("control").copied().unwrap_or_else(|| {
+        let candidate = if is_dark { lighter } else { canvas };
+        if contrast_ratio(text, candidate) >= 4.5 {
+            candidate
+        } else {
+            canvas
+        }
+    });
+    let control_border = colors
+        .get("control_border")
+        .copied()
+        .unwrap_or_else(|| canvas.blend(muted, 0.60));
+    let selection = colors.get("selection").copied().unwrap_or_else(|| {
+        let candidate = canvas.blend(accent, if is_dark { 0.24 } else { 0.20 });
+        if contrast_ratio(text, candidate) >= 4.5 {
+            candidate
+        } else {
+            canvas.blend(accent, 0.14)
+        }
+    });
+    let selection_strong = colors.get("selection_strong").copied().unwrap_or(accent);
+    let on_accent = colors
+        .get("on_accent")
+        .copied()
+        .unwrap_or_else(|| ensure_contrast(base.on_accent, selection_strong, canvas, 4.5));
+    let accent_text = colors
+        .get("accent_text")
+        .copied()
+        .unwrap_or_else(|| ensure_contrast(accent, canvas, text, 4.5));
+
+    let text_secondary = colors.get("text_secondary").copied().unwrap_or_else(|| {
+        ensure_contrast_all(
+            canvas.blend(text, 0.72),
+            &[canvas, chrome, header_fill, control],
+            text,
+            4.5,
+        )
+    });
+    let text_tertiary = colors
+        .get("text_tertiary")
+        .copied()
+        .unwrap_or_else(|| canvas.blend(text, 0.45));
+
+    let raw_error = colors.get("error_text").copied().unwrap_or(base.error_text);
+    let error_fill = colors
+        .get("error_fill")
+        .copied()
+        .unwrap_or_else(|| canvas.blend(raw_error, if is_dark { 0.18 } else { 0.12 }));
+    let error_text = colors.get("error_text").copied().unwrap_or_else(|| {
+        ensure_contrast_all(raw_error, &[error_fill, canvas, chrome], text, 4.5)
+    });
+
+    let raw_warning = colors
+        .get("warning_text")
+        .copied()
+        .unwrap_or(base.warning_text);
+    let warning_fill = colors
+        .get("warning_fill")
+        .copied()
+        .unwrap_or_else(|| canvas.blend(raw_warning, if is_dark { 0.18 } else { 0.14 }));
+    let warning_text = colors
+        .get("warning_text")
+        .copied()
+        .unwrap_or_else(|| ensure_contrast(raw_warning, warning_fill, text, 4.5));
+
+    let success_text = colors
+        .get("success_text")
+        .copied()
+        .unwrap_or_else(|| ensure_contrast(base.success_text, canvas, text, 4.5));
+
+    let mark = colors.get("mark").copied().unwrap_or(text_tertiary);
+    let indicator_fill = colors
+        .get("indicator_fill")
+        .copied()
+        .unwrap_or(base.indicator_fill);
+    let indicator_stroke = colors
+        .get("indicator_stroke")
+        .copied()
+        .unwrap_or_else(|| indicator_fill.blend(text, 0.4));
+
+    let cell_surfaces = [canvas, zebra, selection];
+    let semantic_number = colors
+        .get("semantic_number")
+        .copied()
+        .unwrap_or_else(|| ensure_contrast_all(base.semantic_number, &cell_surfaces, text, 4.5));
+    let semantic_boolean = colors
+        .get("semantic_boolean")
+        .copied()
+        .unwrap_or_else(|| ensure_contrast_all(base.semantic_boolean, &cell_surfaces, text, 4.5));
+    let semantic_timestamp = colors
+        .get("semantic_timestamp")
+        .copied()
+        .unwrap_or_else(|| ensure_contrast_all(base.semantic_timestamp, &cell_surfaces, text, 4.5));
+    let semantic_null = colors
+        .get("semantic_null")
+        .copied()
+        .unwrap_or_else(|| ensure_contrast_all(text_secondary, &cell_surfaces, text, 4.5));
+
+    let palette = Palette {
+        chrome,
+        separator,
+        canvas,
+        zebra,
+        grid_line,
+        header_fill,
+        text,
+        text_secondary,
+        text_tertiary,
+        hover,
+        pressed,
+        control,
+        control_border,
+        selection,
+        selection_strong,
+        on_accent,
+        accent_text,
+        error_text,
+        error_fill,
+        warning_text,
+        warning_fill,
+        success_text,
+        mark,
+        indicator_fill,
+        indicator_stroke,
+        semantic_number,
+        semantic_boolean,
+        semantic_timestamp,
+        semantic_null,
+    };
+
+    if let Err((pair_label, ratio)) = validate_palette_wcag_aa(&palette) {
+        return Err(format!(
+            "Custom theme `{display_name}` failed WCAG AA contrast: {pair_label} is {ratio:.2}:1 (minimum 4.5:1 required)."
+        ));
+    }
+
+    Ok((display_name, appearance, palette))
+}
+
+fn parse_strict_toml_string_value(raw: &str) -> Result<String, String> {
+    if raw.is_empty() {
+        return Err("missing value.".into());
+    }
+    if let Some(rest) = raw.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        let mut closed = false;
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => {
+                        return Err(format!("unsupported escape sequence `\\{other}`."));
+                    }
+                    None => return Err("unterminated escape sequence.".into()),
+                }
+            } else if ch == '"' {
+                closed = true;
+                break;
+            } else {
+                out.push(ch);
+            }
+        }
+        if !closed {
+            return Err("unclosed double-quoted string.".into());
+        }
+        let trailing = chars.as_str().trim();
+        if !trailing.is_empty() && !trailing.starts_with('#') {
+            return Err("unexpected trailing tokens after string value.".into());
+        }
+        return Ok(out);
+    }
+    if let Some(rest) = raw.strip_prefix('\'') {
+        let Some(end) = rest.find('\'') else {
+            return Err("unclosed single-quoted string.".into());
+        };
+        let val = &rest[..end];
+        let trailing = rest[end + 1..].trim();
+        if !trailing.is_empty() && !trailing.starts_with('#') {
+            return Err("unexpected trailing tokens after string value.".into());
+        }
+        return Ok(val.to_owned());
+    }
+    let bare = raw.split_once('#').map_or(raw, |(before, _)| before).trim();
+    if bare.is_empty() {
+        return Err("missing value.".into());
+    }
+    Ok(bare.to_owned())
+}
+
+fn is_symlink_or_nonregular_io_error(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::InvalidInput {
+        return true;
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    if error.raw_os_error() == Some(62) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    if error.raw_os_error() == Some(40) {
+        return true;
+    }
+    error
+        .to_string()
+        .to_ascii_lowercase()
+        .contains("symbolic link")
+}
+
+fn read_contained_custom_theme_file(themes_dir: &Path, id: &str) -> Result<String, String> {
+    if !is_valid_custom_theme_id(id) {
+        return Err(format!("Invalid custom theme identifier `{id}`."));
+    }
+    if !themes_dir.is_absolute() {
+        return Err("Custom themes directory path is not absolute.".into());
+    }
+    let root = quarry_core::ContainedDir::open_directory(themes_dir).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "Custom theme `{id}` was not found (themes directory {} does not exist).",
+                themes_dir.display()
+            )
+        } else {
+            format!(
+                "Could not open custom themes directory {}: {error}",
+                themes_dir.display()
+            )
+        }
+    })?;
+    let file_name = format!("{id}.toml");
+    let file = root
+        .open_regular_file(Path::new(&file_name))
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                format!(
+                    "Custom theme `{id}` ({}) was not found.",
+                    themes_dir.join(&file_name).display()
+                )
+            } else if is_symlink_or_nonregular_io_error(&error) {
+                format!(
+                    "Refused to load custom theme `{id}`: {} must be a regular non-symlink file inside {}.",
+                    file_name,
+                    themes_dir.display()
+                )
+            } else {
+                format!(
+                    "Could not open custom theme `{id}` ({}): {error}",
+                    themes_dir.join(&file_name).display()
+                )
+            }
+        })?;
+    let meta = file
+        .metadata()
+        .map_err(|error| format!("Could not inspect custom theme `{id}`: {error}"))?;
+    if !meta.is_file() {
+        return Err(format!("Custom theme `{id}` is not a regular file."));
+    }
+    if meta.len() > MAX_CUSTOM_THEME_BYTES {
+        return Err(format!(
+            "Custom theme `{id}` exceeds the {} KiB safety limit.",
+            MAX_CUSTOM_THEME_BYTES / 1024
+        ));
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_CUSTOM_THEME_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|error| format!("Could not read custom theme `{id}`: {error}"))?;
+    if raw.len() as u64 > MAX_CUSTOM_THEME_BYTES {
+        return Err(format!(
+            "Custom theme `{id}` exceeds the {} KiB safety limit.",
+            MAX_CUSTOM_THEME_BYTES / 1024
+        ));
+    }
+    String::from_utf8(raw).map_err(|_| format!("Custom theme `{id}` is not valid UTF-8."))
+}
+
+/// Loads and validates a local custom TOML theme `id` from `themes_dir` with strict
+/// non-symlink containment, 64 KiB cap, and WCAG AA (`>= 4.5:1`) contrast validation.
+pub fn load_custom_theme(themes_dir: &Path, id: &str) -> Result<ResolvedTheme, String> {
+    let content = read_contained_custom_theme_file(themes_dir, id)?;
+    let (name, appearance, palette) = parse_custom_theme_toml(id, &content)?;
+    Ok(ResolvedTheme {
+        preference: ThemePreference::Custom(id.to_owned()),
+        appearance,
+        palette,
+        source_label: format!("Custom ({name})"),
+        warning: None,
+    })
+}
+
+/// Lists up to [`MAX_CUSTOM_THEMES`] `.toml` theme files inside `themes_dir`, validating each
+/// one so the UI can show both ready-to-apply themes and clear errors for invalid files.
+pub fn list_custom_themes(themes_dir: &Path) -> Vec<CustomThemeEntry> {
+    let Ok(read_dir) = std::fs::read_dir(themes_dir) else {
+        return Vec::new();
+    };
+    let mut stems = Vec::new();
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if !ext.eq_ignore_ascii_case("toml") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !is_valid_custom_theme_id(stem) {
+            continue;
+        }
+        stems.push(stem.to_owned());
+    }
+    stems.sort();
+    stems.dedup();
+    stems.truncate(MAX_CUSTOM_THEMES);
+
+    let mut entries: Vec<CustomThemeEntry> = stems
+        .into_iter()
+        .map(|id| {
+            let path = themes_dir.join(format!("{id}.toml"));
+            match load_custom_theme(themes_dir, &id) {
+                Ok(resolved) => {
+                    let display = resolved
+                        .source_label
+                        .strip_prefix("Custom (")
+                        .and_then(|s| s.strip_suffix(')'))
+                        .unwrap_or(&id)
+                        .to_owned();
+                    CustomThemeEntry {
+                        id,
+                        name: display,
+                        path,
+                        appearance: Some(resolved.appearance),
+                        error: None,
+                    }
+                }
+                Err(error) => CustomThemeEntry {
+                    name: id.clone(),
+                    id,
+                    path,
+                    appearance: None,
+                    error: Some(error),
+                },
+            }
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    entries
+}
+
+fn write_custom_theme_atomically(themes_dir: &Path, id: &str, content: &str) -> Result<(), String> {
+    if !is_valid_custom_theme_id(id) {
+        return Err(format!("Invalid custom theme identifier `{id}`."));
+    }
+    #[cfg(unix)]
+    let dir_existed = themes_dir.is_dir();
+    std::fs::create_dir_all(themes_dir)
+        .map_err(|error| format!("Could not create custom themes directory: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !dir_existed {
+            let _ = std::fs::set_permissions(themes_dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    let dest = themes_dir.join(format!("{id}.toml"));
+    let tmp_name = format!(
+        ".{id}.{}.{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    let tmp_path = themes_dir.join(tmp_name);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|error| format!("Could not create temporary theme file: {error}"))?;
+    if let Err(error) = file
+        .write_all(content.as_bytes())
+        .and_then(|_| file.sync_all())
+    {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Could not write custom theme file: {error}"));
+    }
+    drop(file);
+    if let Err(error) = std::fs::rename(&tmp_path, &dest) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Could not install custom theme `{id}`: {error}"));
+    }
+    Ok(())
+}
+
+/// Creates a working sample custom theme (`tokyo-night.toml`) inside `themes_dir` when it does
+/// not already exist, returning its theme identifier (`"tokyo-night"`).
+pub fn install_sample_custom_theme(themes_dir: &Path) -> Result<String, String> {
+    let id = "tokyo-night";
+    let dest = themes_dir.join(format!("{id}.toml"));
+    if dest.exists() {
+        // Keep any existing user customization intact; validate it so errors surface cleanly.
+        load_custom_theme(themes_dir, id)?;
+        return Ok(id.to_owned());
+    }
+    write_custom_theme_atomically(themes_dir, id, sample_custom_theme_toml())?;
+    Ok(id.to_owned())
+}
+
+fn sanitize_custom_theme_id(stem: &str) -> Option<String> {
+    let mut out = String::new();
+    for ch in stem.trim().chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch);
+        } else if ch.is_whitespace() && !out.ends_with('-') {
+            out.push('-');
+        }
+        if out.len() >= MAX_CUSTOM_THEME_ID_LEN {
+            break;
+        }
+    }
+    let cleaned = out.trim_matches('.').trim_matches('-').to_owned();
+    if is_valid_custom_theme_id(&cleaned) {
+        Some(cleaned)
+    } else {
+        None
+    }
+}
+
+/// Validates an external `.toml` theme file (non-symlink, `<= 64 KiB`, valid UTF-8, valid TOML,
+/// and WCAG AA `>= 4.5:1` contrast) and atomically imports it into `themes_dir`.
+pub fn import_custom_theme_file(source: &Path, themes_dir: &Path) -> Result<String, String> {
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    if !ext.eq_ignore_ascii_case("toml") {
+        return Err("Custom theme files must use the `.toml` extension.".into());
+    }
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let id = sanitize_custom_theme_id(stem).ok_or_else(|| {
+        "Could not derive a valid custom theme name from the selected file.".to_owned()
+    })?;
+
+    let file = quarry_core::open_regular_file_nofollow(source).map_err(|error| {
+        if is_symlink_or_nonregular_io_error(&error) {
+            format!(
+                "Refused to import {}: custom theme must be a regular non-symlink file.",
+                source.display()
+            )
+        } else {
+            format!("Could not open {}: {error}", source.display())
+        }
+    })?;
+    let meta = file
+        .metadata()
+        .map_err(|error| format!("Could not inspect {}: {error}", source.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file.", source.display()));
+    }
+    if meta.len() > MAX_CUSTOM_THEME_BYTES {
+        return Err(format!(
+            "Custom theme file exceeds the {} KiB safety limit.",
+            MAX_CUSTOM_THEME_BYTES / 1024
+        ));
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_CUSTOM_THEME_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|error| format!("Could not read {}: {error}", source.display()))?;
+    if raw.len() as u64 > MAX_CUSTOM_THEME_BYTES {
+        return Err(format!(
+            "Custom theme file exceeds the {} KiB safety limit.",
+            MAX_CUSTOM_THEME_BYTES / 1024
+        ));
+    }
+    let content =
+        String::from_utf8(raw).map_err(|_| format!("{} is not valid UTF-8.", source.display()))?;
+    // Strictly validate TOML syntax and WCAG AA contrast BEFORE copying into `themes_dir`.
+    parse_custom_theme_toml(&id, &content)?;
+    write_custom_theme_atomically(themes_dir, &id, &content)?;
+    Ok(id)
+}
+
+/// Resolves a [`ThemePreference`] against the current system polarity, optional user home, and
+/// optional explicit custom-themes directory.
+pub fn resolve_theme_with_dirs(
     preference: ThemePreference,
     system_appearance: ThemeAppearance,
     home: Option<&Path>,
+    custom_themes_dir: Option<&Path>,
 ) -> ResolvedTheme {
-    match preference {
+    match &preference {
         ThemePreference::System => ResolvedTheme {
             preference,
             appearance: system_appearance,
@@ -805,16 +1744,50 @@ pub fn resolve_theme(
                 },
             }
         }
+        ThemePreference::Custom(id) => {
+            let owned_dir = custom_themes_dir
+                .map(Path::to_path_buf)
+                .or_else(|| home.and_then(custom_themes_dir_for_home));
+            let result = match owned_dir.as_deref() {
+                Some(dir) => load_custom_theme(dir, id),
+                None => Err("Could not determine custom themes directory.".into()),
+            };
+            match result {
+                Ok(resolved) => resolved,
+                Err(error) => ResolvedTheme {
+                    preference,
+                    appearance: ThemeAppearance::Light,
+                    palette: LIGHT,
+                    source_label: "Light (Custom theme fallback)".into(),
+                    warning: Some(error),
+                },
+            }
+        }
     }
 }
 
-/// Resolves a [`ThemePreference`] using the process's `HOME` environment variable.
+/// Resolves a [`ThemePreference`] against the current system polarity and optional user home.
+pub fn resolve_theme(
+    preference: ThemePreference,
+    system_appearance: ThemeAppearance,
+    home: Option<&Path>,
+) -> ResolvedTheme {
+    resolve_theme_with_dirs(preference, system_appearance, home, None)
+}
+
+/// Resolves a [`ThemePreference`] using the process's `HOME` / `XDG_CONFIG_HOME` environment variables.
 pub fn resolve_theme_for_current_user(
     preference: ThemePreference,
     system_appearance: ThemeAppearance,
 ) -> ResolvedTheme {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    resolve_theme(preference, system_appearance, home.as_deref())
+    let custom_dir = default_custom_themes_dir();
+    resolve_theme_with_dirs(
+        preference,
+        system_appearance,
+        home.as_deref(),
+        custom_dir.as_deref(),
+    )
 }
 
 const OMARCHY_EVENT_DEBOUNCE: Duration = Duration::from_millis(30);
@@ -2045,6 +3018,280 @@ cyan = "#449dab"
         assert!(
             recovery_paths.contains(&canon_share_themes),
             "dangling symlinked current/theme must retain a watch on its allowlisted parent: {recovery_paths:?}"
+        );
+    }
+
+    #[test]
+    fn sample_custom_theme_parses_and_passes_wcag_aa() {
+        let (name, appearance, palette) =
+            parse_custom_theme_toml("tokyo-night", sample_custom_theme_toml()).unwrap();
+        assert_eq!(name, "Tokyo Night");
+        assert_eq!(appearance, ThemeAppearance::Dark);
+        assert_eq!(palette.canvas, Rgba::rgb(0x1a, 0x1b, 0x26));
+        assert_eq!(palette.text, Rgba::rgb(0xc0, 0xca, 0xf5));
+        assert_eq!(palette.semantic_number, Rgba::rgb(0x7a, 0xa2, 0xf7));
+        assert_eq!(palette.semantic_timestamp, Rgba::rgb(0xbb, 0x9a, 0xf7));
+        assert!(validate_palette_wcag_aa(&palette).is_ok());
+    }
+
+    #[test]
+    fn custom_toml_minimal_theme_derives_accessible_roles() {
+        let toml = r##"
+name = "Rosé Pine Dawn"
+[colors]
+background = "#faf4ed"
+foreground = "#575279"
+"##;
+        let (name, appearance, palette) = parse_custom_theme_toml("rose-pine-dawn", toml).unwrap();
+        assert_eq!(name, "Rosé Pine Dawn");
+        assert_eq!(appearance, ThemeAppearance::Light);
+        assert_eq!(palette.canvas, Rgba::rgb(0xfa, 0xf4, 0xed));
+        assert_eq!(palette.text, Rgba::rgb(0x57, 0x52, 0x79));
+        assert!(validate_palette_wcag_aa(&palette).is_ok());
+    }
+
+    #[test]
+    fn custom_toml_rejects_low_contrast_and_falls_back_to_light() {
+        // Low primary text/canvas contrast (< 4.5:1).
+        let low_primary = r##"
+name = "Washed Out"
+[colors]
+canvas = "#ffffff"
+text = "#999999"
+"##;
+        let err = parse_custom_theme_toml("washed", low_primary).unwrap_err();
+        assert!(err.contains("WCAG AA"), "unexpected error: {err}");
+        assert!(err.contains("4.5:1"), "unexpected error: {err}");
+
+        // Valid primary text/canvas, but explicit low-contrast secondary/semantic override must
+        // NEVER be silently altered — it must fail validation.
+        let low_semantic = r##"
+name = "Bad Number"
+[colors]
+canvas = "#1a1b26"
+text = "#c0caf5"
+semantic_number = "#2b2f44"
+"##;
+        let err = parse_custom_theme_toml("bad-number", low_semantic).unwrap_err();
+        assert!(err.contains("WCAG AA"), "unexpected error: {err}");
+        assert!(err.contains("semantic_number"), "unexpected error: {err}");
+
+        // End-to-end resolution falls back to built-in LIGHT even when system is Dark.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bad-number.toml"), low_semantic).unwrap();
+        let resolved = resolve_theme_with_dirs(
+            ThemePreference::Custom("bad-number".into()),
+            ThemeAppearance::Dark,
+            None,
+            Some(dir.path()),
+        );
+        assert_eq!(resolved.appearance, ThemeAppearance::Light);
+        assert_eq!(resolved.palette, LIGHT);
+        assert_eq!(resolved.source_label, "Light (Custom theme fallback)");
+        let warning = resolved.warning.expect("must warn on contrast failure");
+        assert!(warning.contains("WCAG AA"), "unexpected warning: {warning}");
+    }
+
+    #[test]
+    fn custom_toml_rejects_malformed_unknown_duplicate_and_invalid_hex() {
+        assert!(
+            parse_custom_theme_toml("bad", "[evil]\ncanvas = \"#000000\"\n")
+                .unwrap_err()
+                .contains("unsupported section")
+        );
+        assert!(
+            parse_custom_theme_toml(
+                "bad",
+                "[colors]\ncanvas = \"#000000\"\ntext = \"#ffffff\"\nbogus = \"#112233\"\n"
+            )
+            .unwrap_err()
+            .contains("unknown color key")
+        );
+        assert!(
+            parse_custom_theme_toml(
+                "bad",
+                "[colors]\ncanvas = \"#000000\"\nbackground = \"#111111\"\ntext = \"#ffffff\"\n"
+            )
+            .unwrap_err()
+            .contains("duplicate color key")
+        );
+        assert!(
+            parse_custom_theme_toml("bad", "[colors]\ncanvas = \"#12345\"\ntext = \"#ffffff\"\n")
+                .unwrap_err()
+                .contains("invalid hex color")
+        );
+        assert!(
+            parse_custom_theme_toml(
+                "bad",
+                "name = \"unclosed\n[colors]\ncanvas = \"#000000\"\ntext = \"#ffffff\"\n"
+            )
+            .unwrap_err()
+            .contains("unclosed double-quoted string")
+        );
+        assert!(
+            parse_custom_theme_toml("bad", "[colors]\ncanvas = \"#000000\"\n")
+                .unwrap_err()
+                .contains("missing required color `text`")
+        );
+    }
+
+    #[test]
+    fn custom_theme_id_validation_and_preference_round_trip() {
+        assert!(is_valid_custom_theme_id("tokyo-night"));
+        assert!(is_valid_custom_theme_id("gruvbox_dark"));
+        assert!(is_valid_custom_theme_id("nord.v2"));
+        for bad in [
+            "",
+            "../escape",
+            "a/b",
+            "a\\b",
+            ".hidden",
+            "foo..bar",
+            "has space",
+            "a:b",
+        ] {
+            assert!(
+                !is_valid_custom_theme_id(bad),
+                "expected invalid theme id: {bad:?}"
+            );
+            assert!(ThemePreference::parse(&format!("custom:{bad}")).is_none());
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let pref_path = dir.path().join("theme-preferences");
+        let mut prefs = ThemePreferences::load_from(Some(pref_path.clone()), true);
+        assert_eq!(prefs.preference, ThemePreference::System);
+
+        prefs
+            .set_preference(ThemePreference::Custom("tokyo-night".into()))
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&pref_path).unwrap(),
+            "theme=custom:tokyo-night\n"
+        );
+        let reloaded = ThemePreferences::load_from(Some(pref_path.clone()), true);
+        assert_eq!(
+            reloaded.preference,
+            ThemePreference::Custom("tokyo-night".into())
+        );
+
+        // Corrupt preference file falls back to System cleanly.
+        std::fs::write(&pref_path, "theme=custom:../etc/passwd\n").unwrap();
+        let corrupt = ThemePreferences::load_from(Some(pref_path), true);
+        assert_eq!(corrupt.preference, ThemePreference::System);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_theme_security_symlink_and_size_cap_rejected() {
+        use std::os::unix::fs::symlink;
+
+        let themes_dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_toml = outside.path().join("outside.toml");
+        std::fs::write(&outside_toml, sample_custom_theme_toml()).unwrap();
+
+        // Symlink inside themes_dir pointing outside must be refused.
+        symlink(&outside_toml, themes_dir.path().join("linked.toml")).unwrap();
+        let err = load_custom_theme(themes_dir.path(), "linked").unwrap_err();
+        assert!(
+            err.contains("non-symlink"),
+            "expected symlink refusal, got: {err}"
+        );
+
+        // Oversized (> 64 KiB) TOML file must be refused.
+        let mut oversized = String::from(sample_custom_theme_toml());
+        while oversized.len() as u64 <= MAX_CUSTOM_THEME_BYTES {
+            oversized.push_str("# padding comment line to exceed the 64 KiB cap\n");
+        }
+        std::fs::write(themes_dir.path().join("huge.toml"), oversized).unwrap();
+        let err = load_custom_theme(themes_dir.path(), "huge").unwrap_err();
+        assert!(
+            err.contains("64 KiB"),
+            "expected 64 KiB cap error, got: {err}"
+        );
+
+        // Importing a symlinked source file must also be refused.
+        let src_link = outside.path().join("src-link.toml");
+        symlink(&outside_toml, &src_link).unwrap();
+        let err = import_custom_theme_file(&src_link, themes_dir.path()).unwrap_err();
+        assert!(
+            err.contains("non-symlink"),
+            "expected import symlink refusal, got: {err}"
+        );
+    }
+
+    #[test]
+    fn custom_theme_install_list_and_import_workflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let themes_dir = dir.path().join("themes");
+        let import_src_dir = dir.path().join("downloads");
+        std::fs::create_dir_all(&import_src_dir).unwrap();
+
+        // Install built-in sample theme.
+        let sample_id = install_sample_custom_theme(&themes_dir).unwrap();
+        assert_eq!(sample_id, "tokyo-night");
+        assert!(themes_dir.join("tokyo-night.toml").is_file());
+
+        // Add a broken theme file directly on disk; list_custom_themes reports both.
+        std::fs::write(
+            themes_dir.join("broken.toml"),
+            "[colors]\ncanvas = \"#ffffff\"\ntext = \"#cccccc\"\n",
+        )
+        .unwrap();
+
+        // Import a valid custom theme from outside.
+        let solarized_src = import_src_dir.join("Solarized Light.toml");
+        std::fs::write(
+            &solarized_src,
+            r##"
+name = "Solarized Light"
+appearance = "light"
+[colors]
+canvas = "#fdf6e3"
+text = "#3b4c52"
+accent = "#268bd2"
+"##,
+        )
+        .unwrap();
+        let imported_id = import_custom_theme_file(&solarized_src, &themes_dir).unwrap();
+        assert_eq!(imported_id, "Solarized-Light");
+        assert!(themes_dir.join("Solarized-Light.toml").is_file());
+
+        // Low-contrast import must fail BEFORE writing anything into themes_dir.
+        let bad_src = import_src_dir.join("Low Contrast.toml");
+        std::fs::write(
+            &bad_src,
+            "[colors]\ncanvas = \"#ffffff\"\ntext = \"#dddddd\"\n",
+        )
+        .unwrap();
+        assert!(import_custom_theme_file(&bad_src, &themes_dir).is_err());
+        assert!(!themes_dir.join("Low-Contrast.toml").exists());
+
+        // Non-.toml extension is rejected.
+        let txt_src = import_src_dir.join("theme.txt");
+        std::fs::write(&txt_src, sample_custom_theme_toml()).unwrap();
+        assert!(import_custom_theme_file(&txt_src, &themes_dir).is_err());
+
+        let entries = list_custom_themes(&themes_dir);
+        assert_eq!(entries.len(), 3);
+        let tokyo = entries.iter().find(|e| e.id == "tokyo-night").unwrap();
+        assert_eq!(tokyo.name, "Tokyo Night");
+        assert_eq!(tokyo.appearance, Some(ThemeAppearance::Dark));
+        assert!(tokyo.error.is_none());
+
+        let solarized = entries.iter().find(|e| e.id == "Solarized-Light").unwrap();
+        assert_eq!(solarized.name, "Solarized Light");
+        assert_eq!(solarized.appearance, Some(ThemeAppearance::Light));
+        assert!(solarized.error.is_none());
+
+        let broken = entries.iter().find(|e| e.id == "broken").unwrap();
+        assert!(broken.appearance.is_none());
+        assert!(
+            broken
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("WCAG AA"))
         );
     }
 }

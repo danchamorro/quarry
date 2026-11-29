@@ -71,6 +71,7 @@ gpui_kit::actions!(
         ThemeLight,
         ThemeDark,
         ThemeOmarchy,
+        ThemeCustom,
         ToggleColumns,
         ToggleFilters,
         ToggleQueryBar,
@@ -199,12 +200,23 @@ pub fn bind_shortcuts(cx: &mut App) {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeMenuSelection {
+    #[default]
+    System,
+    Light,
+    Dark,
+    Omarchy,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MenuCheckState {
     pub focus_mode: bool,
     pub semantic_tinting: bool,
     pub show_all_whitespace: bool,
     pub word_wrap: bool,
     pub vim_motions: bool,
+    pub theme: ThemeMenuSelection,
 }
 
 pub fn build_app_menus_with_state(state: MenuCheckState) -> Vec<Menu> {
@@ -334,10 +346,17 @@ pub fn build_app_menus_with_state(state: MenuCheckState) -> Vec<Menu> {
                     name: "Theme".into(),
                     disabled: false,
                     items: vec![
-                        MenuItem::action("System", ThemeSystem),
-                        MenuItem::action("Light", ThemeLight),
-                        MenuItem::action("Dark", ThemeDark),
-                        MenuItem::action("Omarchy", ThemeOmarchy),
+                        MenuItem::action("System", ThemeSystem)
+                            .checked(state.theme == ThemeMenuSelection::System),
+                        MenuItem::action("Light", ThemeLight)
+                            .checked(state.theme == ThemeMenuSelection::Light),
+                        MenuItem::action("Dark", ThemeDark)
+                            .checked(state.theme == ThemeMenuSelection::Dark),
+                        MenuItem::action("Omarchy", ThemeOmarchy)
+                            .checked(state.theme == ThemeMenuSelection::Omarchy),
+                        MenuItem::separator(),
+                        MenuItem::action("Custom Themes…", ThemeCustom)
+                            .checked(state.theme == ThemeMenuSelection::Custom),
                     ],
                 }),
                 MenuItem::separator(),

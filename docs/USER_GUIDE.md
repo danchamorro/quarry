@@ -122,8 +122,7 @@ The CLI accepts **--encoding** on file commands: **auto**, **utf-8**,
 - The `#` gutter on the left shows one-based data-row numbers (excluding the
   header) and marks bookmarked rows with an accent dot.
 - Text cells align left and numeric cells align right using tabular figures (`tnum`).
-- Quarry supports **System**, **Light**, **Dark**, and **Omarchy** themes via
-  **View → Theme**.
+- Quarry supports **System**, **Light**, **Dark**, **Omarchy**, and local **Custom** TOML themes via **View → Theme**.
 - The footer shows row counts, file or section size, column counts, and encoding
   on the left, and the indexing state plus **Live Resource HUD** (memory, free
   disk, and tab counts) on the right.
@@ -185,6 +184,26 @@ Open **View → Theme** and choose:
 - **Omarchy:** live local theme sync on Omarchy Linux (automatically reloads
   when you switch Omarchy themes; falls back to Dark if no Omarchy theme is
   present).
+- **Custom Themes…** (also in Command Palette as `Theme: Custom Themes…`): load,
+  import, and switch local `.toml` themes from `~/.config/quarry/themes/` (or
+  `%APPDATA%\quarry\themes\` on Windows). Use **Create Sample Theme** to write
+  `tokyo-night.toml`, **Import .toml…** to validate and copy an external file,
+  or **Reload** after editing a `.toml` file on disk. Every custom theme is
+  checked for valid UTF-8, `<= 64 KiB` size, non-symlink containment, and WCAG
+  AA contrast (`>= 4.5:1`) across all text and semantic roles; invalid or
+  low-contrast themes display a warning and fall back to **Light**.
+
+Example minimal custom theme (`~/.config/quarry/themes/my-theme.toml`):
+
+```toml
+name = "My Custom Theme"
+appearance = "dark" # optional: "light" or "dark"
+
+[colors]
+canvas = "#1a1b26" # required (alias: background)
+text = "#c0caf5"   # required (alias: foreground)
+accent = "#7aa2f7" # optional; omitted roles are derived with >= 4.5:1 contrast
+```
 
 Your choice is saved locally and restored on next launch.
 

@@ -126,6 +126,7 @@ pub enum CommandId {
     ThemeLight,
     ThemeDark,
     ThemeOmarchy,
+    ThemeCustom,
     Columns,
     Filters,
     PauseResumeIndexing,
@@ -243,6 +244,7 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         | CommandId::ThemeLight
         | CommandId::ThemeDark
         | CommandId::ThemeOmarchy
+        | CommandId::ThemeCustom
         | CommandId::Quit
         | CommandId::UserGuide
         | CommandId::ReportIssue => Some(CommandTarget::Application),
@@ -402,6 +404,7 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         | CommandId::ThemeLight
         | CommandId::ThemeDark
         | CommandId::ThemeOmarchy
+        | CommandId::ThemeCustom
         | CommandId::Quit
         | CommandId::UserGuide
         | CommandId::ReportIssue => true,

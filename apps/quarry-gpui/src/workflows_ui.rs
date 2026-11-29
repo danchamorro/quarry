@@ -19,7 +19,7 @@ use gpui_kit::{prelude::*, *};
 use quarry_core::{Encoding, HeaderMode, JoinMode, JoinSource};
 use quarry_workbench::{
     ADAPTIVE_MEMORY_BUDGET_BYTES, DelimiterMode, JoinSideSource, MAX_CONFIGURABLE_AUTO_DISABLE_MB,
-    WindowId, format_bytes, format_decimal_mb,
+    ThemeAppearance, ThemePreference, WindowId, format_bytes, format_decimal_mb,
 };
 
 use crate::menus::encoding_from_label;
@@ -2351,6 +2351,370 @@ pub fn open_about_dialog(
                     .child(anchor_el.element())
                     .child(
                         Button::new("about-close")
+                            .label("Close")
+                            .primary()
+                            .small()
+                            .on_click(move |_, window, cx| {
+                                anchor_close.cancel(window, cx);
+                            }),
+                    ),
+            )
+            .on_close(move |_, window, cx| {
+                on_closed(window, cx);
+            })
+    });
+}
+
+pub fn open_custom_themes_dialog(
+    controller: Entity<WorkbenchController>,
+    on_closed: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(updated) = controller.update(cx, |c, cx| c.refresh_custom_themes(cx)) {
+        crate::apply_resolved_theme(&updated, cx);
+    }
+    let on_closed = std::rc::Rc::new(on_closed);
+    let anchor = DialogAnchor::new(cx);
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let on_closed = on_closed.clone();
+        let ctrl = controller.clone();
+        let anchor_el = anchor.clone();
+        let anchor_close = anchor.clone();
+
+        let (active_pref, active_label, palette, themes_dir_display, warning_text, entries) = {
+            let c = ctrl.read(cx);
+            let resolved = c.resolved_theme();
+            let dir_display = c
+                .custom_themes_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "Unavailable".to_owned());
+            (
+                resolved.preference.clone(),
+                resolved.source_label.clone(),
+                resolved.palette,
+                dir_display,
+                c.theme_warning().map(str::to_owned),
+                c.custom_themes().to_vec(),
+            )
+        };
+
+        let c_sample = ctrl.clone();
+        let c_import = ctrl.clone();
+        let c_reload = ctrl.clone();
+        let c_sys = ctrl.clone();
+        let c_light = ctrl.clone();
+        let c_dark = ctrl.clone();
+        let c_omarchy = ctrl.clone();
+
+        dialog
+            .title("Custom Themes")
+            .w(px(540.))
+            .overlay_closable(true)
+            .close_button(true)
+            .keyboard(true)
+            .content(move |content, _, cx| {
+                content.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id("custom-themes-active-label")
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("Active theme: {active_label}")),
+                                )
+                                .child(
+                                    div()
+                                        .id("custom-themes-dir-path")
+                                        .text_size(px(11.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!("Themes folder: {themes_dir_display}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("Local .toml themes are validated against WCAG AA (>= 4.5:1 contrast). Invalid themes fall back to Light."),
+                                ),
+                        )
+                        .when_some(warning_text.clone(), |col, msg| {
+                            col.child(
+                                div()
+                                    .id("custom-themes-warning")
+                                    .p_2()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .bg(rgb(palette.warning_fill.to_rgb_hex()))
+                                    .text_color(rgb(palette.warning_text.to_rgb_hex()))
+                                    .text_size(px(11.))
+                                    .child(msg),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Button::new("custom-theme-create-sample")
+                                        .label("Create Sample Theme")
+                                        .small()
+                                        .on_click(move |_, _, cx| {
+                                            if let Ok(resolved) = c_sample.update(cx, |c, cx| {
+                                                c.install_sample_custom_theme(cx)
+                                            }) {
+                                                crate::apply_resolved_theme(&resolved, cx);
+                                                cx.refresh_windows();
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("custom-theme-import")
+                                        .label("Import .toml…")
+                                        .small()
+                                        .on_click(move |_, _, cx| {
+                                            let sel = cx.prompt_for_paths(PathPromptOptions {
+                                                files: true,
+                                                directories: false,
+                                                multiple: false,
+                                                prompt: Some(
+                                                    "Select a custom theme (.toml) file".into(),
+                                                ),
+                                            });
+                                            let c_import = c_import.clone();
+                                            cx.spawn(async move |cx| {
+                                                if let Ok(Ok(Some(paths))) = sel.await
+                                                    && let Some(path) = paths.into_iter().next()
+                                                {
+                                                    let _ = cx.update(|cx| {
+                                                        if let Ok(resolved) =
+                                                            c_import.update(cx, |c, cx| {
+                                                                c.import_custom_theme(&path, cx)
+                                                            })
+                                                        {
+                                                            crate::apply_resolved_theme(
+                                                                &resolved, cx,
+                                                            );
+                                                            cx.refresh_windows();
+                                                        }
+                                                    });
+                                                }
+                                            })
+                                            .detach();
+                                        }),
+                                )
+                                .child(
+                                    Button::new("custom-theme-reload")
+                                        .label("Reload")
+                                        .small()
+                                        .on_click(move |_, _, cx| {
+                                            if let Some(resolved) = c_reload
+                                                .update(cx, |c, cx| c.refresh_custom_themes(cx))
+                                            {
+                                                crate::apply_resolved_theme(&resolved, cx);
+                                                cx.refresh_windows();
+                                            }
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("custom-themes-list")
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .rounded(px(4.))
+                                .p_2()
+                                .min_h(px(96.))
+                                .max_h(px(220.))
+                                .overflow_y_scroll()
+                                .when(entries.is_empty(), |list| {
+                                    list.child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("No custom .toml themes found yet. Click \"Create Sample Theme\" to generate tokyo-night.toml, or import an existing .toml file."),
+                                    )
+                                })
+                                .children(entries.iter().enumerate().map(|(ix, entry)| {
+                                    let is_active = active_pref.custom_id() == Some(entry.id.as_str());
+                                    let valid = entry.error.is_none();
+                                    let c_apply = ctrl.clone();
+                                    let id_for_apply = entry.id.clone();
+                                    let mode_badge = match entry.appearance {
+                                        Some(ThemeAppearance::Dark) => "Dark",
+                                        Some(ThemeAppearance::Light) => "Light",
+                                        None => "Invalid",
+                                    };
+                                    let btn_label = if is_active && valid {
+                                        "Active"
+                                    } else if valid {
+                                        "Apply"
+                                    } else {
+                                        "Invalid"
+                                    };
+                                    div()
+                                        .id(("custom-theme-row", ix))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(4.))
+                                        .when(is_active, |row| row.bg(cx.theme().secondary))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .truncate()
+                                                                .child(entry.name.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(10.))
+                                                                .text_color(cx.theme().muted_foreground)
+                                                                .child(format!(
+                                                                    "{}.toml · {mode_badge}",
+                                                                    entry.id
+                                                                )),
+                                                        ),
+                                                )
+                                                .when_some(entry.error.clone(), |col, err| {
+                                                    col.child(
+                                                        div()
+                                                            .text_size(px(11.))
+                                                            .text_color(rgb(
+                                                                palette.error_text.to_rgb_hex(),
+                                                            ))
+                                                            .child(err),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new(("custom-theme-apply", ix))
+                                                .label(btn_label)
+                                                .small()
+                                                .disabled(!valid || is_active)
+                                                .on_click(move |_, _, cx| {
+                                                    if let Ok(resolved) =
+                                                        c_apply.update(cx, |c, cx| {
+                                                            c.set_theme_preference(
+                                                                ThemePreference::Custom(
+                                                                    id_for_apply.clone(),
+                                                                ),
+                                                                cx,
+                                                            )
+                                                        })
+                                                    {
+                                                        crate::apply_resolved_theme(&resolved, cx);
+                                                        cx.refresh_windows();
+                                                    }
+                                                }),
+                                        )
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("Built-in:"),
+                                )
+                                .child(
+                                    Button::new("custom-theme-builtin-system")
+                                        .label("System")
+                                        .xsmall()
+                                        .when(active_pref == ThemePreference::System, |b| b.primary())
+                                        .on_click(move |_, _, cx| {
+                                            if let Ok(resolved) = c_sys.update(cx, |c, cx| {
+                                                c.set_theme_preference(ThemePreference::System, cx)
+                                            }) {
+                                                crate::apply_resolved_theme(&resolved, cx);
+                                                cx.refresh_windows();
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("custom-theme-builtin-light")
+                                        .label("Light")
+                                        .xsmall()
+                                        .when(active_pref == ThemePreference::Light, |b| b.primary())
+                                        .on_click(move |_, _, cx| {
+                                            if let Ok(resolved) = c_light.update(cx, |c, cx| {
+                                                c.set_theme_preference(ThemePreference::Light, cx)
+                                            }) {
+                                                crate::apply_resolved_theme(&resolved, cx);
+                                                cx.refresh_windows();
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("custom-theme-builtin-dark")
+                                        .label("Dark")
+                                        .xsmall()
+                                        .when(active_pref == ThemePreference::Dark, |b| b.primary())
+                                        .on_click(move |_, _, cx| {
+                                            if let Ok(resolved) = c_dark.update(cx, |c, cx| {
+                                                c.set_theme_preference(ThemePreference::Dark, cx)
+                                            }) {
+                                                crate::apply_resolved_theme(&resolved, cx);
+                                                cx.refresh_windows();
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("custom-theme-builtin-omarchy")
+                                        .label("Omarchy")
+                                        .xsmall()
+                                        .when(active_pref == ThemePreference::Omarchy, |b| b.primary())
+                                        .on_click(move |_, _, cx| {
+                                            if let Ok(resolved) = c_omarchy.update(cx, |c, cx| {
+                                                c.set_theme_preference(ThemePreference::Omarchy, cx)
+                                            }) {
+                                                crate::apply_resolved_theme(&resolved, cx);
+                                                cx.refresh_windows();
+                                            }
+                                        }),
+                                ),
+                        ),
+                )
+            })
+            .footer(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(anchor_el.element())
+                    .child(
+                        Button::new("custom-themes-close")
                             .label("Close")
                             .primary()
                             .small()
