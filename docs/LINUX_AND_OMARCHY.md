@@ -25,7 +25,7 @@ Choose the tarball matching the output of `uname -m`. Pick `x86_64` for an x86-6
 
 ```bash
 ARCH="x86_64" # or "arm64"
-TAG="v0.2.0-beta.4" # set to the downloaded release tag
+TAG="v0.2.0-beta.5" # set to the downloaded release tag
 ARCHIVE="Quarry-${TAG}-linux-${ARCH}.tar.gz"
 awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
   tar -xzf "$ARCHIVE" &&
