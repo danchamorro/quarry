@@ -8858,6 +8858,51 @@ async fn full_grid_lines_flush_column_padding_across_gutter_pinned_and_scrolling
     });
 
     cx.update_window(win.into(), |_, window, cx| {
+        // Verify shared vertical divider contract for 0 pins, 1 pin, and 2 pins.
+        assert_eq!(
+            crate::grid::column_right_divider(0, 0),
+            crate::grid::VerticalDivider::GutterBoundary
+        );
+        assert_eq!(crate::grid::column_right_divider(0, 0).width_px(), 1.0);
+        assert_eq!(
+            crate::grid::column_right_divider(1, 0),
+            crate::grid::VerticalDivider::Hairline
+        );
+        assert_eq!(
+            crate::grid::column_right_divider(0, 1),
+            crate::grid::VerticalDivider::Hairline
+        );
+        assert_eq!(
+            crate::grid::column_right_divider(1, 1),
+            crate::grid::VerticalDivider::PinnedBoundary
+        );
+        assert_eq!(crate::grid::column_right_divider(1, 1).width_px(), 2.0);
+        assert_eq!(
+            crate::grid::column_right_divider(2, 1),
+            crate::grid::VerticalDivider::Hairline
+        );
+        assert_eq!(
+            crate::grid::column_right_divider(1, 2),
+            crate::grid::VerticalDivider::Hairline
+        );
+        assert_eq!(
+            crate::grid::column_right_divider(2, 2),
+            crate::grid::VerticalDivider::PinnedBoundary
+        );
+
+        // Verify internal cell padding constants match DataTable's outer `render_th` right padding
+        // so header absolute right-edge dividers align to the exact column boundary.
+        assert_eq!(
+            px(crate::grid::GRID_CELL_PAD_X_SINGLE_PX),
+            gpui_kit::component::Size::Small.table_cell_padding().right
+        );
+        assert_eq!(
+            px(crate::grid::GRID_CELL_PAD_X_WRAP_PX),
+            gpui_kit::component::Size::Size(px(crate::WRAPPED_ROW_HEIGHT_PX))
+                .table_cell_padding()
+                .right
+        );
+
         // Pin first column so gutter, pinned, and scrolling boundaries are all exercised.
         controller.update(cx, |c, cx| {
             assert_eq!(c.set_column_pinned_active(win_id, 0, true, cx), Ok(true));

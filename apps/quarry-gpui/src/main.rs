@@ -7416,6 +7416,7 @@ impl QuarryWindow {
                 .text_size(px(quarry_workbench::GRID_FONT_SIZE));
 
             // Fixed left gutter matching DataTable's `#` column width
+            let gutter_div = grid::column_right_divider(0, pinned_slice.len());
             row_el = row_el.child(
                 div()
                     .w(px(gutter_w))
@@ -7426,10 +7427,10 @@ impl QuarryWindow {
                     .justify_end()
                     .px(px(pad_x))
                     .border_r_1()
-                    .border_color(if pinned_slice.is_empty() {
-                        cx.theme().border
-                    } else {
-                        cx.theme().table_row_border
+                    .border_color(match gutter_div {
+                        grid::VerticalDivider::GutterBoundary
+                        | grid::VerticalDivider::PinnedBoundary => cx.theme().border,
+                        grid::VerticalDivider::Hairline => cx.theme().table_row_border,
                     })
                     .text_size(px(11.))
                     .text_color(rgb(tokens.accent_text.to_rgb_hex()))
@@ -7443,7 +7444,7 @@ impl QuarryWindow {
                     .preamble_cell_bytes(preamble_row, src_col)
                     .map(|raw| quarry_workbench::field_preview(raw, 120))
                     .unwrap_or_default();
-                let is_last_pinned = pin_ix + 1 == pinned_slice.len();
+                let divider = grid::column_right_divider(pin_ix + 1, pinned_slice.len());
                 let mut cell = div()
                     .id(("frozen-preamble-pin", row_idx * 32 + pin_ix))
                     .w(px(col_w))
@@ -7466,11 +7467,17 @@ impl QuarryWindow {
                         }),
                     )
                     .child(text);
-                if is_last_pinned {
-                    cell = cell.border_r_2().border_color(cx.theme().border);
-                } else {
-                    cell = cell.border_r_1().border_color(cx.theme().table_row_border);
-                }
+                cell = match divider {
+                    grid::VerticalDivider::PinnedBoundary => {
+                        cell.border_r_2().border_color(cx.theme().border)
+                    }
+                    grid::VerticalDivider::GutterBoundary => {
+                        cell.border_r_1().border_color(cx.theme().border)
+                    }
+                    grid::VerticalDivider::Hairline => {
+                        cell.border_r_1().border_color(cx.theme().table_row_border)
+                    }
+                };
                 row_el = row_el.child(cell);
             }
 
