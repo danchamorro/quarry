@@ -255,6 +255,74 @@ impl Grid {
         start..end
     }
 
+    /// Derives the scrolling column index range (`0..scrollable_len`) visible inside
+    /// `viewport_width` at horizontal scroll offset `offset_x`, capped by the
+    /// `64 - pinned_count` paint budget. Falls back to `painted_scrolling_columns` when
+    /// `viewport_width <= 0` (before initial layout).
+    pub fn scrolling_columns_for_viewport(
+        &self,
+        offset_x: Pixels,
+        viewport_width: Pixels,
+        cx: &App,
+    ) -> Range<usize> {
+        let (shown, pinned, budget) = self
+            .controller
+            .read(cx)
+            .active_document(self.window_id)
+            .map_or_else(
+                || (Vec::new(), 0, quarry_workbench::MAX_VISIBLE_COLUMNS_BUDGET),
+                |doc| {
+                    (
+                        doc.columns.visible.clone(),
+                        doc.columns.pinned_count(),
+                        doc.columns.scrolling_paint_budget(),
+                    )
+                },
+            );
+        let scrollable = &shown[pinned.min(shown.len())..];
+        let scrollable_len = scrollable.len();
+        if scrollable_len == 0 || budget == 0 {
+            return 0..0;
+        }
+        let vp_w = f32::from(viewport_width);
+        if vp_w <= 0.0 {
+            let painted = self.painted_scrolling_columns(cx);
+            return if painted.is_empty() {
+                0..scrollable_len.min(budget)
+            } else {
+                painted
+            };
+        }
+        let scroll_left = (-f32::from(offset_x)).max(0.0);
+        let scroll_right = scroll_left + vp_w;
+        let mut x = 0.0_f32;
+        let mut start = scrollable_len;
+        let mut end = 0;
+        for (ix, &source_col) in scrollable.iter().enumerate() {
+            let w = self.width_for_source_col(source_col);
+            let col_right = x + w;
+            if start == scrollable_len && col_right > scroll_left {
+                start = ix;
+            }
+            if start < scrollable_len {
+                if x < scroll_right {
+                    end = ix + 1;
+                } else {
+                    break;
+                }
+            }
+            x = col_right;
+        }
+        if start == scrollable_len {
+            start = scrollable_len - 1;
+            end = scrollable_len;
+        } else if end <= start {
+            end = (start + 1).min(scrollable_len);
+        }
+        let capped_end = end.min(start.saturating_add(budget)).min(scrollable_len);
+        start..capped_end
+    }
+
     /// Computes a clamped horizontal scroll offset that centers rendered `table_col` (`>= 1`)
     /// within `viewport_width` (scrollable data area width, excluding the fixed row gutter and
     /// left-pinned columns). Returns `None` for pinned columns because they stay fixed in view.

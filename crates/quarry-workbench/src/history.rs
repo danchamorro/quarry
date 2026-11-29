@@ -154,6 +154,13 @@ pub struct EditHistory {
 }
 
 impl EditHistory {
+    pub fn has_cell_edit_below(&self, data_start: u64) -> bool {
+        self.undo
+            .iter()
+            .chain(self.redo.iter())
+            .any(|edit| matches!(edit.target, EditTarget::Cell(row, _) if row < data_start))
+    }
+
     pub fn clear_redo(&mut self) {
         for obsolete in self.redo.drain(..) {
             self.bytes -= obsolete.bytes();

@@ -168,6 +168,10 @@ use menus::{
     bind_shortcuts, encoding_label, install_menus, sync_menus,
 };
 
+/// Minimum desktop window size (`860 x 540`) matching Focus Mode's >= 95% data viewport guarantee.
+const MIN_WINDOW_WIDTH_PX: f32 = 860.0;
+const MIN_WINDOW_HEIGHT_PX: f32 = 540.0;
+
 /// Compact column header row height in Focus Mode so data viewport height stays >= 95%
 /// of drawable content height even at minimum window size (`860 x 540`: `(540 - 26) / 540 = 95.19%`).
 const FOCUS_MODE_HEADER_ROW_HEIGHT_PX: f32 = 26.0;
@@ -625,11 +629,12 @@ impl QuarryWindow {
             ),
             cx.subscribe_in(&panels, window, |this, _, event, window, cx| {
                 match event {
-                    PanelEvent::Columns(columns) => {
+                    PanelEvent::Columns { order, shown } => {
                         this.controller.update(cx, |controller, cx| {
-                            controller.set_active_shown_columns(
+                            controller.set_active_column_layout(
                                 this.window_id,
-                                columns.clone(),
+                                order.clone(),
+                                shown.clone(),
                                 cx,
                             );
                         });
@@ -7357,18 +7362,12 @@ impl QuarryWindow {
         let delegate = table.delegate();
         let gutter_w = delegate.gutter_width_px(cx);
         let offset_x = table.horizontal_scroll_handle.offset().x;
+        let viewport_w = table.horizontal_scroll_handle.bounds().size.width;
         let pinned_count = info.pinned_columns.len();
         let shown = &info.shown_columns;
         let pinned_slice = &shown[..pinned_count.min(shown.len())];
         let scroll_slice = &shown[pinned_count.min(shown.len())..];
-        let painted_scroll = delegate.painted_scrolling_columns(cx);
-        let scroll_range = if painted_scroll.is_empty() && !scroll_slice.is_empty() {
-            0..scroll_slice
-                .len()
-                .min(quarry_workbench::MAX_VISIBLE_COLUMNS_BUDGET.saturating_sub(pinned_count))
-        } else {
-            painted_scroll
-        };
+        let scroll_range = delegate.scrolling_columns_for_viewport(offset_x, viewport_w, cx);
         let left_spacer_px: f32 = scroll_slice
             .iter()
             .take(scroll_range.start)
@@ -7714,17 +7713,23 @@ impl Render for QuarryWindow {
             body = body.child(self.query_bar.clone());
         }
 
-        if !focus_mode && let Some(ref snap) = info {
-            if let Some(banner) = self.render_live_watch_banner(snap, &tokens, cx) {
-                body = body.child(banner);
+        if let Some(ref snap) = info {
+            if !focus_mode {
+                if let Some(banner) = self.render_live_watch_banner(snap, &tokens, cx) {
+                    body = body.child(banner);
+                }
+                if let Some(banner) = self.render_section_banner(snap, &tokens, cx) {
+                    body = body.child(banner);
+                }
+                if let Some(banner) = self.render_gzip_banner(snap, &tokens, cx) {
+                    body = body.child(banner);
+                }
             }
-            if let Some(banner) = self.render_section_banner(snap, &tokens, cx) {
-                body = body.child(banner);
-            }
-            if let Some(banner) = self.render_gzip_banner(snap, &tokens, cx) {
-                body = body.child(banner);
-            }
-            if let Some(banner) = self.render_operation_banner(snap, &tokens, cx) {
+            if (!focus_mode
+                || snap.duplicate_preview.is_some()
+                || snap.pending_split_confirm_bytes.is_some())
+                && let Some(banner) = self.render_operation_banner(snap, &tokens, cx)
+            {
                 body = body.child(banner);
             }
         }
@@ -8287,7 +8292,7 @@ fn open_quarry_window(
     if let Ok(handle) = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(860.), px(500.))),
+            window_min_size: Some(size(px(MIN_WINDOW_WIDTH_PX), px(MIN_WINDOW_HEIGHT_PX))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Quarry".into()),
                 ..Default::default()

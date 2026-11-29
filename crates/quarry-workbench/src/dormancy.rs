@@ -1487,6 +1487,10 @@ impl WorkbenchScheduler {
                         !slot.tab.document_writing()
                             && slot.tab.document.as_ref().is_some_and(|doc| {
                                 !doc.is_dirty()
+                                    && doc.cell_edit.is_none()
+                                    && doc.header_edit.is_none()
+                                    && doc.edit_history.undo.is_empty()
+                                    && doc.edit_history.redo.is_empty()
                                     && doc.save_job.is_none()
                                     && doc.export_job.is_none()
                                     && doc.structural_job.is_none()

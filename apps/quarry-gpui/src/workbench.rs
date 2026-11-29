@@ -111,6 +111,7 @@ pub struct DocumentSnapshot {
     pub frozen_header_row_count: usize,
     pub encoding: Encoding,
     pub headers: Vec<String>,
+    pub column_order: Vec<usize>,
     pub shown_columns: Vec<usize>,
     pub pinned_columns: Vec<usize>,
     pub total_rows: u64,
@@ -1791,6 +1792,7 @@ impl WorkbenchController {
             frozen_header_row_count: doc.frozen_header_row_count(),
             encoding: doc.session.encoding(),
             headers,
+            column_order: doc.columns.order.clone(),
             shown_columns: doc.columns.visible.clone(),
             pinned_columns: doc.columns.pinned.clone(),
             total_rows: doc.available_data_rows(),
@@ -2368,6 +2370,47 @@ impl WorkbenchController {
         let _ = self.scheduler.sync_fd_leases();
         cx.notify();
         Ok(())
+    }
+
+    /// Applies explicit underlying column order and per-column visibility from the Columns panel
+    /// without absorbing view-only pin ordering into `doc.columns.order`.
+    pub fn set_active_column_layout(
+        &mut self,
+        window: WindowId,
+        order: Vec<usize>,
+        shown: Vec<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(doc) = self.active_document_mut(window) {
+            let total = doc.columns.hidden.len();
+            let mut seen = vec![false; total];
+            let mut next_order = Vec::with_capacity(total);
+            for col in order {
+                if col < total && !seen[col] {
+                    seen[col] = true;
+                    next_order.push(col);
+                }
+            }
+            for &col in &doc.columns.order {
+                if col < total && !seen[col] {
+                    seen[col] = true;
+                    next_order.push(col);
+                }
+            }
+            let mut is_shown = vec![true; total];
+            for (col, flag) in is_shown.iter_mut().enumerate() {
+                if let Some(&visible) = shown.get(col) {
+                    *flag = visible;
+                }
+            }
+            doc.columns.order = next_order;
+            doc.columns.hidden = is_shown.iter().map(|&flag| !flag).collect();
+            doc.columns.shown = is_shown.iter().filter(|&&flag| flag).count();
+            doc.columns.refresh();
+            doc.bump_view_revision();
+            doc.clear_hidden_selection();
+            cx.notify();
+        }
     }
 
     pub fn set_active_shown_columns(

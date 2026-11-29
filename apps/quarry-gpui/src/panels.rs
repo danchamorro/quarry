@@ -21,7 +21,7 @@ use crate::menus::{encoding_from_label, encoding_index, encoding_label};
 use crate::workbench::{BookmarkListEntry, DocumentSnapshot};
 
 pub enum PanelEvent {
-    Columns(Vec<usize>),
+    Columns { order: Vec<usize>, shown: Vec<bool> },
     ResetColumns,
     TogglePinColumn(usize, bool),
     UnpinAllColumns,
@@ -450,9 +450,16 @@ impl Panels {
                     *flag = true;
                 }
             }
-            self.order = info.shown_columns.clone();
+            let mut seen = vec![false; self.headers.len()];
+            self.order = Vec::with_capacity(self.headers.len());
+            for &source in &info.column_order {
+                if source < self.headers.len() && !seen[source] {
+                    seen[source] = true;
+                    self.order.push(source);
+                }
+            }
             self.order
-                .extend((0..self.headers.len()).filter(|&source| !is_shown[source]));
+                .extend((0..self.headers.len()).filter(|&source| !seen[source]));
             self.shown = is_shown;
             self.search
                 .update(cx, |state, cx| state.set_value("", window, cx));
@@ -463,27 +470,23 @@ impl Panels {
             self.last_synced_filter = None;
             self.add_rule(window, cx);
         }
-        if !self
-            .order
-            .iter()
-            .copied()
-            .filter(|source| self.shown.get(*source).copied().unwrap_or(false))
-            .eq(info.shown_columns.iter().copied())
-        {
-            let mut is_shown = vec![false; self.headers.len()];
-            for &source in &info.shown_columns {
-                if let Some(flag) = is_shown.get_mut(source) {
-                    *flag = true;
-                }
+        let mut is_shown = vec![false; self.headers.len()];
+        for &source in &info.shown_columns {
+            if let Some(flag) = is_shown.get_mut(source) {
+                *flag = true;
             }
-            let hidden = self
-                .order
-                .iter()
-                .copied()
-                .filter(|&source| !is_shown.get(source).copied().unwrap_or(false))
-                .collect::<Vec<_>>();
-            self.order = info.shown_columns.clone();
-            self.order.extend(hidden);
+        }
+        let mut desired_order = Vec::with_capacity(self.headers.len());
+        let mut seen = vec![false; self.headers.len()];
+        for &source in &info.column_order {
+            if source < self.headers.len() && !seen[source] {
+                seen[source] = true;
+                desired_order.push(source);
+            }
+        }
+        desired_order.extend((0..self.headers.len()).filter(|&source| !seen[source]));
+        if self.order != desired_order || self.shown != is_shown {
+            self.order = desired_order;
             self.shown = is_shown;
             self.refresh_matches(cx);
         }
@@ -599,13 +602,10 @@ impl Panels {
     }
 
     fn emit_columns(&mut self, cx: &mut Context<Self>) {
-        cx.emit(PanelEvent::Columns(
-            self.order
-                .iter()
-                .copied()
-                .filter(|source| self.shown.get(*source).copied().unwrap_or(false))
-                .collect(),
-        ));
+        cx.emit(PanelEvent::Columns {
+            order: self.order.clone(),
+            shown: self.shown.clone(),
+        });
         self.refresh_matches(cx);
         cx.notify();
     }

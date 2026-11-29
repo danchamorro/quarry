@@ -8375,19 +8375,70 @@ async fn pinned_columns_cap_unpin_on_hide_structural_remap_and_jump_across_col_6
     })
     .unwrap();
 
-    // 3. Hiding a pinned column auto-unpins it.
+    // 3. Hiding an unpinned column via Columns panel layout keeps pin order separate from
+    //    underlying column order (so Unpin All & Save never promote pinned columns ahead of
+    //    earlier columns), and hiding a pinned column auto-unpins it.
     cx.update_window(win.into(), |_, window, cx| {
         let snap = view.read(cx).snapshot(cx).unwrap();
-        let without_col_2: Vec<usize> = snap
-            .shown_columns
-            .into_iter()
-            .filter(|&col| col != 2)
-            .collect();
+        // Verify viewport-derived scrolling range finds the last column even when very wide.
+        let table = view.read(cx).table.clone();
+        table.update(cx, |table, cx| {
+            let mut table_widths = Vec::with_capacity(snap.shown_columns.len() + 1);
+            table_widths.push(px(table.delegate().gutter_width_px(cx)));
+            for &src in &snap.shown_columns {
+                table_widths.push(px(table.delegate().width_for_source_col(src)));
+            }
+            if let Some(last_w) = table_widths.last_mut() {
+                *last_w = px(900.0);
+            }
+            table.delegate_mut().set_widths(&table_widths, cx);
+            let vp_w = px(500.0);
+            let total_scroll_w: f32 = snap
+                .shown_columns
+                .iter()
+                .skip(snap.pinned_columns.len())
+                .map(|&src| table.delegate().width_for_source_col(src))
+                .sum();
+            let far_right = px(-(total_scroll_w - 500.0).max(0.0));
+            let derived = table
+                .delegate()
+                .scrolling_columns_for_viewport(far_right, vp_w, cx);
+            let last_scroll_ix = snap.shown_columns.len() - snap.pinned_columns.len() - 1;
+            assert!(
+                derived.contains(&last_scroll_ix),
+                "scrolling_columns_for_viewport must include wide final column {last_scroll_ix}, got {derived:?}"
+            );
+            assert!(
+                derived.len()
+                    <= quarry_workbench::MAX_VISIBLE_COLUMNS_BUDGET
+                        - snap.pinned_columns.len()
+            );
+            table.delegate_mut().reset_widths();
+        });
+
+        let mut shown_flags = vec![true; snap.headers.len()];
+        shown_flags[1] = false; // hide unpinned col 1 while col 2 is pinned
+        let order_before = snap.column_order.clone();
         controller.update(cx, |c, cx| {
-            c.set_active_shown_columns(win_id, without_col_2, cx);
+            c.set_active_column_layout(win_id, order_before.clone(), shown_flags.clone(), cx);
+        });
+        window.render_frame(cx);
+        let after_hide_unpinned = view.read(cx).snapshot(cx).unwrap();
+        assert_eq!(
+            after_hide_unpinned.column_order, order_before,
+            "hiding an unpinned column via Columns panel must not promote pin order into column_order"
+        );
+        assert_eq!(after_hide_unpinned.pinned_columns[0], 2);
+
+        // Re-show col 1 and hide pinned col 2 via Columns panel layout -> auto-unpins col 2 without reordering.
+        shown_flags[1] = true;
+        shown_flags[2] = false;
+        controller.update(cx, |c, cx| {
+            c.set_active_column_layout(win_id, order_before.clone(), shown_flags, cx);
         });
         window.render_frame(cx);
         let updated = view.read(cx).snapshot(cx).unwrap();
+        assert_eq!(updated.column_order, order_before);
         assert!(!updated.pinned_columns.contains(&2));
         assert_eq!(updated.pinned_columns, vec![0, 5, 10, 12, 15, 20, 25]);
     })
@@ -8600,12 +8651,18 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
     let window_id = cx.update(|cx| controller.update(cx, |c, _| c.allocate_window()));
     let mut view_slot = None;
     let controller_clone = controller.clone();
-    let win = cx.open_window(size(px(860.), px(540.)), |window, cx| {
-        let quarry =
-            cx.new(|cx| QuarryWindow::new(window_id, controller_clone.clone(), window, cx));
-        view_slot = Some(quarry.clone());
-        Root::new(quarry, window, cx)
-    });
+    let win = cx.open_window(
+        size(
+            px(crate::MIN_WINDOW_WIDTH_PX),
+            px(crate::MIN_WINDOW_HEIGHT_PX),
+        ),
+        |window, cx| {
+            let quarry =
+                cx.new(|cx| QuarryWindow::new(window_id, controller_clone.clone(), window, cx));
+            view_slot = Some(quarry.clone());
+            Root::new(quarry, window, cx)
+        },
+    );
     let view = view_slot.unwrap();
     cx.update(|cx| {
         controller.update(cx, |c, _| c.register_window_handle(window_id, win));

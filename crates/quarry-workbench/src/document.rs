@@ -4654,10 +4654,17 @@ impl Document {
                     .flatten();
                 if let Some(ref upgraded) = upgraded
                     && upgraded.data_start_row() != self.data_start
-                    && self
+                    && (self
                         .cell_edits
                         .keys()
                         .any(|&(row, _)| row < upgraded.data_start_row())
+                        || self
+                            .cell_edit
+                            .as_ref()
+                            .is_some_and(|edit| edit.row < upgraded.data_start_row())
+                        || self
+                            .edit_history
+                            .has_cell_edit_below(upgraded.data_start_row()))
                 {
                     boundary_changed = true;
                 } else if let Some(upgraded) = upgraded {
@@ -4776,13 +4783,20 @@ impl Document {
                 }
                 if boundary_changed {
                     self.pending_verified_reopen = Some(bounds);
-                    self.section_verify_status = Some(if self.is_dirty() {
-                        "Verified boundaries shifted. Save your draft as a new file first, or reopen at the verified bounds."
-                            .into()
-                    } else {
-                        "Verified boundaries shifted. Ready to reopen at exact record boundaries."
-                            .into()
-                    });
+                    self.section_verify_status = Some(
+                        if self.is_dirty()
+                            || self.cell_edit.is_some()
+                            || self.header_edit.is_some()
+                            || !self.edit_history.undo.is_empty()
+                            || !self.edit_history.redo.is_empty()
+                        {
+                            "Verified boundaries shifted. Save your draft as a new file first, or reopen at the verified bounds."
+                                .into()
+                        } else {
+                            "Verified boundaries shifted. Ready to reopen at exact record boundaries."
+                                .into()
+                        },
+                    );
                 }
                 Some(Ok(VerifyBoundaryOutcome::Verified {
                     bounds,
@@ -10048,7 +10062,7 @@ mod tests {
 
         // 2. If the user edited local row 0 before verification revealed it lies in the frozen band,
         // verification must not drop or orphan the edit; it must surface pending_verified_reopen.
-        let mut dirty_doc = Document::prepare_section(&path, window, section_opts).unwrap();
+        let mut dirty_doc = Document::prepare_section(&path, window, section_opts.clone()).unwrap();
         dirty_doc.start_indexing().unwrap();
         while !dirty_doc.progress.done {
             assert!(Instant::now() < deadline);
@@ -10078,5 +10092,75 @@ mod tests {
             dirty_doc.cell_edits.get(&(0, 1)).map(|v| v.as_slice()),
             Some(b"2027".as_slice())
         );
+
+        // 3. An active inline draft on local row 0 (not yet committed to cell_edits) must be
+        // retained and require explicit reopen rather than being cleared.
+        let mut draft_doc = Document::prepare_section(&path, window, section_opts.clone()).unwrap();
+        draft_doc.start_indexing().unwrap();
+        while !draft_doc.progress.done {
+            assert!(Instant::now() < deadline);
+            draft_doc.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        draft_doc.begin_cell_edit(0, 1, b"2026".to_vec()).unwrap();
+        draft_doc.cell_edit.as_mut().unwrap().draft = "2028_draft".into();
+        draft_doc.start_verify_section_boundary(None).unwrap();
+        let draft_outcome = loop {
+            assert!(Instant::now() < deadline);
+            if let Some(res) = draft_doc.poll_section_verify() {
+                break res.unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(matches!(
+            draft_outcome,
+            VerifyBoundaryOutcome::Verified {
+                boundary_changed: true,
+                ..
+            }
+        ));
+        assert!(draft_doc.pending_verified_reopen.is_some());
+        assert_eq!(draft_doc.data_start, 0);
+        assert_eq!(
+            draft_doc
+                .cell_edit
+                .as_ref()
+                .map(|e| (e.row, e.column, e.draft.as_str())),
+            Some((0, 1, "2028_draft"))
+        );
+
+        // 4. An undone edit on local row 0 retained in Redo must also block in-place adoption so
+        // Redo can never recreate a data edit on a newly frozen row.
+        let mut redo_doc = Document::prepare_section(&path, window, section_opts).unwrap();
+        redo_doc.start_indexing().unwrap();
+        while !redo_doc.progress.done {
+            assert!(Instant::now() < deadline);
+            redo_doc.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        redo_doc.record_value_edit(EditTarget::Cell(0, 1), Some(b"2029".to_vec()));
+        let undone = redo_doc.edit_history.undo.pop_back().unwrap();
+        redo_doc.set_edit_value(undone.target, undone.before.clone());
+        redo_doc.edit_history.redo.push(undone);
+        assert!(!redo_doc.is_dirty());
+        assert!(redo_doc.edit_history.has_cell_edit_below(2));
+        redo_doc.start_verify_section_boundary(None).unwrap();
+        let redo_outcome = loop {
+            assert!(Instant::now() < deadline);
+            if let Some(res) = redo_doc.poll_section_verify() {
+                break res.unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(matches!(
+            redo_outcome,
+            VerifyBoundaryOutcome::Verified {
+                boundary_changed: true,
+                ..
+            }
+        ));
+        assert!(redo_doc.pending_verified_reopen.is_some());
+        assert_eq!(redo_doc.data_start, 0);
+        assert!(!redo_doc.edit_history.redo.is_empty());
     }
 }
