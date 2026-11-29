@@ -3,7 +3,7 @@
 This guide explains how to open, inspect, edit, filter, reshape, sort, slice, bookmark, and save
 delimited files in the Quarry desktop app on **macOS** and **Linux / Omarchy**.
 
-This guide follows `main`. For a downloaded build, use the same tag in GitHub’s branch selector. The Query Bar, Command Palette, Cell Inspector, and Smart Copy were added after v0.2.0-beta.3.
+This guide follows `main`. For a downloaded build, use the matching release tag in GitHub’s branch selector.
 
 ## Contents
 

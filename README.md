@@ -25,11 +25,11 @@ Quarry opens, searches, filters, cleans, sorts, deduplicates, joins, splices, an
 
 ## Download & Install
 
-Prebuilt releases for **macOS (Apple Silicon)** and **Linux / Omarchy (`x86_64` & `arm64`)** are available on [GitHub Releases](https://github.com/danchamorro/quarry/releases) (latest: **[v0.2.0-beta.3](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.3)**)—no Rust toolchain required. Save open work and quit Quarry before updating an existing installation.
+Prebuilt releases for **macOS (Apple Silicon)** and **Linux / Omarchy (`x86_64` & `arm64`)** are available on [GitHub Releases](https://github.com/danchamorro/quarry/releases) (latest: **[v0.2.0-beta.4](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.4)**)—no Rust toolchain required. Save open work and quit Quarry before updating an existing installation.
 
 ### macOS (Apple Silicon)
 
-1. Download **`Quarry-v0.2.0-beta.3-macos-arm64.dmg`** (or `.zip`) from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.3).
+1. Download **`Quarry-v0.2.0-beta.4-macos-arm64.dmg`** (or `.zip`) from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.4).
 2. Open the `.dmg` and drag **Quarry** into **Applications** (or if you downloaded the `.zip`, extract it and move `Quarry.app` into **Applications**).
 3. Launch **Quarry**—official releases are Developer ID signed, Apple-notarized, and stapled.
 
@@ -43,12 +43,12 @@ Use `\.zip$` for the ZIP archive, and continue when the downloaded filename is r
 
 ### Linux & Omarchy (`x86_64` & `arm64`)
 
-1. Download **`Quarry-v0.2.0-beta.3-linux-x86_64.tar.gz`** (most desktops/laptops) or **`Quarry-v0.2.0-beta.3-linux-arm64.tar.gz`** along with its matching `SHA256SUMS-linux-*.txt` from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.3).
+1. Download **`Quarry-v0.2.0-beta.4-linux-x86_64.tar.gz`** (most desktops/laptops) or **`Quarry-v0.2.0-beta.4-linux-arm64.tar.gz`** along with its matching `SHA256SUMS-linux-*.txt` from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.4).
 2. From the directory containing the downloaded files, verify, extract, and run the included user installer (no `sudo` required):
 
 ```bash
 ARCH="x86_64" # or "arm64"
-ARCHIVE="Quarry-v0.2.0-beta.3-linux-${ARCH}.tar.gz"
+ARCHIVE="Quarry-v0.2.0-beta.4-linux-${ARCH}.tar.gz"
 awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
   tar -xzf "$ARCHIVE" &&
   cd "${ARCHIVE%.tar.gz}" &&
@@ -93,7 +93,7 @@ See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for Wayland/Hyprland,
 | Area | Capabilities on `main` |
 |---|---|
 | **Desktop & Platforms** | Native GPU-rendered Rust app (`apps/quarry-gpui`) for **macOS** and **Linux / Omarchy** (native Wayland / Hyprland, crisp fractional scaling, XDG portals, AccessKit accessibility on macOS and Linux AT-SPI). |
-| **Themes & Typography** | Built-in **Light**, WCAG AA **Dark**, **System**, and hardened live **Omarchy** theme sync (`View → Theme`). Right-aligned OpenType `tnum` tabular numeric columns, adaptive word wrap, and configurable `Show All Whitespace` inspection. |
+| **Themes, Grid & Typography** | Built-in **Light**, WCAG AA **Dark**, **System**, hardened live **Omarchy** theme sync, and local **Custom TOML Themes** (`View → Theme → Custom Themes…`, validated against WCAG AA `>= 4.5:1`). Full horizontal/vertical grid lines, left-pinned columns (up to 8), frozen multi-row header bands (up to 16), opt-in **Semantic Value Tinting**, **Focus Mode** (`>= 95%` data viewport), right-aligned OpenType `tnum` tabular numeric columns, adaptive word wrap, and `Show All Whitespace` inspection. |
 | **Multi-Window & Scale** | Single-process multi-window workbench supporting **up to 200 open tabs** with automatic idle-tab dormancy (preserving edits on dirty tabs under explicit overlay/scratch caps) and an internal `< 128` open-file-descriptor reservation budget. |
 | **Engine & Indexing** | Parallel positional `pread`/`seek_read` I/O (no `mmap` on user source files, preventing `SIGBUS` on external truncation), 64-byte SIMD (Apple Silicon NEON / x86_64 AVX2) structural indexing, and an optional privacy-preserving **persistent sidecar index cache** (owner-only `0700`/`0600`, stores file identity metadata, offsets, and hashes—never filenames or cell text). |
 | **Large-File Control, Sections & Live Watch** | **Pause / Resume Indexing** without blocking background threads, a **Live Resource HUD** (`phys_footprint` / `VmRSS` and per-volume free disk), **Open Section…** (`Bytes`–`TiB`, verified on a 20 TiB sparse file) with outward line-boundary snapping, `Verified` vs `Speculative` trust badges, **Verify Section Boundary**, **Save Section As New File**, `Verified`-only **Guarded Section Splice-Save** (APFS CoW / Linux `FICLONE` with streaming fallback), and opt-in **Live Watch Mode** (`Cmd/Ctrl+Shift+L`) to stream appended rows from active writers. |
@@ -104,7 +104,7 @@ See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for Wayland/Hyprland,
 | **Out-of-Core Transforms** | Adaptive **300 MB** in-RAM fast path with automatic bounded out-of-core disk spilling and a persisted scratch directory (`File → Temporary Storage…`). Stable multi-column **Sort** (1–16 levels: Text, exact Number, Natural, Date / time, Character count, Word count, Shuffle, Reverse), **Find & Remove Duplicates** (selected columns or whole rows), **Clean Selected Columns** (Trim, Collapse spaces, Uppercase, Lowercase, Fill empty), **Split**, **Combine**, **Move**, **Insert**, and **Delete** rows or columns. |
 | **Multi-File & Formats** | **Combine Files…** (exact-schema streaming append), **Join Files…** (Inner, Left, Right, Full with preview and partitioned multi-threaded hash-join + sort-merge skew fallback), direct read-only **`.csv.gz`** reading, and **UTF-8**, **UTF-16 LE/BE**, **Windows-1252**, and **ISO-8859-1** encodings. |
 
-> **Note on `v0.2.0-beta.3` vs `main`:** The inline Query Bar, regex & `--where` expressions, keyboard-first grid cursor, Vim motions, Command Palette, Cell Inspector, Hover-to-Peek, rectangular selection, and Smart Copy landed on `main` after `v0.2.0-beta.3`. See the [User Guide](docs/USER_GUIDE.md) for `main` or the [guide at the beta.3 tag](https://github.com/danchamorro/quarry/blob/v0.2.0-beta.3/docs/USER_GUIDE.md) for the packaged beta.
+> **Note:** All capabilities listed above are included in **[v0.2.0-beta.4](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.4)**. See the [User Guide](docs/USER_GUIDE.md) for usage details.
 
 ---
 
