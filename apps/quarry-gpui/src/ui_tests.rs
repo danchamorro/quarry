@@ -9144,6 +9144,8 @@ async fn custom_toml_themes_apply_persist_import_and_fallback_on_low_contrast(
 async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_errors(
     cx: &mut TestAppContext,
 ) {
+    use gpui_kit::Action as _;
+
     let dir = tempfile::tempdir().unwrap();
     let keymap_path = dir.path().join("quarry/keymap.toml");
     let sample_csv = dir.path().join("keymap_test.csv");
