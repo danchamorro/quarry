@@ -9217,7 +9217,7 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
         });
         window.render_frame(cx);
         assert!(view.read(cx).editing);
-        window.close_dialog(cx);
+        window.close_all_dialogs(cx);
         window.render_frame(cx);
     })
     .unwrap();
@@ -9275,7 +9275,7 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
             ),
             Some(None)
         );
-        window.close_dialog(cx);
+        window.close_all_dialogs(cx);
         window.render_frame(cx);
     })
     .unwrap();
@@ -9335,7 +9335,7 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
                 .keymap_warning()
                 .is_some_and(|w| w.contains("text inputs"))
         );
-        window.close_dialog(cx);
+        window.close_all_dialogs(cx);
         window.render_frame(cx);
     })
     .unwrap();
@@ -9362,7 +9362,7 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
         );
         assert!(has_action_key(cx, palette_action_name, "k"));
         assert!(!has_action_key(cx, palette_action_name, "p"));
-        window.close_dialog(cx);
+        window.close_all_dialogs(cx);
         window.render_frame(cx);
     })
     .unwrap();
