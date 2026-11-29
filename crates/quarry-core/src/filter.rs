@@ -20,7 +20,10 @@ use crate::encoding::RecordScanner;
 use crate::export::source_matches_stamp;
 use crate::pool::{JobExecutor, JobPriority, engine_pool, resolve_worker_count};
 use crate::positional_io::{advise_readahead, read_at_exact_or_eof};
-use crate::regex_match::{MAX_FILTER_REGEX_PREDICATES, compile_bounded_regex};
+use crate::regex_match::{
+    MAX_FILTER_REGEX_PREDICATES, ParallelWorkerPool, compile_bounded_regex,
+    compile_bounded_regex_with_limits,
+};
 use crate::sort::numeric_key;
 use crate::source_stamp::SourceStamp;
 use crate::{
@@ -1538,11 +1541,11 @@ pub(crate) fn validate_query(query: &FilterQuery) -> Result<(), QuarryError> {
 }
 
 pub(crate) enum PredicateMatcher {
-    Text(Box<ByteMatcher>),
+    Text(Arc<ByteMatcher>),
     Regex(regex::bytes::Regex),
     Numeric {
-        lower: Vec<u8>,
-        upper: Option<Vec<u8>>,
+        lower: Arc<[u8]>,
+        upper: Option<Arc<[u8]>>,
     },
 }
 
@@ -1588,7 +1591,7 @@ pub(crate) fn compile_matchers(query: &FilterQuery) -> Result<Vec<PredicateMatch
                 if predicate.operator == FilterOperator::Contains && predicate.value.is_empty() {
                     return Err(invalid("contains filter value must not be empty"));
                 }
-                return Ok(PredicateMatcher::Text(Box::new(ByteMatcher::new(
+                return Ok(PredicateMatcher::Text(Arc::new(ByteMatcher::new(
                     &predicate.value,
                     query.case_sensitivity,
                 ))));
@@ -1614,13 +1617,70 @@ pub(crate) fn compile_matchers(query: &FilterQuery) -> Result<Vec<PredicateMatch
                 if lower > key {
                     return Err(invalid("Between lower bound must be less than or equal to its upper bound"));
                 }
-                Some(key)
+                Some(Arc::<[u8]>::from(key))
             } else {
                 None
             };
-            Ok(PredicateMatcher::Numeric { lower, upper })
+            Ok(PredicateMatcher::Numeric {
+                lower: Arc::<[u8]>::from(lower),
+                upper,
+            })
         })
         .collect()
+}
+
+/// Builds a worker-local matcher vector that shares all immutable `Text` and `Numeric` matchers
+/// by `Arc` and recompiles only `Regex` predicates under the split per-worker regex limits.
+fn build_worker_matchers_sharing_non_regex(
+    query: &FilterQuery,
+    shared: &[PredicateMatcher],
+    size_limit: usize,
+    dfa_size_limit: usize,
+) -> Option<Vec<PredicateMatcher>> {
+    let mut out = Vec::with_capacity(shared.len());
+    for (predicate, matcher) in query.predicates.iter().zip(shared.iter()) {
+        match matcher {
+            PredicateMatcher::Text(text) => out.push(PredicateMatcher::Text(Arc::clone(text))),
+            PredicateMatcher::Numeric { lower, upper } => out.push(PredicateMatcher::Numeric {
+                lower: Arc::clone(lower),
+                upper: upper.as_ref().map(Arc::clone),
+            }),
+            PredicateMatcher::Regex(_) => {
+                let compiled = compile_bounded_regex_with_limits(
+                    &predicate.value,
+                    query.case_sensitivity,
+                    size_limit,
+                    dfa_size_limit,
+                )
+                .ok()?;
+                out.push(PredicateMatcher::Regex(compiled));
+            }
+        }
+    }
+    Some(out)
+}
+
+pub(crate) fn build_parallel_matcher_pool(
+    query: &FilterQuery,
+    shared: Arc<Vec<PredicateMatcher>>,
+    effective_workers: usize,
+) -> Arc<ParallelWorkerPool<Vec<PredicateMatcher>>> {
+    let has_regex = shared
+        .iter()
+        .any(|matcher| matches!(matcher, PredicateMatcher::Regex(_)));
+    if !has_regex || effective_workers <= 1 {
+        return ParallelWorkerPool::new_shared(shared);
+    }
+    let owned_query = query.clone();
+    let shared_for_builder = Arc::clone(&shared);
+    ParallelWorkerPool::new_with_workers(shared, effective_workers, move |size_limit, dfa_limit| {
+        build_worker_matchers_sharing_non_regex(
+            &owned_query,
+            &shared_for_builder,
+            size_limit,
+            dfa_limit,
+        )
+    })
 }
 
 impl PredicateMatcher {
@@ -1648,13 +1708,15 @@ impl PredicateMatcher {
                 else {
                     return false;
                 };
+                let value = value.as_slice();
                 match operator {
-                    FilterOperator::GreaterThan => value > lower,
-                    FilterOperator::GreaterThanOrEqual => value >= lower,
-                    FilterOperator::LessThan => value < lower,
-                    FilterOperator::LessThanOrEqual => value <= lower,
+                    FilterOperator::GreaterThan => value > lower.as_ref(),
+                    FilterOperator::GreaterThanOrEqual => value >= lower.as_ref(),
+                    FilterOperator::LessThan => value < lower.as_ref(),
+                    FilterOperator::LessThanOrEqual => value <= lower.as_ref(),
                     FilterOperator::Between => {
-                        value >= lower && upper.as_ref().is_some_and(|upper| value <= upper)
+                        value >= lower.as_ref()
+                            && upper.as_ref().is_some_and(|upper| value <= upper.as_ref())
                     }
                     _ => unreachable!("text operators compile to text matchers"),
                 }
@@ -2926,6 +2988,7 @@ fn run_parallel_filter(
     let pool = engine_pool();
     let executor = JobExecutor::new(pool, JobPriority::Foreground, effective_workers)?;
     let effective_workers = executor.effective_workers();
+    let matcher_pool = build_parallel_matcher_pool(query, Arc::clone(&matchers), effective_workers);
 
     let stop_flag = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel::<Result<FilterChunkResult, QuarryError>>();
@@ -3137,7 +3200,7 @@ fn run_parallel_filter(
 
             let worker_file = Arc::clone(&file);
             let worker_query = Arc::clone(&query_arc);
-            let worker_matchers = Arc::clone(&matchers);
+            let worker_matcher_pool = Arc::clone(&matcher_pool);
             let worker_groups = Arc::clone(&groups);
             let worker_stop = Arc::clone(&stop_flag);
             let worker_tx = tx.clone();
@@ -3146,6 +3209,7 @@ fn run_parallel_filter(
 
             if !executor.spawn(&shared.cancel_requested, move || {
                 let _budget = budget_guard;
+                let worker_matchers = worker_matcher_pool.checkout();
                 let res = scan_filter_chunk_worker(
                     id,
                     start,
@@ -3166,6 +3230,7 @@ fn run_parallel_filter(
                     #[cfg(test)]
                     delay_zero,
                 );
+                drop(worker_matchers);
                 drop(_budget);
                 if let Some(res) = res {
                     let _ = worker_tx.send(res);
@@ -5252,5 +5317,71 @@ mod tests {
             ]
         );
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn parallel_matcher_pool_shares_non_regex_predicates_by_arc() {
+        use super::{PredicateMatcher, build_parallel_matcher_pool, compile_matchers};
+
+        let query = FilterQuery {
+            predicates: vec![
+                FilterPredicate {
+                    column: 0,
+                    operator: FilterOperator::Contains,
+                    value: b"literal-needle".to_vec(),
+                    upper_bound: None,
+                },
+                FilterPredicate {
+                    column: 1,
+                    operator: FilterOperator::Between,
+                    value: b"10".to_vec(),
+                    upper_bound: Some(b"250".to_vec()),
+                },
+                FilterPredicate {
+                    column: 2,
+                    operator: FilterOperator::Regex,
+                    value: b"^Show HN:".to_vec(),
+                    upper_bound: None,
+                },
+            ],
+            case_sensitivity: CaseSensitivity::Sensitive,
+        };
+        let shared = Arc::new(compile_matchers(&query).unwrap());
+        let pool = build_parallel_matcher_pool(&query, Arc::clone(&shared), 4);
+        let worker_matchers = pool.checkout();
+        assert!(!Arc::ptr_eq(&worker_matchers, &shared));
+
+        match (&shared[0], &worker_matchers[0]) {
+            (PredicateMatcher::Text(a), PredicateMatcher::Text(b)) => {
+                assert!(
+                    Arc::ptr_eq(a, b),
+                    "literal ByteMatcher must be shared across workers"
+                );
+            }
+            _ => panic!("expected Text matchers at index 0"),
+        }
+        match (&shared[1], &worker_matchers[1]) {
+            (
+                PredicateMatcher::Numeric {
+                    lower: la,
+                    upper: ua,
+                },
+                PredicateMatcher::Numeric {
+                    lower: lb,
+                    upper: ub,
+                },
+            ) => {
+                assert!(
+                    Arc::ptr_eq(la, lb),
+                    "numeric lower bound must be shared across workers"
+                );
+                assert!(
+                    Arc::ptr_eq(ua.as_ref().unwrap(), ub.as_ref().unwrap()),
+                    "numeric upper bound must be shared across workers"
+                );
+            }
+            _ => panic!("expected Numeric matchers at index 1"),
+        }
+        assert!(matches!(&worker_matchers[2], PredicateMatcher::Regex(_)));
     }
 }

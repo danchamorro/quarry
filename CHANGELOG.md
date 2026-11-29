@@ -13,6 +13,7 @@ GitHub pull requests.
 
 ### Added
 
+- Added the interactive exploration, regex, Hover-to-Peek, and Cell Inspector verification report (`docs/benchmarks/2026-11-29-phase6-exploration-benchmarks.md`), benchmark harness, and public-dataset Python oracle verification script (`scripts/verify-phase6-oracles.py`). (#TBD)
 - Added local **Keybindings…** customization (**View → Keybindings…** and Command Palette `Keybindings: Customize Keymap…`) backed by `$XDG_CONFIG_HOME/quarry/keymap.toml` (when absolute) or `~/.config/quarry/keymap.toml` (and `%APPDATA%\quarry\keymap.toml` on Windows), with sample creation, live **Reload**, synchronized native menus and Command Palette hints, and dynamic Focus Mode and empty-window shortcut labels. Documented in `docs/USER_GUIDE.md`. (#252)
 - Enforced strict non-symlink directory and file containment, a 64 KiB file size cap, OS-reserved and text-input shortcut protection, and duplicate-chord conflict detection—falling back cleanly to platform defaults with an actionable warning whenever `keymap.toml` is malformed or conflicting. (#252)
 - Added local **Custom Themes…** support (**View → Theme → Custom Themes…** and Command Palette `Theme: Custom Themes…`) for loading, creating a sample (`tokyo-night.toml`), importing, and switching `.toml` color palettes from `$XDG_CONFIG_HOME/quarry/themes/` (when absolute) or `~/.config/quarry/themes/` (and `%APPDATA%\quarry\themes\` on Windows) with persisted theme selection and checked menu state. Documented in `docs/DESIGN.md` and `docs/USER_GUIDE.md`. (#250)
@@ -21,6 +22,7 @@ GitHub pull requests.
 
 ### Changed
 
+- Eliminated cross-thread cache-pool contention during parallel regex filtering, filtered export, and regex search by giving each worker thread a bounded, thread-pinned matcher copy while sharing immutable literal and numeric predicates, delivering a `2.69×–3.72×` speedup on multi-million-row short-field regex scans while staying within strict compiled-regex memory limits. (#TBD)
 - Published the `v0.2.0-beta.4` pre-release and updated **Download & Install** links, asset filenames, and capability summaries in `README.md`, `docs/LINUX_AND_OMARCHY.md`, and `docs/USER_GUIDE.md` to point to `v0.2.0-beta.4`. (#251)
 
 ## [2026-11-28]
