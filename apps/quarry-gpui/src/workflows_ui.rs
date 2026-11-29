@@ -2754,8 +2754,6 @@ pub fn open_keybindings_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let initial = controller.update(cx, |c, cx| c.reload_keymap(cx));
-    on_keymap_applied(&initial, cx);
     let status_note: Entity<Option<String>> = cx.new(|_| None);
     let on_keymap_applied = std::rc::Rc::new(on_keymap_applied);
     let on_closed = std::rc::Rc::new(on_closed);

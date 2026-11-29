@@ -5852,12 +5852,18 @@ impl QuarryWindow {
         }
         self.set_editing(true, cx);
         self.panels.update(cx, |p, cx| p.close(window, cx));
+        let initial = self.controller.update(cx, |c, cx| c.reload_keymap(cx));
+        apply_keymap_bindings(&initial, cx);
+        self.sync_app_menus_force(cx);
         let view = cx.entity().downgrade();
         let on_keymap_applied = move |resolved: &quarry_workbench::ResolvedKeymap, cx: &mut App| {
             apply_keymap_bindings(resolved, cx);
-            if let Some(view) = view.upgrade() {
-                view.update(cx, |this, cx| this.sync_app_menus_force(cx));
-            }
+            let view = view.clone();
+            cx.defer(move |cx| {
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |this, cx| this.sync_app_menus_force(cx));
+                }
+            });
         };
         let on_closed = self.restore_grid_focus_callback(cx);
         workflows_ui::open_keybindings_dialog(
