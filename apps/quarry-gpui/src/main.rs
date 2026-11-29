@@ -7375,6 +7375,11 @@ impl QuarryWindow {
             .sum();
 
         let controller = self.controller.read(cx);
+        let pad_x = if controller.effective_word_wrap(self.window_id).is_active() {
+            grid::GRID_CELL_PAD_X_WRAP_PX
+        } else {
+            grid::GRID_CELL_PAD_X_SINGLE_PX
+        };
         let doc = controller.active_document(self.window_id)?;
 
         let mut rows_col = div()
@@ -7419,9 +7424,13 @@ impl QuarryWindow {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .px_2()
+                    .px(px(pad_x))
                     .border_r_1()
-                    .border_color(cx.theme().table_row_border)
+                    .border_color(if pinned_slice.is_empty() {
+                        cx.theme().border
+                    } else {
+                        cx.theme().table_row_border
+                    })
                     .text_size(px(11.))
                     .text_color(rgb(tokens.accent_text.to_rgb_hex()))
                     .child(format!("H{}", row_idx + 1)),
@@ -7442,7 +7451,7 @@ impl QuarryWindow {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .px_2()
+                    .px(px(pad_x))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -7487,7 +7496,7 @@ impl QuarryWindow {
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .px_2()
+                        .px(px(pad_x))
                         .border_r_1()
                         .border_color(cx.theme().table_row_border)
                         .overflow_hidden()
