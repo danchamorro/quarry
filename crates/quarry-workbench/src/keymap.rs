@@ -849,6 +849,7 @@ impl ResolvedKeymap {
     }
 }
 
+#[cfg(not(windows))]
 fn unix_config_dir(config_root: Option<PathBuf>, user_root: Option<PathBuf>) -> Option<PathBuf> {
     config_root
         .filter(|root| root.is_absolute())
@@ -1847,6 +1848,7 @@ command_palette = "primary-f"
         }
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn unix_config_dir_requires_absolute_xdg_config_home() {
         let home = PathBuf::from("/Users/alice");
