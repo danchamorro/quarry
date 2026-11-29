@@ -19,19 +19,28 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-/// Process-wide monotonic clipboard generation shared across all windows and clipboard writers
-/// so a slower background Smart Copy can never overwrite a newer explicit copy.
-static GLOBAL_CLIPBOARD_GENERATION: AtomicU64 = AtomicU64::new(1);
+/// App-wide monotonic clipboard generation shared across all windows and clipboard writers in
+/// the same GPUI `App` so a slower background Smart Copy can never overwrite a newer explicit
+/// copy, while parallel `#[gpui::test]` app contexts remain isolated.
+#[derive(Default)]
+struct AppClipboardGeneration(u64);
 
-pub(crate) fn bump_clipboard_generation() -> u64 {
-    GLOBAL_CLIPBOARD_GENERATION.fetch_add(1, Ordering::SeqCst) + 1
+impl gpui::Global for AppClipboardGeneration {}
+
+pub(crate) fn bump_clipboard_generation(cx: &mut App) -> u64 {
+    let next = cx
+        .try_global::<AppClipboardGeneration>()
+        .map_or(1, |g| g.0)
+        .wrapping_add(1);
+    cx.set_global(AppClipboardGeneration(next));
+    next
 }
 
-fn current_clipboard_generation() -> u64 {
-    GLOBAL_CLIPBOARD_GENERATION.load(Ordering::SeqCst)
+fn current_clipboard_generation(cx: &App) -> u64 {
+    cx.try_global::<AppClipboardGeneration>().map_or(1, |g| g.0)
 }
 
 /// Compact fingerprint of the current OS clipboard contents (without retaining payload bytes)
@@ -356,7 +365,7 @@ impl QuarryWindow {
                         }
                     }
                     CellInspectorEvent::CopyText { text, label } => {
-                        this.claim_clipboard_generation();
+                        this.claim_clipboard_generation(cx);
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                         this.set_message(AppMessage::status(*label), cx);
                     }
@@ -2499,11 +2508,11 @@ impl QuarryWindow {
         had
     }
 
-    /// Cancels any window-local copy and bumps the process-wide clipboard generation for an
+    /// Cancels any window-local copy and bumps the app-wide clipboard generation for an
     /// explicit clipboard write so older background copies in any window cannot overwrite it.
-    fn claim_clipboard_generation(&mut self) -> (u64, u64) {
+    fn claim_clipboard_generation(&mut self, cx: &mut App) -> (u64, u64) {
         self.cancel_active_copy();
-        let global_gen = bump_clipboard_generation();
+        let global_gen = bump_clipboard_generation(cx);
         (self.copy_generation, global_gen)
     }
 
@@ -2577,7 +2586,7 @@ impl QuarryWindow {
             match plan.execute(&cancel) {
                 Ok(output) => {
                     let status = output.status_message();
-                    bump_clipboard_generation();
+                    bump_clipboard_generation(cx);
                     cx.write_to_clipboard(ClipboardItem::new_string(output.text));
                     self.set_message(AppMessage::status(status), cx);
                 }
@@ -2589,7 +2598,7 @@ impl QuarryWindow {
             return;
         }
 
-        let (local_gen, global_gen) = self.claim_clipboard_generation();
+        let (local_gen, global_gen) = self.claim_clipboard_generation(cx);
         let initial_clipboard = clipboard_fingerprint(cx);
 
         let cancel = Arc::new(AtomicBool::new(false));
@@ -2621,7 +2630,7 @@ impl QuarryWindow {
                 }
                 this.active_copy_cancel = None;
                 this.active_copy_task = None;
-                if current_clipboard_generation() != global_gen
+                if current_clipboard_generation(cx) != global_gen
                     || clipboard_fingerprint(cx) != initial_clipboard
                 {
                     // Superseded by a newer copy in Quarry or another application; clear our
@@ -2741,7 +2750,7 @@ impl QuarryWindow {
             .copy_active_selection(self.window_id)
         {
             Ok(text) => {
-                bump_clipboard_generation();
+                bump_clipboard_generation(cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.set_message(
                     AppMessage::status(if is_row {
@@ -4362,7 +4371,7 @@ impl QuarryWindow {
                             .update(cx, |c, _| c.copy_row_active(this.window_id, source_row))
                         {
                             Ok(text) => {
-                                this.claim_clipboard_generation();
+                                this.claim_clipboard_generation(cx);
                                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                                 this.set_message(AppMessage::status("Copied row."), cx);
                             }
@@ -4480,7 +4489,7 @@ impl QuarryWindow {
                                 c.copy_cell_active(this.window_id, source_row, source_col)
                             }) {
                                 Ok(text) => {
-                                    this.claim_clipboard_generation();
+                                    this.claim_clipboard_generation(cx);
                                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                                     this.set_message(AppMessage::status("Copied cell."), cx);
                                 }
@@ -7558,11 +7567,11 @@ impl Render for QuarryWindow {
             .text_size(px(13.))
             .track_focus(&self.focus_handle)
             .key_context(QUARRY_KEY_CONTEXT)
-            .capture_action(cx.listener(|_, _: &InputCopy, _, _| {
-                bump_clipboard_generation();
+            .capture_action(cx.listener(|_, _: &InputCopy, _, cx| {
+                bump_clipboard_generation(cx);
             }))
-            .capture_action(cx.listener(|_, _: &InputCut, _, _| {
-                bump_clipboard_generation();
+            .capture_action(cx.listener(|_, _: &InputCut, _, cx| {
+                bump_clipboard_generation(cx);
             }))
             .drag_over::<ExternalPaths>(|style, _, _, cx| {
                 style.border_2().border_color(cx.theme().primary)

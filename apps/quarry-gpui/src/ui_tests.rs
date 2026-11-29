@@ -8216,7 +8216,7 @@ fn shift_click_pointer_route_preserves_range_and_column_click_cancels_pending_ra
             );
         });
         // Simulate another application updating the OS clipboard without touching Quarry's
-        // process-local GLOBAL_CLIPBOARD_GENERATION.
+        // app-scoped AppClipboardGeneration.
         cx.write_to_clipboard(ClipboardItem::new_string("FROM_EXTERNAL_APP".into()));
         window.render_frame(cx);
     })
