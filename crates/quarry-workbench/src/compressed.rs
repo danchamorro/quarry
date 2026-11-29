@@ -567,13 +567,16 @@ impl Document {
     }
 
     /// Switches to the verified copy and its complete index; nothing is scanned again.
-    fn adopt_decompressed(
+    pub(crate) fn adopt_decompressed(
         &mut self,
         session: Session,
         index: StructuralIndex,
     ) -> Result<(), String> {
         let width = index.maximum_width();
+        let prev_data_start = self.data_start;
+        let new_data_start = session.data_start_row();
         self.session = Arc::new(session);
+        self.data_start = new_data_start;
         self.progress = IndexProgress {
             bytes_scanned: index.indexed_bytes(),
             bytes_read: index.indexed_bytes(),
@@ -588,6 +591,38 @@ impl Document {
         self.index = Some(index);
         if let Some(compressed) = self.compressed.as_mut() {
             compressed.phase = Phase::Complete;
+        }
+        if new_data_start != prev_data_start {
+            self.header_revision = self.header_revision.wrapping_add(1);
+            if self
+                .selection
+                .is_some_and(|selection| selection.row() < new_data_start)
+            {
+                self.selection = None;
+            }
+            if self
+                .cursor
+                .active()
+                .is_some_and(|cell| cell.row < new_data_start)
+                || self
+                    .cursor
+                    .anchor()
+                    .is_some_and(|cell| cell.row < new_data_start)
+            {
+                self.cursor.clear();
+            }
+            self.clear_row_selection();
+            for row in prev_data_start..new_data_start {
+                self.bookmarks.remove_row(row);
+            }
+            let max_start = self.data_start.saturating_add(max_viewport_start(
+                self.available_data_rows(),
+                self.visible_rows,
+            ));
+            self.viewport_start = self.viewport_start.max(new_data_start).min(max_start);
+            self.buffer_start = self.viewport_start;
+            self.whitespace.invalidate_rows();
+            self.bump_view_revision();
         }
         self.apply_indexed_width(width);
         self.refresh_column_headers();

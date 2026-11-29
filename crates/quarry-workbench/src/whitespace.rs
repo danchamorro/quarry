@@ -41,8 +41,7 @@ impl Input {
     pub fn bytes(&self) -> &[u8] {
         match self {
             Self::Header(session, column) => session
-                .section_header_row()
-                .or_else(|| session.first_rows.first())
+                .header_row()
                 .and_then(|row| row.fields.get(*column))
                 .map_or(&[][..], Vec::as_slice),
             Self::Text(value) => value.as_bytes(),
@@ -655,5 +654,28 @@ mod tests {
         assert!(status.success());
         let prefs = Preferences::load(Some(fifo));
         assert!(!prefs.show_all);
+    }
+
+    #[test]
+    fn header_whitespace_inspects_offset_header_row_not_preamble() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preamble_ws.csv");
+        std::fs::write(&path, "  spaced_preamble ,meta\nid,name\n1,Alice\n").unwrap();
+        let session = std::sync::Arc::new(
+            quarry_core::Session::open(
+                &path,
+                quarry_core::OpenOptions {
+                    header_mode: quarry_core::HeaderMode::FirstRow,
+                    header_offset_rows: 1,
+                    ..quarry_core::OpenOptions::default()
+                },
+            )
+            .unwrap(),
+        );
+        let input = Input::Header(session, 0);
+        assert_eq!(input.bytes(), b"id");
+        let cancel = AtomicBool::new(false);
+        let summary = analyze(input.bytes(), &cancel).unwrap();
+        assert!(!summary.indicated(false));
     }
 }

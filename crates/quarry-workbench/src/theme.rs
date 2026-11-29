@@ -97,6 +97,11 @@ pub struct Palette {
     /// The whitespace indicator triangle/dot in a cell's corner.
     pub indicator_fill: Rgba,
     pub indicator_stroke: Rgba,
+    /// Opt-in semantic tinting tokens (non-amber, WCAG AA >= 4.5:1 on canvas, zebra, and selection).
+    pub semantic_number: Rgba,
+    pub semantic_boolean: Rgba,
+    pub semantic_timestamp: Rgba,
+    pub semantic_null: Rgba,
 }
 
 /// Brand amber.
@@ -129,6 +134,10 @@ pub const LIGHT: Palette = Palette {
     mark: Rgba::rgb(150, 147, 141),
     indicator_fill: Rgba::rgb(111, 145, 150),
     indicator_stroke: Rgba::rgb(57, 77, 84),
+    semantic_number: Rgba::rgb(30, 82, 130),
+    semantic_boolean: Rgba::rgb(22, 102, 76),
+    semantic_timestamp: Rgba::rgb(82, 66, 138),
+    semantic_null: Rgba::rgb(102, 82, 108),
 };
 
 /// Quarry's WCAG AA Dark semantic palette.
@@ -158,6 +167,10 @@ pub const DARK: Palette = Palette {
     mark: Rgba::rgb(122, 120, 115),
     indicator_fill: Rgba::rgb(124, 168, 174),
     indicator_stroke: Rgba::rgb(184, 216, 220),
+    semantic_number: Rgba::rgb(142, 192, 238),
+    semantic_boolean: Rgba::rgb(122, 210, 174),
+    semantic_timestamp: Rgba::rgb(184, 168, 236),
+    semantic_null: Rgba::rgb(196, 178, 204),
 };
 
 /// Grid cell text size in logical points.
@@ -215,6 +228,18 @@ pub fn palette_meets_wcag_aa(palette: &Palette) -> bool {
         && contrast_ratio(palette.error_text, palette.chrome) >= 4.5
         && contrast_ratio(palette.warning_text, palette.warning_fill) >= 4.5
         && contrast_ratio(palette.success_text, palette.canvas) >= 4.5
+        && [
+            palette.semantic_number,
+            palette.semantic_boolean,
+            palette.semantic_timestamp,
+            palette.semantic_null,
+        ]
+        .into_iter()
+        .all(|token| {
+            contrast_ratio(token, palette.canvas) >= 4.5
+                && contrast_ratio(token, palette.zebra) >= 4.5
+                && contrast_ratio(token, palette.selection) >= 4.5
+        })
 }
 
 /// Effective Light or Dark polarity for a resolved theme.
@@ -1158,6 +1183,37 @@ fn ensure_contrast(fg: Rgba, bg: Rgba, fallback: Rgba, min_ratio: f64) -> Rgba {
     }
 }
 
+fn ensure_contrast_all(fg: Rgba, surfaces: &[Rgba], fallback: Rgba, min_ratio: f64) -> Rgba {
+    let passes = |color: Rgba| {
+        surfaces
+            .iter()
+            .all(|&bg| contrast_ratio(color, bg) >= min_ratio)
+    };
+    if passes(fg) {
+        return fg;
+    }
+    for step in 1..=8 {
+        let blended = fg.blend(fallback, step as f32 / 8.0);
+        if passes(blended) {
+            return blended;
+        }
+    }
+    if passes(fallback) {
+        return fallback;
+    }
+    let white = Rgba::rgb(250, 250, 250);
+    let black = Rgba::rgb(18, 18, 18);
+    let min_white = surfaces
+        .iter()
+        .map(|&bg| contrast_ratio(white, bg))
+        .fold(f64::INFINITY, f64::min);
+    let min_black = surfaces
+        .iter()
+        .map(|&bg| contrast_ratio(black, bg))
+        .fold(f64::INFINITY, f64::min);
+    if min_white >= min_black { white } else { black }
+}
+
 fn parse_omarchy_palette(
     content: &str,
     fallback_appearance: ThemeAppearance,
@@ -1276,6 +1332,10 @@ fn parse_omarchy_palette(
     let raw_green =
         color(&["bright_green", "green", "color2", "color10"]).unwrap_or(base.success_text);
     let raw_cyan = color(&["cyan", "bright_cyan", "color6"]).unwrap_or(base.indicator_fill);
+    let raw_blue =
+        color(&["blue", "bright_blue", "color4", "color12"]).unwrap_or(base.semantic_number);
+    let raw_magenta = color(&["magenta", "purple", "bright_magenta", "color5", "color13"])
+        .unwrap_or(base.semantic_timestamp);
 
     let error_fill = canvas.blend(raw_red, if is_dark { 0.18 } else { 0.12 });
     let warning_fill = canvas.blend(raw_yellow, if is_dark { 0.18 } else { 0.14 });
@@ -1287,6 +1347,20 @@ fn parse_omarchy_palette(
     }
     let warning_text = ensure_contrast(raw_yellow, warning_fill, base.warning_text, 4.5);
     let success_text = ensure_contrast(raw_green, canvas, base.success_text, 4.5);
+
+    let cell_surfaces = [canvas, zebra, selection];
+    let semantic_number =
+        ensure_contrast_all(raw_blue.blend(text, 0.22), &cell_surfaces, text, 4.5);
+    let semantic_boolean =
+        ensure_contrast_all(raw_green.blend(text, 0.22), &cell_surfaces, text, 4.5);
+    let semantic_timestamp =
+        ensure_contrast_all(raw_magenta.blend(text, 0.24), &cell_surfaces, text, 4.5);
+    let semantic_null = ensure_contrast_all(
+        raw_magenta.blend(text_secondary, 0.55),
+        &cell_surfaces,
+        text,
+        4.5,
+    );
 
     let palette = Palette {
         chrome,
@@ -1314,6 +1388,10 @@ fn parse_omarchy_palette(
         mark: text_tertiary,
         indicator_fill: raw_cyan,
         indicator_stroke: raw_cyan.blend(text, 0.4),
+        semantic_number,
+        semantic_boolean,
+        semantic_timestamp,
+        semantic_null,
     };
 
     if !palette_meets_wcag_aa(&palette) {

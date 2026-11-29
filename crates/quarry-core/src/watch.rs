@@ -1107,7 +1107,7 @@ impl LiveWatchJob {
         let file_size = session.file_size;
         let delimiter = session.dialect.delimiter;
         let encoding = session.encoding;
-        let data_start = u64::from(session.dialect.has_header);
+        let data_start = session.data_start_row();
 
         if let Some(filter) = active_filter
             && !filter.is_complete_for_watch(

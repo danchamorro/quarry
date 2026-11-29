@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -834,8 +834,47 @@ pub(super) struct InMemoryRun {
     pub(super) _budget_guard: Option<JobBudgetGuard>,
 }
 
+pub(super) enum FrozenHeaderPayload {
+    InMemory(Vec<u8>),
+    Spilled(SpillFile),
+}
+
+pub(super) struct FrozenHeaderRecord {
+    pub(super) field_count: usize,
+    pub(super) payload: FrozenHeaderPayload,
+}
+
+fn store_frozen_header(
+    bytes: Vec<u8>,
+    delimiter: u8,
+    retained_bytes: &mut usize,
+    in_memory_cap: usize,
+    workspace: &LazyRunWorkspace,
+) -> Result<FrozenHeaderRecord, QuarryError> {
+    let field_count = count_record_fields(&bytes, delimiter)?;
+    if retained_bytes.saturating_add(bytes.len()) <= in_memory_cap {
+        *retained_bytes = retained_bytes.saturating_add(bytes.len());
+        Ok(FrozenHeaderRecord {
+            field_count,
+            payload: FrozenHeaderPayload::InMemory(bytes),
+        })
+    } else {
+        let (file, mut writer) = workspace.create_run()?;
+        writer
+            .write_all(&bytes)
+            .map_err(|error| crate::storage::storage_error(file.as_ref(), error))?;
+        writer
+            .flush()
+            .map_err(|error| crate::storage::storage_error(file.as_ref(), error))?;
+        Ok(FrozenHeaderRecord {
+            field_count,
+            payload: FrozenHeaderPayload::Spilled(file),
+        })
+    }
+}
+
 pub(super) struct AdaptiveScanSummary {
-    pub(super) header: Option<Vec<u8>>,
+    pub(super) frozen_headers: Vec<FrozenHeaderRecord>,
     pub(super) preferred_ending: Vec<u8>,
     pub(super) runs: Vec<SpillFile>,
     pub(super) in_memory_runs: Vec<InMemoryRun>,
@@ -910,10 +949,13 @@ fn build_sort_stripes(
     }
 }
 
-/// Process one logical record into either header retention or `(key, effective_record, ordinal)`
-/// using the exact same rules across serial and parallel run generation.
+/// Process one logical record into either frozen header band retention or
+/// `(key, effective_record, ordinal)` using the exact same rules across serial and parallel run generation.
 enum ProcessedRecord<'a> {
-    Header(Vec<u8>),
+    FrozenHeader {
+        row: u64,
+        bytes: Vec<u8>,
+    },
     Data {
         key: Vec<u8>,
         record: Cow<'a, [u8]>,
@@ -928,7 +970,7 @@ fn evaluate_record<'a>(
     physical_row: u64,
     delimiter: u8,
     has_header: bool,
-    header_renames: &BTreeMap<usize, Vec<u8>>,
+    header_edits: &crate::FrozenHeaderEdits,
     cell_edits: &BTreeMap<(u64, usize), Vec<u8>>,
     order: RunOrder<'_>,
     bom_present: bool,
@@ -965,37 +1007,68 @@ fn evaluate_record<'a>(
     let fields = parse_record(body, delimiter)?;
     *maximum_width = (*maximum_width).max(fields.len());
 
-    if has_header && physical_row == 0 {
-        if header_renames
-            .last_key_value()
-            .is_some_and(|(column, _)| *column >= fields.len())
-        {
-            return Err(QuarryError::InvalidOption(
-                "header rename column is out of range",
-            ));
-        }
-        let header = if header_renames.is_empty() {
-            body.to_vec()
-        } else {
-            let mut values: Vec<Vec<u8>> = fields.iter().map(|field| field.to_vec()).collect();
-            for (column, value) in header_renames {
-                values[*column] = value.clone();
+    let header_offset = config.header_offset_rows as u64;
+    let data_start = header_offset.saturating_add(u64::from(has_header));
+    if physical_row < data_start {
+        let bytes = if has_header && physical_row == header_offset {
+            if header_edits
+                .headers
+                .last_key_value()
+                .is_some_and(|(column, _)| *column >= fields.len())
+            {
+                return Err(QuarryError::InvalidOption(
+                    "header rename column is out of range",
+                ));
             }
-            serialize_fields(&values, delimiter, ending, config.max_record_bytes)?
+            if header_edits.headers.is_empty() {
+                body.to_vec()
+            } else {
+                let mut values: Vec<Vec<u8>> = fields.iter().map(|field| field.to_vec()).collect();
+                for (column, value) in &header_edits.headers {
+                    values[*column] = value.clone();
+                }
+                serialize_fields(&values, delimiter, ending, config.max_record_bytes)?
+            }
+        } else {
+            let row_preamble_edits: Vec<(usize, &[u8])> = header_edits
+                .preamble
+                .range((physical_row, 0)..=(physical_row, usize::MAX))
+                .map(|((_, column), value)| (*column, value.as_slice()))
+                .collect();
+            if row_preamble_edits
+                .iter()
+                .any(|(column, _)| *column >= fields.len())
+            {
+                return Err(QuarryError::InvalidOption(
+                    "preamble edit column is out of range",
+                ));
+            }
+            if row_preamble_edits.is_empty() {
+                body.to_vec()
+            } else {
+                let mut values: Vec<Vec<u8>> = fields.iter().map(|field| field.to_vec()).collect();
+                for (column, value) in row_preamble_edits {
+                    values[column] = value.to_vec();
+                }
+                serialize_fields(&values, delimiter, ending, config.max_record_bytes)?
+            }
         };
-        if header
+        if bytes
             .len()
-            .saturating_add(usize::from(bom_present) * UTF8_BOM.len())
+            .saturating_add(usize::from(physical_row == 0 && bom_present) * UTF8_BOM.len())
             > config.max_record_bytes
         {
             return Err(QuarryError::RecordTooLarge {
                 limit: config.max_record_bytes,
             });
         }
-        return Ok(ProcessedRecord::Header(header));
+        return Ok(ProcessedRecord::FrozenHeader {
+            row: physical_row,
+            bytes,
+        });
     }
 
-    let ordinal = physical_row.saturating_sub(u64::from(has_header));
+    let ordinal = physical_row.saturating_sub(data_start);
     let row_edits: Vec<(usize, &[u8])> = cell_edits
         .range((physical_row, 0)..=(physical_row, usize::MAX))
         .map(|((_, column), value)| (*column, value.as_slice()))
@@ -1086,7 +1159,7 @@ fn evaluate_record<'a>(
 }
 
 struct ParallelCollector {
-    header: Option<Vec<u8>>,
+    frozen_headers: Vec<(u64, FrozenHeaderRecord)>,
     first_ending: Option<(u64, Vec<u8>)>,
     spilled_runs: Vec<SpillFile>,
     completed_arenas: Vec<InMemoryRun>,
@@ -1101,7 +1174,7 @@ struct ParallelCollector {
 impl ParallelCollector {
     fn new() -> Self {
         Self {
-            header: None,
+            frozen_headers: Vec::new(),
             first_ending: None,
             spilled_runs: Vec::new(),
             completed_arenas: Vec::new(),
@@ -1136,17 +1209,29 @@ fn clear_record_buffer(record: &mut Vec<u8>) {
 /// Sum the byte length of any unsaved edits targeting `physical_row` (O(1) when unedited).
 fn row_edit_bytes(
     cell_edits: &BTreeMap<(u64, usize), Vec<u8>>,
-    header_renames: &BTreeMap<usize, Vec<u8>>,
+    header_edits: &crate::FrozenHeaderEdits,
     has_header: bool,
+    header_offset_rows: usize,
     physical_row: u64,
 ) -> usize {
-    if has_header && physical_row == 0 {
-        if header_renames.is_empty() {
+    let header_offset = header_offset_rows as u64;
+    if has_header && physical_row == header_offset {
+        if header_edits.headers.is_empty() {
             return 0;
         }
-        return header_renames
+        return header_edits
+            .headers
             .values()
             .fold(0_usize, |acc, v| acc.saturating_add(v.len()));
+    }
+    if physical_row < header_offset {
+        if header_edits.preamble.is_empty() {
+            return 0;
+        }
+        return header_edits
+            .preamble
+            .range((physical_row, 0)..=(physical_row, usize::MAX))
+            .fold(0_usize, |acc, (_, v)| acc.saturating_add(v.len()));
     }
     if cell_edits.is_empty() {
         return 0;
@@ -1275,7 +1360,7 @@ pub(super) fn create_initial_runs_adaptive(
     file_size: u64,
     delimiter: u8,
     has_header: bool,
-    header_renames: Arc<BTreeMap<usize, Vec<u8>>>,
+    header_edits: Arc<crate::FrozenHeaderEdits>,
     cell_edits: Arc<BTreeMap<(u64, usize), Vec<u8>>>,
     order: AdaptiveRunOrder,
     bom_present: bool,
@@ -1324,7 +1409,7 @@ pub(super) fn create_initial_runs_adaptive(
             source,
             delimiter,
             has_header,
-            header_renames,
+            header_edits,
             cell_edits,
             order,
             bom_present,
@@ -1342,7 +1427,7 @@ pub(super) fn create_initial_runs_adaptive(
             &source,
             delimiter,
             has_header,
-            &header_renames,
+            &header_edits,
             &cell_edits,
             &order,
             bom_present,
@@ -1361,7 +1446,7 @@ fn create_initial_runs_serial(
     source: &File,
     delimiter: u8,
     has_header: bool,
-    header_renames: &BTreeMap<usize, Vec<u8>>,
+    header_edits: &crate::FrozenHeaderEdits,
     cell_edits: &BTreeMap<(u64, usize), Vec<u8>>,
     order: &AdaptiveRunOrder,
     bom_present: bool,
@@ -1380,7 +1465,9 @@ fn create_initial_runs_serial(
     let mut absolute_start = 0_u64;
     let mut physical_row = 0_u64;
 
-    let mut header = None;
+    let mut frozen_headers: Vec<(u64, FrozenHeaderRecord)> = Vec::new();
+    let mut retained_header_bytes = 0_usize;
+    let frozen_header_ram_cap = (job_budget.limit() / 4).min(64 * 1024);
     let mut first_ending: Option<(u64, Vec<u8>)> = None;
     let mut maximum_width = 0_usize;
     let mut max_key_bytes = 0_usize;
@@ -1428,7 +1515,13 @@ fn create_initial_runs_serial(
         let pre_bound = conservative_record_expansion_bound(
             raw_record,
             delimiter,
-            row_edit_bytes(cell_edits, header_renames, has_header, row_num),
+            row_edit_bytes(
+                cell_edits,
+                header_edits,
+                has_header,
+                config.header_offset_rows,
+                row_num,
+            ),
             config.encoding,
             key_multiplier,
         )
@@ -1459,7 +1552,7 @@ fn create_initial_runs_serial(
             row_num,
             delimiter,
             has_header,
-            header_renames,
+            header_edits,
             cell_edits,
             order.as_run_order(),
             bom_present,
@@ -1470,9 +1563,18 @@ fn create_initial_runs_serial(
         )?;
         match evaluated {
             ProcessedRecord::Cancelled => return Ok(false),
-            ProcessedRecord::Header(hdr) => {
-                header = Some(hdr);
-                shared.header_rows.store(1, Ordering::Release);
+            ProcessedRecord::FrozenHeader { row, bytes } => {
+                let stored = store_frozen_header(
+                    bytes,
+                    delimiter,
+                    &mut retained_header_bytes,
+                    frozen_header_ram_cap,
+                    workspace,
+                )?;
+                frozen_headers.push((row, stored));
+                shared
+                    .header_rows
+                    .store(frozen_headers.len() as u64, Ordering::Release);
             }
             ProcessedRecord::Data {
                 key,
@@ -1709,9 +1811,22 @@ fn create_initial_runs_serial(
         record.extend_from_slice(remainder);
     }
 
-    if has_header && header.is_none() {
+    if has_header
+        && !frozen_headers
+            .iter()
+            .any(|(row, _)| *row == config.header_offset_rows as u64)
+    {
         return Err(QuarryError::InvalidOption(
             "source does not contain a header row",
+        ));
+    }
+    if header_edits
+        .preamble
+        .last_key_value()
+        .is_some_and(|((row, _), _)| *row >= physical_row)
+    {
+        return Err(QuarryError::InvalidOption(
+            "preamble edit row is out of range",
         ));
     }
     if cell_edits
@@ -1720,6 +1835,9 @@ fn create_initial_runs_serial(
     {
         return Err(QuarryError::InvalidOption("cell edit row is out of range"));
     }
+
+    frozen_headers.sort_by_key(|(row, _)| *row);
+    let frozen_headers = frozen_headers.into_iter().map(|(_, bytes)| bytes).collect();
 
     let mut in_memory_runs = Vec::new();
     if !arena.is_empty() {
@@ -1743,7 +1861,7 @@ fn create_initial_runs_serial(
     }
 
     Ok(AdaptiveScanOutcome::Complete(AdaptiveScanSummary {
-        header,
+        frozen_headers,
         preferred_ending: first_ending.map_or_else(|| b"\n".to_vec(), |(_, ending)| ending),
         runs,
         in_memory_runs,
@@ -1760,7 +1878,7 @@ fn create_initial_runs_parallel(
     source: Arc<File>,
     delimiter: u8,
     has_header: bool,
-    header_renames: Arc<BTreeMap<usize, Vec<u8>>>,
+    header_edits: Arc<crate::FrozenHeaderEdits>,
     cell_edits: Arc<BTreeMap<(u64, usize), Vec<u8>>>,
     order: AdaptiveRunOrder,
     bom_present: bool,
@@ -1791,7 +1909,7 @@ fn create_initial_runs_parallel(
 
     for _ in 0..actual_workers {
         let source = Arc::clone(&source);
-        let header_renames = Arc::clone(&header_renames);
+        let header_edits = Arc::clone(&header_edits);
         let cell_edits = Arc::clone(&cell_edits);
         let order = order.clone();
         let workspace = Arc::clone(&workspace);
@@ -1821,7 +1939,9 @@ fn create_initial_runs_parallel(
             let mut budget_guard: Option<JobBudgetGuard> = None;
             let mut large_guard: Option<LargeRecordGuard> = None;
 
-            let mut local_header: Option<Vec<u8>> = None;
+            let mut local_frozen_headers: Vec<(u64, FrozenHeaderRecord)> = Vec::new();
+            let mut local_retained_header_bytes = 0_usize;
+            let local_header_ram_cap = ((job_budget.limit() / 4).min(64 * 1024)) / actual_workers;
             let mut local_first_ending: Option<(u64, Vec<u8>)> = None;
             let mut local_runs: Vec<SpillFile> = Vec::new();
             let mut local_rows = 0_u64;
@@ -1914,7 +2034,13 @@ fn create_initial_runs_parallel(
                     let pre_bound = conservative_record_expansion_bound(
                         raw_record,
                         delimiter,
-                        row_edit_bytes(&cell_edits, &header_renames, has_header, row_num),
+                        row_edit_bytes(
+                            &cell_edits,
+                            &header_edits,
+                            has_header,
+                            config.header_offset_rows,
+                            row_num,
+                        ),
                         config.encoding,
                         key_multiplier,
                     )
@@ -1940,7 +2066,7 @@ fn create_initial_runs_parallel(
                         row_num,
                         delimiter,
                         has_header,
-                        &header_renames,
+                        &header_edits,
                         &cell_edits,
                         order.as_run_order(),
                         bom_present,
@@ -1951,9 +2077,16 @@ fn create_initial_runs_parallel(
                     )?;
                     match evaluated {
                         ProcessedRecord::Cancelled => return Ok(false),
-                        ProcessedRecord::Header(hdr) => {
-                            local_header = Some(hdr);
-                            shared.header_rows.store(1, Ordering::Release);
+                        ProcessedRecord::FrozenHeader { row, bytes } => {
+                            let stored = store_frozen_header(
+                                bytes,
+                                delimiter,
+                                &mut local_retained_header_bytes,
+                                local_header_ram_cap,
+                                &workspace,
+                            )?;
+                            local_frozen_headers.push((row, stored));
+                            shared.header_rows.fetch_add(1, Ordering::AcqRel);
                         }
                         ProcessedRecord::Data {
                             key,
@@ -2366,8 +2499,8 @@ fn create_initial_runs_parallel(
             }
 
             let mut guard = collector.lock().unwrap();
-            if let Some(hdr) = local_header {
-                guard.header = Some(hdr);
+            if !local_frozen_headers.is_empty() {
+                guard.frozen_headers.extend(local_frozen_headers);
             }
             if let Some((row, ending)) = local_first_ending
                 && guard
@@ -2404,9 +2537,23 @@ fn create_initial_runs_parallel(
     if let Some((_, error)) = collected.earliest_error.take() {
         return Err(error);
     }
-    if has_header && collected.header.is_none() {
+    if has_header
+        && !collected
+            .frozen_headers
+            .iter()
+            .any(|(row, _)| *row == config.header_offset_rows as u64)
+    {
         return Err(QuarryError::InvalidOption(
             "source does not contain a header row",
+        ));
+    }
+    if header_edits
+        .preamble
+        .last_key_value()
+        .is_some_and(|((row, _), _)| *row >= collected.physical_rows)
+    {
+        return Err(QuarryError::InvalidOption(
+            "preamble edit row is out of range",
         ));
     }
     if cell_edits
@@ -2415,6 +2562,13 @@ fn create_initial_runs_parallel(
     {
         return Err(QuarryError::InvalidOption("cell edit row is out of range"));
     }
+
+    collected.frozen_headers.sort_by_key(|(row, _)| *row);
+    let frozen_headers = collected
+        .frozen_headers
+        .into_iter()
+        .map(|(_, bytes)| bytes)
+        .collect();
 
     // If any spill happened, flush any remaining in-memory arenas so all runs go through external merge.
     if job_budget.is_spilled() || !collected.spilled_runs.is_empty() {
@@ -2441,7 +2595,7 @@ fn create_initial_runs_parallel(
     }
 
     Ok(AdaptiveScanOutcome::Complete(AdaptiveScanSummary {
-        header: collected.header,
+        frozen_headers,
         preferred_ending: collected
             .first_ending
             .map_or_else(|| b"\n".to_vec(), |(_, ending)| ending),
@@ -3089,7 +3243,7 @@ pub(super) fn reduce_runs_parallel_with_dedup(
 pub(super) fn write_output_header_and_bom(
     output: &mut ExportTarget,
     bom_present: bool,
-    header: Option<&[u8]>,
+    frozen_headers: &[FrozenHeaderRecord],
     index: &mut StructuralIndex,
     shared: &SharedState,
 ) -> Result<u64, QuarryError> {
@@ -3098,10 +3252,46 @@ pub(super) fn write_output_header_and_bom(
         write_output(output, UTF8_BOM, shared)?;
         bytes_written = output.bytes_written();
     }
-    if let Some(header) = header {
-        write_output(output, header, shared)?;
+    let mut stream_buf = Vec::new();
+    for (idx, header) in frozen_headers.iter().enumerate() {
+        let record_start = if idx == 0 { 0 } else { bytes_written };
+        match &header.payload {
+            FrozenHeaderPayload::InMemory(bytes) => {
+                write_output(output, bytes, shared)?;
+            }
+            FrozenHeaderPayload::Spilled(spill) => {
+                let mut reader = spill
+                    .open()
+                    .map_err(|error| crate::storage::storage_error(spill.as_ref(), error))?;
+                if stream_buf.is_empty() {
+                    stream_buf.resize(64 * 1024, 0);
+                }
+                let mut pending_len = 0usize;
+                loop {
+                    let read = reader
+                        .read(&mut stream_buf[pending_len..])
+                        .map_err(|error| crate::storage::storage_error(spill.as_ref(), error))?;
+                    if read == 0 {
+                        if pending_len > 0 {
+                            write_output(output, &stream_buf[..pending_len], shared)?;
+                        }
+                        break;
+                    }
+                    let total = pending_len + read;
+                    let trailing = trailing_incomplete_utf8_len(&stream_buf[..total]);
+                    let emit_len = total - trailing;
+                    if emit_len > 0 {
+                        write_output(output, &stream_buf[..emit_len], shared)?;
+                    }
+                    pending_len = trailing;
+                    if pending_len > 0 {
+                        stream_buf.copy_within(emit_len..total, 0);
+                    }
+                }
+            }
+        }
         bytes_written = output.bytes_written();
-        if bytes_written > output.record_limit() as u64 {
+        if bytes_written.saturating_sub(record_start) > output.record_limit() as u64 {
             return Err(QuarryError::RecordTooLarge {
                 limit: output.record_limit(),
             });
@@ -3110,4 +3300,22 @@ pub(super) fn write_output_header_and_bom(
     }
     shared.bytes_written.store(bytes_written, Ordering::Release);
     Ok(bytes_written)
+}
+
+fn trailing_incomplete_utf8_len(bytes: &[u8]) -> usize {
+    let check_start = bytes.len().saturating_sub(3);
+    for start in check_start..bytes.len() {
+        let lead = bytes[start];
+        let expected = match lead {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => continue,
+        };
+        let tail = &bytes[start..];
+        if tail.len() < expected && tail[1..].iter().all(|b| (b & 0xC0) == 0x80) {
+            return tail.len();
+        }
+    }
+    0
 }

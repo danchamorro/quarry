@@ -1371,7 +1371,14 @@ pub fn open_inspect_dialog(
         let anchor_el = anchor.clone();
         let anchor_close = anchor.clone();
 
-        let (busy, has_path, has_selected, recovered_path, suggested_dir) = {
+        let (
+            busy,
+            has_path,
+            header_offset_unsupported,
+            has_selected,
+            recovered_path,
+            suggested_dir,
+        ) = {
             let wf = controller.read(cx).inspect();
             let dir = wf
                 .display_path
@@ -1382,6 +1389,7 @@ pub fn open_inspect_dialog(
             (
                 wf.busy(),
                 wf.path.is_some(),
+                wf.header_offset_unsupported(),
                 !wf.selected.is_empty() && wf.report.is_some(),
                 wf.recovery_result.as_ref().map(|r| r.destination.clone()),
                 dir,
@@ -1720,7 +1728,7 @@ pub fn open_inspect_dialog(
                             .label("Inspect")
                             .primary()
                             .small()
-                            .disabled(busy || !has_path)
+                            .disabled(busy || !has_path || header_offset_unsupported)
                             .on_click(move |_, _, cx| {
                                 c_inspect.update(cx, |c, cx| c.inspect_start(cx));
                             }),
@@ -2330,7 +2338,7 @@ pub fn open_about_dialog(
                             })
                             .small()
                             .on_click(move |_, _, cx| {
-                                crate::bump_clipboard_generation();
+                                crate::bump_clipboard_generation(cx);
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     details_btn.clone(),
                                 ));

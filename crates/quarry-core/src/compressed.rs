@@ -843,6 +843,7 @@ pub struct CompressedBootstrap {
     encoding: Encoding,
     compressed_bytes_read: u64,
     decompressed_size: Option<u64>,
+    open_options: OpenOptions,
     pub dialect: Dialect,
     pub first_rows: Vec<Row>,
     pub metrics: OpenMetrics,
@@ -930,6 +931,7 @@ impl CompressedBootstrap {
         Ok(Self {
             decompressed_size: stream.eof.then_some(stream.bytes.len() as u64),
             compressed_bytes_read: counter.load(Ordering::Relaxed),
+            open_options: options,
             path,
             format,
             source_stamp,
@@ -1103,20 +1105,35 @@ fn bootstrap_text(
             "UTF-16 bootstrap limit must fit a code unit",
         ));
     }
-    let (delimiter, bootstrap, ends) = match leading_records(stream, options, encoding) {
+    let bootstrap_rows = if options.header_offset_rows > 0 {
+        options
+            .rows
+            .max(options.header_offset_rows.saturating_add(2))
+    } else {
+        options.rows
+    };
+    let effective_options = OpenOptions {
+        rows: bootstrap_rows,
+        ..options
+    };
+    let (delimiter, bootstrap, ends) = match leading_records(stream, effective_options, encoding) {
         Err(_) if stream.budget_spent && stream.failure.is_none() => {
-            budget_records(stream, options, encoding)?
+            budget_records(stream, effective_options, encoding)?
         }
         result => result?,
     };
     let first_rows = crate::materialize_rows(
         &bootstrap,
-        &ends[..ends.len().min(options.rows)],
+        &ends[..ends.len().min(bootstrap_rows)],
         delimiter,
         encoding,
     )?;
+    let header_slice = &first_rows[options.header_offset_rows.min(first_rows.len())..];
     let has_header = match options.header_mode {
-        HeaderMode::Auto => crate::detect_header(&first_rows),
+        HeaderMode::Auto => {
+            options.header_offset_rows < crate::MAX_FROZEN_HEADER_ROWS
+                && crate::detect_header(header_slice)
+        }
         HeaderMode::FirstRow => true,
         HeaderMode::NoHeader => false,
     };
@@ -1125,6 +1142,7 @@ fn bootstrap_text(
         Dialect {
             delimiter,
             has_header,
+            header_offset_rows: options.header_offset_rows,
         },
         first_rows,
         bootstrap.len() as u64,
@@ -1541,6 +1559,7 @@ impl CopyWorker {
 struct Worker {
     copy: CopyWorker,
     encoding: Encoding,
+    open_options: OpenOptions,
     dialect: Dialect,
     first_rows: Vec<Row>,
     metrics: OpenMetrics,
@@ -1586,6 +1605,7 @@ impl CompressedDecompressJob {
         let worker = Worker {
             copy,
             encoding: bootstrap.encoding,
+            open_options: bootstrap.open_options,
             dialect: bootstrap.dialect,
             first_rows: bootstrap.first_rows.clone(),
             metrics: bootstrap.metrics,
@@ -1828,8 +1848,9 @@ fn run_worker(worker: Worker, shared: &SharedState) -> Result<CompressedOpenOutc
     let Worker {
         copy,
         encoding,
-        dialect,
-        first_rows,
+        open_options,
+        mut dialect,
+        mut first_rows,
         metrics,
     } = worker;
     let Some(FinishedCopy {
@@ -1840,6 +1861,22 @@ fn run_worker(worker: Worker, shared: &SharedState) -> Result<CompressedOpenOutc
     else {
         return Ok(CompressedOpenOutcome::Cancelled);
     };
+    let min_header_rows = dialect.header_offset_rows.saturating_add(2);
+    if dialect.header_offset_rows > 0 && first_rows.len() < min_header_rows {
+        let refresh_opts = OpenOptions {
+            delimiter: Some(dialect.delimiter),
+            header_mode: open_options.header_mode,
+            header_offset_rows: dialect.header_offset_rows,
+            rows: open_options.rows.max(min_header_rows),
+            bootstrap_limit: open_options
+                .bootstrap_limit
+                .max(crate::DEFAULT_BOOTSTRAP_LIMIT),
+            ..open_options
+        };
+        let refreshed = Session::open_checked(&path, refresh_opts, Some(encoding), false)?;
+        dialect = refreshed.dialect;
+        first_rows = refreshed.first_rows;
+    }
     let file_size = stamp.file_size();
     let session = Session {
         path,

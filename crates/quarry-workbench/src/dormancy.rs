@@ -433,6 +433,7 @@ struct DormantDirtyState {
     session: Arc<Session>,
     original_session: Option<Session>,
     working_copy: Option<WorkingCopyState>,
+    preamble_edits: SharedCellEdits,
     header_renames: Arc<BTreeMap<usize, Arc<String>>>,
     cell_edits: SharedCellEdits,
     overlay_bytes: usize,
@@ -1159,6 +1160,7 @@ impl WorkbenchScheduler {
             let mut tab = WorkbenchTab::new(id.raw());
             tab.delimiter_mode = crate::tab::DelimiterMode::from_delimiter(options.delimiter);
             tab.header_mode = options.header_mode;
+            tab.header_offset_rows = options.header_offset_rows;
             tab.encoding_mode = encoding;
             let stub = LazyDocumentStub {
                 logical_path: path,
@@ -1229,6 +1231,7 @@ impl WorkbenchScheduler {
 
         let delimiter_mode = crate::tab::DelimiterMode::from_delimiter(options.open.delimiter);
         let header_mode = options.open.header_mode;
+        let header_offset_rows = options.open.header_offset_rows;
         let encoding_mode = options.encoding;
         let mut doc = match Document::prepare_section(&path, byte_window, options) {
             Ok(doc) => doc,
@@ -1266,6 +1269,7 @@ impl WorkbenchScheduler {
         let mut tab = WorkbenchTab::new(id.raw());
         tab.delimiter_mode = delimiter_mode;
         tab.header_mode = header_mode;
+        tab.header_offset_rows = header_offset_rows;
         tab.encoding_mode = encoding_mode;
         tab.document = Some(doc);
         let tick = self.next_tick();
@@ -1483,6 +1487,10 @@ impl WorkbenchScheduler {
                         !slot.tab.document_writing()
                             && slot.tab.document.as_ref().is_some_and(|doc| {
                                 !doc.is_dirty()
+                                    && doc.cell_edit.is_none()
+                                    && doc.header_edit.is_none()
+                                    && doc.edit_history.undo.is_empty()
+                                    && doc.edit_history.redo.is_empty()
                                     && doc.save_job.is_none()
                                     && doc.export_job.is_none()
                                     && doc.structural_job.is_none()
@@ -1522,6 +1530,7 @@ impl WorkbenchScheduler {
         let mut tab = WorkbenchTab::new(id.raw());
         tab.delimiter_mode = crate::tab::DelimiterMode::from_delimiter(options.delimiter);
         tab.header_mode = options.header_mode;
+        tab.header_offset_rows = options.header_offset_rows;
         tab.encoding_mode = encoding;
         let stub = LazyDocumentStub {
             logical_path: path,
@@ -2484,6 +2493,7 @@ impl WorkbenchScheduler {
             && replacement.session.source_guard() == prev_guard
             && replacement.session.dialect.delimiter == prev_dialect.delimiter
             && replacement.session.dialect.has_header == prev_dialect.has_header
+            && replacement.session.dialect.header_offset_rows == prev_dialect.header_offset_rows
             && replacement.session.encoding() == prev_encoding
             && replacement.data_start == prev_data_start
             && replacement.section_bounds() == prev_bounds
@@ -2514,6 +2524,7 @@ impl WorkbenchScheduler {
                 slot.tab.delimiter_mode =
                     crate::tab::DelimiterMode::from_delimiter(options.delimiter);
                 slot.tab.header_mode = options.header_mode;
+                slot.tab.header_offset_rows = options.header_offset_rows;
                 slot.tab.encoding_mode = encoding;
                 slot.tab.notice = None;
                 slot.tab.footer_status = None;
@@ -2567,27 +2578,39 @@ impl WorkbenchScheduler {
         let prev_slot_state = self.tabs.get_mut(&id).map(|slot| {
             let old_delimiter_mode = slot.tab.delimiter_mode;
             let old_header_mode = slot.tab.header_mode;
+            let old_header_offset_rows = slot.tab.header_offset_rows;
             let old_encoding_mode = slot.tab.encoding_mode;
             let old_notice = slot.tab.notice.take();
             let old_footer_status = slot.tab.footer_status.take();
             let new_residency = if let Some(sec_spec) = replacement_section {
                 let view = match &slot.residency {
                     SlotResidency::Dormant(dormant) => {
-                        let (prev_bounds, prev_delimiter, prev_encoding) = match &dormant.kind {
-                            DormantKind::CleanPlain {
-                                section: Some(s), ..
-                            } => (Some(s.bounds), Some(s.delimiter), Some(s.encoding)),
-                            DormantKind::Dirty(d) => (
-                                d.verified_bounds_override
-                                    .or_else(|| d.session.section_bounds()),
-                                Some(d.session.dialect.delimiter),
-                                Some(d.session.encoding()),
-                            ),
-                            _ => (None, None, None),
-                        };
+                        let (prev_bounds, prev_delimiter, prev_encoding, prev_header_offset_rows) =
+                            match &dormant.kind {
+                                DormantKind::CleanPlain {
+                                    open_options,
+                                    section: Some(s),
+                                    ..
+                                } => (
+                                    Some(s.bounds),
+                                    Some(s.delimiter),
+                                    Some(s.encoding),
+                                    Some(open_options.header_offset_rows),
+                                ),
+                                DormantKind::Dirty(d) => (
+                                    d.verified_bounds_override
+                                        .or_else(|| d.session.section_bounds()),
+                                    Some(d.session.dialect.delimiter),
+                                    Some(d.session.encoding()),
+                                    Some(d.session.header_offset_rows()),
+                                ),
+                                _ => (None, None, None, None),
+                            };
                         let format_changed = source_reloaded
                             || dormant.source_changed
                             || old_header_mode != options.header_mode
+                            || old_header_offset_rows != options.header_offset_rows
+                            || prev_header_offset_rows != Some(options.header_offset_rows)
                             || old_encoding_mode != encoding
                             || dormant.view.data_start != replacement_view.data_start
                             || prev_bounds.map(|b| b.snapped) != Some(sec_spec.bounds.snapped)
@@ -2626,10 +2649,12 @@ impl WorkbenchScheduler {
             let old_residency = std::mem::replace(&mut slot.residency, new_residency);
             slot.tab.delimiter_mode = crate::tab::DelimiterMode::from_delimiter(options.delimiter);
             slot.tab.header_mode = options.header_mode;
+            slot.tab.header_offset_rows = options.header_offset_rows;
             slot.tab.encoding_mode = encoding;
             (
                 old_delimiter_mode,
                 old_header_mode,
+                old_header_offset_rows,
                 old_encoding_mode,
                 old_notice,
                 old_footer_status,
@@ -2647,6 +2672,7 @@ impl WorkbenchScheduler {
                     Some((
                         old_delimiter_mode,
                         old_header_mode,
+                        old_header_offset_rows,
                         old_encoding_mode,
                         old_notice,
                         old_footer_status,
@@ -2656,6 +2682,7 @@ impl WorkbenchScheduler {
                 {
                     slot.tab.delimiter_mode = old_delimiter_mode;
                     slot.tab.header_mode = old_header_mode;
+                    slot.tab.header_offset_rows = old_header_offset_rows;
                     slot.tab.encoding_mode = old_encoding_mode;
                     slot.tab.notice = old_notice;
                     slot.tab.footer_status = old_footer_status;
@@ -2730,7 +2757,11 @@ impl WorkbenchScheduler {
             ));
         }
         current.commit_edits();
-        if !redo && (!current.header_renames.is_empty() || current.has_cell_edits()) {
+        if !redo
+            && (!current.preamble_edits.is_empty()
+                || !current.header_renames.is_empty()
+                || current.has_cell_edits())
+        {
             return Err(AppMessage::warning(
                 "Save or discard later header and cell edits before undoing the change.",
             ));
@@ -2779,12 +2810,14 @@ impl WorkbenchScheduler {
         let current_snapshot = WorkingCopySnapshot {
             path: current.session.path().to_path_buf(),
             overlay: StructuralOverlay {
+                preamble_edits: current.preamble_edits.as_ref().clone(),
                 header_renames: current.header_renames.as_ref().clone(),
                 cell_edits: current.cell_edits.as_ref().clone(),
             },
             edit_history: current.edit_history.clone(),
             source_generation: current.source_generation,
             bookmarks: current.bookmarks.clone(),
+            columns: Some(current.columns.clone()),
         };
         // Reserve descriptor headroom for the concurrent replacement open + its index worker
         // BEFORE opening or mutating live state so admission failure leaves history untouched.
@@ -2839,11 +2872,17 @@ impl WorkbenchScheduler {
             Document::prepare_with_encoding(&target.path, options, Some(encoding))
                 .map_err(AppMessage::error)?
         };
+        replacement.preamble_edits = Arc::new(target.overlay.preamble_edits.clone());
         replacement.header_renames = Arc::new(target.overlay.header_renames.clone());
         replacement.cell_edits = Arc::new(target.overlay.cell_edits.clone());
         replacement.edit_history = target.edit_history;
         replacement.source_generation = target.source_generation;
         replacement.bookmarks = target.bookmarks;
+        if let Some(mut restored_columns) = target.columns {
+            restored_columns.extend_to(replacement.total_columns);
+            restored_columns.refresh();
+            replacement.columns = restored_columns;
+        }
         replacement.refresh_bookmark_offsets_from_buffers();
         replacement.refresh_column_headers();
         replacement.index_cache_enabled = self.config.index_cache_enabled;
@@ -3017,6 +3056,7 @@ impl WorkbenchScheduler {
                     let splice_summary = doc.last_splice_summary.take();
                     let section_quote_free = doc.section_quote_free_confirmed;
                     let dialect = doc.session.dialect;
+                    let carried_columns = doc.columns.clone();
                     let options = OpenOptions {
                         delimiter: Some(dialect.delimiter),
                         header_mode: if dialect.has_header {
@@ -3024,6 +3064,7 @@ impl WorkbenchScheduler {
                         } else {
                             quarry_core::HeaderMode::NoHeader
                         },
+                        header_offset_rows: dialect.header_offset_rows,
                         ..OpenOptions::default()
                     };
                     let output_encoding = doc
@@ -3073,6 +3114,15 @@ impl WorkbenchScheduler {
                         replacement.decompression_slots = self.decompression_slots.clone();
                         replacement.source_generation = next_generation;
                         replacement.bookmarks = carried_bookmarks;
+                        if !carried_columns.hidden.is_empty() {
+                            let mut carried = carried_columns;
+                            let target_cols = replacement.total_columns.max(carried.hidden.len());
+                            carried.extend_to(target_cols);
+                            carried.refresh();
+                            replacement.total_columns = target_cols;
+                            replacement.columns = carried;
+                            replacement.refresh_column_headers();
+                        }
                         replacement.refresh_bookmark_offsets_from_buffers();
                         replacement.start_indexing()?;
                         Ok(replacement)
@@ -3387,6 +3437,33 @@ impl WorkbenchScheduler {
         replacement.custom_working_directory = self.config.custom_working_directory;
         replacement.working_cleanup = self.working_cleanup.clone();
         replacement.decompression_slots = self.decompression_slots.clone();
+        match &ready.column_transform {
+            crate::ColumnTransformKind::Preserve => {
+                let mut carried = current.columns.clone();
+                if !carried.hidden.is_empty() {
+                    if carried.hidden.len() <= replacement.total_columns {
+                        carried.extend_to(replacement.total_columns);
+                    } else if replacement.index.is_some() {
+                        let keep: Vec<usize> = (0..replacement.total_columns).collect();
+                        carried.remap_after_arrangement(&keep);
+                    } else {
+                        replacement.total_columns = carried.hidden.len();
+                    }
+                    carried.refresh();
+                    replacement.columns = carried;
+                    replacement.refresh_column_headers();
+                }
+            }
+            crate::ColumnTransformKind::Arrange(output_columns) => {
+                let mut carried = current.columns.clone();
+                carried.remap_after_arrangement(output_columns);
+                carried.extend_to(replacement.total_columns);
+                carried.refresh();
+                replacement.columns = carried;
+                replacement.refresh_column_headers();
+            }
+            crate::ColumnTransformKind::Reset => {}
+        }
         replacement.selected_columns = ready.selected_columns;
         let first_selected = replacement.selected_columns.iter().next().copied();
         replacement.column_selection_anchor = first_selected;
@@ -3738,6 +3815,7 @@ impl WorkbenchScheduler {
                 selected_columns,
                 notice: notice.clone(),
                 bookmark_transform: BookmarkTransform::ClearRowOrderChanged,
+                column_transform: crate::ColumnTransformKind::Preserve,
             },
             index_job_fd,
         );
@@ -4199,6 +4277,7 @@ fn slot_is_dirty(slot: &ManagedTab) -> bool {
                     !dirty.session.is_compressed() && dirty.session.path() != dormant.logical_path;
                 reading_working_copy
                     || !dirty.cell_edits.is_empty()
+                    || !dirty.preamble_edits.is_empty()
                     || !dirty.header_renames.is_empty()
             }
             _ => false,
@@ -4223,6 +4302,11 @@ fn slot_edit_revision(slot: &ManagedTab) -> u64 {
                 doc.original_session.is_some().hash(&mut hasher);
                 doc.cell_edits.len().hash(&mut hasher);
                 for (coord, value) in doc.cell_edits.iter() {
+                    coord.hash(&mut hasher);
+                    value.as_ref().hash(&mut hasher);
+                }
+                doc.preamble_edits.len().hash(&mut hasher);
+                for (coord, value) in doc.preamble_edits.iter() {
                     coord.hash(&mut hasher);
                     value.as_ref().hash(&mut hasher);
                 }
@@ -4255,6 +4339,11 @@ fn slot_edit_revision(slot: &ManagedTab) -> u64 {
                 dirty.original_session.is_some().hash(&mut hasher);
                 dirty.cell_edits.len().hash(&mut hasher);
                 for (coord, value) in dirty.cell_edits.iter() {
+                    coord.hash(&mut hasher);
+                    value.as_ref().hash(&mut hasher);
+                }
+                dirty.preamble_edits.len().hash(&mut hasher);
+                for (coord, value) in dirty.preamble_edits.iter() {
                     coord.hash(&mut hasher);
                     value.as_ref().hash(&mut hasher);
                 }
@@ -4503,6 +4592,11 @@ fn working_copy_reserves_path(wc: &WorkingCopyState, path: &Path) -> bool {
 /// structural undo/redo snapshots.
 pub fn document_overlay_bytes(doc: &Document) -> usize {
     let cell_bytes: usize = doc.cell_edits.values().map(|value| value.len() + 32).sum();
+    let preamble_bytes: usize = doc
+        .preamble_edits
+        .values()
+        .map(|value| value.len() + 32)
+        .sum();
     let header_bytes: usize = doc
         .header_renames
         .values()
@@ -4530,6 +4624,12 @@ pub fn document_overlay_bytes(doc: &Document) -> usize {
                     .values()
                     .map(|value| value.len() + 32)
                     .sum();
+                let preambles: usize = snapshot
+                    .overlay
+                    .preamble_edits
+                    .values()
+                    .map(|value| value.len() + 32)
+                    .sum();
                 let headers: usize = snapshot
                     .overlay
                     .header_renames
@@ -4537,12 +4637,14 @@ pub fn document_overlay_bytes(doc: &Document) -> usize {
                     .map(|name| name.len() + 24)
                     .sum();
                 cells
+                    .saturating_add(preambles)
                     .saturating_add(headers)
                     .saturating_add(snapshot.edit_history.bytes)
             })
             .sum()
     });
     cell_bytes
+        .saturating_add(preamble_bytes)
         .saturating_add(header_bytes)
         .saturating_add(pending_cell_bytes)
         .saturating_add(pending_header_bytes)
@@ -4666,6 +4768,7 @@ fn demote_document(
             session: Arc::clone(&doc.session),
             original_session: doc.original_session.take(),
             working_copy: doc.working_copy.take(),
+            preamble_edits: Arc::clone(&doc.preamble_edits),
             header_renames: Arc::clone(&doc.header_renames),
             cell_edits: Arc::clone(&doc.cell_edits),
             overlay_bytes: prep.overlay_bytes,
@@ -5024,6 +5127,7 @@ fn wake_dormant_document(
                 session,
                 original_session,
                 working_copy,
+                preamble_edits,
                 header_renames,
                 cell_edits,
                 overlay_bytes,
@@ -5036,6 +5140,7 @@ fn wake_dormant_document(
             doc.original_session = original_session;
             doc.working_copy = working_copy;
             doc.edit_history = dormant.view.edit_history.clone();
+            doc.preamble_edits = preamble_edits;
             doc.header_renames = header_renames;
             doc.cell_edits = cell_edits;
             doc.section_quote_free_confirmed = section_quote_free_confirmed;
@@ -5081,6 +5186,7 @@ fn wake_dormant_document(
                                 session: Arc::clone(&doc.session),
                                 original_session: doc.original_session.take(),
                                 working_copy: doc.working_copy.take(),
+                                preamble_edits: Arc::clone(&doc.preamble_edits),
                                 header_renames: Arc::clone(&doc.header_renames),
                                 cell_edits: Arc::clone(&doc.cell_edits),
                                 overlay_bytes,
@@ -5105,6 +5211,7 @@ fn wake_dormant_document(
                         session: Arc::clone(&doc.session),
                         original_session: doc.original_session.take(),
                         working_copy: doc.working_copy.take(),
+                        preamble_edits: Arc::clone(&doc.preamble_edits),
                         header_renames: Arc::clone(&doc.header_renames),
                         cell_edits: Arc::clone(&doc.cell_edits),
                         overlay_bytes,
@@ -5130,6 +5237,7 @@ fn wake_dormant_document(
                             session: Arc::clone(&doc.session),
                             original_session: doc.original_session.take(),
                             working_copy: doc.working_copy.take(),
+                            preamble_edits: Arc::clone(&doc.preamble_edits),
                             header_renames: Arc::clone(&doc.header_renames),
                             cell_edits: Arc::clone(&doc.cell_edits),
                             overlay_bytes,

@@ -117,6 +117,11 @@ pub enum CommandId {
     CombineColumns,
     ShowAllWhitespace,
     ToggleWordWrap,
+    ToggleSemanticTinting,
+    ToggleFocusMode,
+    PinSelectedColumn,
+    UnpinSelectedColumn,
+    UnpinAllColumns,
     ThemeSystem,
     ThemeLight,
     ThemeDark,
@@ -232,6 +237,7 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         | CommandId::JoinFiles
         | CommandId::ShowAllWhitespace
         | CommandId::ToggleWordWrap
+        | CommandId::ToggleSemanticTinting
         | CommandId::ToggleVimMotions
         | CommandId::ThemeSystem
         | CommandId::ThemeLight
@@ -243,6 +249,7 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         CommandId::CloseWindow
         | CommandId::NextTab
         | CommandId::PreviousTab
+        | CommandId::ToggleFocusMode
         | CommandId::OpenCommandPalette => Some(CommandTarget::Window(ctx.window)),
         CommandId::TemporaryStorage | CommandId::InspectFile | CommandId::KeepEditing => {
             doc_target.or(Some(CommandTarget::Window(ctx.window)))
@@ -295,6 +302,9 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         | CommandId::SplitColumn
         | CommandId::CombineColumns
         | CommandId::Columns
+        | CommandId::PinSelectedColumn
+        | CommandId::UnpinSelectedColumn
+        | CommandId::UnpinAllColumns
         | CommandId::Filters
         | CommandId::PauseResumeIndexing
         | CommandId::VerifySectionBoundary
@@ -336,6 +346,8 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
             | CommandId::SelectAll
             | CommandId::ShowAllWhitespace
             | CommandId::ToggleWordWrap
+            | CommandId::ToggleSemanticTinting
+            | CommandId::ToggleFocusMode
             | CommandId::ToggleVimMotions
             | CommandId::ThemeSystem
             | CommandId::ThemeLight
@@ -383,6 +395,8 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         | CommandId::SelectAll
         | CommandId::ShowAllWhitespace
         | CommandId::ToggleWordWrap
+        | CommandId::ToggleSemanticTinting
+        | CommandId::ToggleFocusMode
         | CommandId::ToggleVimMotions
         | CommandId::ThemeSystem
         | CommandId::ThemeLight
@@ -399,6 +413,16 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         | CommandId::ToggleQueryBar
         | CommandId::ToggleCellInspector
         | CommandId::GoToRowOrColumn => open,
+        CommandId::PinSelectedColumn => document.is_some_and(|doc| {
+            doc.active_or_selected_column()
+                .is_some_and(|col| !doc.columns.is_pinned(col))
+                && doc.columns.pinned_count() < crate::MAX_PINNED_COLUMNS
+        }),
+        CommandId::UnpinSelectedColumn => document.is_some_and(|doc| {
+            doc.active_or_selected_column()
+                .is_some_and(|col| doc.columns.is_pinned(col))
+        }),
+        CommandId::UnpinAllColumns => document.is_some_and(|doc| doc.columns.pinned_count() > 0),
         CommandId::CopyAsTsv
         | CommandId::CopyAsCsv
         | CommandId::CopyAsJson
@@ -532,6 +556,20 @@ pub fn command_disabled_reason(
         }
         CommandId::SplitColumn => "Select exactly one column first",
         CommandId::CombineColumns => "Select two or more columns first",
+        CommandId::PinSelectedColumn => {
+            if doc.columns.pinned_count() >= crate::MAX_PINNED_COLUMNS {
+                "Maximum of 8 pinned columns reached"
+            } else if doc
+                .active_or_selected_column()
+                .is_some_and(|col| doc.columns.is_pinned(col))
+            {
+                "Column is already pinned"
+            } else {
+                "Select a cell or column first"
+            }
+        }
+        CommandId::UnpinSelectedColumn => "Selected column is not pinned",
+        CommandId::UnpinAllColumns => "No columns are pinned",
         CommandId::RenameHeader if !doc.session.dialect.has_header => "File has no header row",
         CommandId::PauseResumeIndexing => "Indexing is already complete",
         CommandId::VerifySectionBoundary => "Available only for bounded section tabs",

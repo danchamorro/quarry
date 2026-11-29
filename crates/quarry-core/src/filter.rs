@@ -1414,7 +1414,7 @@ impl Session {
         self.ensure_source_unchanged()?;
         let (section_base, section_end) = self.active_byte_range();
         let strip_bom_at_zero = !self.section_is_interior();
-        let data_start = u64::from(self.dialect.has_header && strip_bom_at_zero);
+        let data_start = self.data_start_row();
         // `max_bytes` is an absolute file offset (e.g. `StructuralIndex::committed_record_end()`),
         // so clamp it within `[section_base, section_end]` instead of adding `section_base` again.
         let scan_limit = max_bytes
@@ -1443,7 +1443,7 @@ impl Session {
         self.ensure_source_unchanged()?;
         let (section_base, section_end) = self.active_byte_range();
         let strip_bom_at_zero = !self.section_is_interior();
-        let expected_data_start = u64::from(self.dialect.has_header && strip_bom_at_zero);
+        let expected_data_start = self.data_start_row();
         if let Some(source) = &index.source
             && (source.path != self.path
                 || source.stamp != self.source_stamp
@@ -4803,6 +4803,7 @@ mod tests {
                 header_mode: HeaderMode::FirstRow,
                 sample_bytes: 128,
                 bootstrap_limit: 128,
+                ..OpenOptions::default()
             },
         )
         .unwrap();

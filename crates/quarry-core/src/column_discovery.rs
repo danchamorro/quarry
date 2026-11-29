@@ -113,6 +113,7 @@ mod tests {
                 rows: 1,
                 sample_bytes: 32,
                 bootstrap_limit: 32,
+                ..OpenOptions::default()
             },
         )
         .unwrap()

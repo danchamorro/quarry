@@ -1210,6 +1210,7 @@ fn structural_undo_snapshot_overlay_bytes_count_toward_memory_cap() {
             edit_history: quarry_workbench::EditHistory::default(),
             source_generation: 1,
             bookmarks: quarry_workbench::RowBookmarks::new(),
+            columns: None,
         });
         doc.working_copy = Some(wc);
         assert!(quarry_workbench::document_overlay_bytes(doc) >= 512);

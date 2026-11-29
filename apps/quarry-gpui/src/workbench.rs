@@ -24,11 +24,11 @@ use quarry_workbench::{
     HudAnnouncementTracker, HudIndexPhase, InspectWorkflow, JOIN_INPUT_RESERVED, JoinWorkflow,
     MessageSeverity, OmarchyThemeWatcher, Palette, ResidencyState, ResolvedTheme,
     ResourceHudSample, ResourceHudSampler, ResourceHudTargets, SchedulerError, SelectionModifiers,
-    SmartCopyError, SmartCopyFormat, SmartCopyPlan, StoragePreferences, StructuralDialog,
-    StructuralJob, ThemeAppearance, ThemePreference, ThemePreferences, VimMotionPreferences,
-    WakeOutcome, WindowId, WordWrapPreferences, WordWrapToggleOutcome, WorkbenchScheduler,
-    WorkbenchSchedulerConfig, WorkbenchTab, clear_index_cache_summary, command_disabled_reason,
-    evaluate_command, inspect_temporary_storage, materialization_progress,
+    SemanticTintPreferences, SmartCopyError, SmartCopyFormat, SmartCopyPlan, StoragePreferences,
+    StructuralDialog, StructuralJob, ThemeAppearance, ThemePreference, ThemePreferences,
+    VimMotionPreferences, WakeOutcome, WindowId, WordWrapPreferences, WordWrapToggleOutcome,
+    WorkbenchScheduler, WorkbenchSchedulerConfig, WorkbenchTab, clear_index_cache_summary,
+    command_disabled_reason, evaluate_command, inspect_temporary_storage, materialization_progress,
     omarchy_theme_fingerprint, resolve_theme, resolve_word_wrap, select_column, sort_progress,
     whitespace,
 };
@@ -106,9 +106,14 @@ pub struct DocumentSnapshot {
     pub split_at_bookmarks_disabled_reason: Option<String>,
     pub delimiter: u8,
     pub has_header: bool,
+    pub header_offset_rows: usize,
+    pub preamble_row_count: usize,
+    pub frozen_header_row_count: usize,
     pub encoding: Encoding,
     pub headers: Vec<String>,
+    pub column_order: Vec<usize>,
     pub shown_columns: Vec<usize>,
+    pub pinned_columns: Vec<usize>,
     pub total_rows: u64,
     pub available_rows: u64,
     pub filter_active: bool,
@@ -118,6 +123,7 @@ pub struct DocumentSnapshot {
     pub filter_expression: Option<Result<String, String>>,
     pub filter_query_generation: u64,
     pub edit_revision: u64,
+    pub header_revision: u64,
     pub default_live_filter_enabled: bool,
     pub filter_status: Option<String>,
     pub can_export_filtered: bool,
@@ -154,6 +160,7 @@ pub struct DocumentSnapshot {
     pub source_changed: bool,
     pub applied_delimiter: Option<u8>,
     pub applied_header_mode: HeaderMode,
+    pub applied_header_offset_rows: usize,
     pub applied_encoding: Option<Encoding>,
     pub is_compressed: bool,
     pub compressed_label: Option<String>,
@@ -357,6 +364,7 @@ pub struct WorkbenchController {
     whitespace_prefs: whitespace::Preferences,
     word_wrap_prefs: WordWrapPreferences,
     vim_prefs: VimMotionPreferences,
+    semantic_tint_prefs: SemanticTintPreferences,
     window_messages: BTreeMap<WindowId, AppMessage>,
     pending_review: Option<PendingReviewScope>,
     active_review_token: Option<u64>,
@@ -485,6 +493,7 @@ impl WorkbenchController {
             whitespace_prefs: whitespace::Preferences::load(None),
             word_wrap_prefs: WordWrapPreferences::load(None),
             vim_prefs: VimMotionPreferences::load(None),
+            semantic_tint_prefs: SemanticTintPreferences::load_from(None, false),
             window_messages: BTreeMap::new(),
             pending_review: None,
             active_review_token: None,
@@ -513,6 +522,7 @@ impl WorkbenchController {
         let whitespace_prefs = whitespace::Preferences::application();
         let word_wrap_prefs = WordWrapPreferences::application();
         let vim_prefs = VimMotionPreferences::application();
+        let semantic_tint_prefs = SemanticTintPreferences::load_default();
         let theme_home = std::env::var_os("HOME").map(PathBuf::from);
         let config = WorkbenchSchedulerConfig {
             defer_gzip_decompression: true,
@@ -523,6 +533,7 @@ impl WorkbenchController {
                 .with_whitespace_prefs(whitespace_prefs)
                 .with_word_wrap_prefs(word_wrap_prefs)
                 .with_vim_prefs(vim_prefs)
+                .with_semantic_tint_prefs(semantic_tint_prefs)
         });
         cx.set_global(WorkbenchGlobal(entity.clone()));
         Self::attach_coordinator(&entity, cx);
@@ -1184,9 +1195,44 @@ impl WorkbenchController {
         self
     }
 
+    pub fn with_semantic_tint_prefs(mut self, prefs: SemanticTintPreferences) -> Self {
+        self.semantic_tint_prefs = prefs;
+        self
+    }
+
     #[cfg(test)]
     pub fn set_vim_prefs_for_test(&mut self, prefs: VimMotionPreferences) {
         self.vim_prefs = prefs;
+    }
+
+    pub fn semantic_tinting_enabled(&self) -> bool {
+        self.semantic_tint_prefs.enabled
+    }
+
+    pub fn toggle_semantic_tinting(
+        &mut self,
+        window: WindowId,
+        cx: &mut Context<Self>,
+    ) -> (bool, Option<String>) {
+        let next = !self.semantic_tint_prefs.enabled;
+        let warning = self
+            .semantic_tint_prefs
+            .set_enabled(next)
+            .err()
+            .map(|error| format!("Could not save semantic tinting preference: {error}"));
+        self.last_hud_announcement.insert(
+            window,
+            HudAnnouncement {
+                text: if next {
+                    "Semantic tinting on".into()
+                } else {
+                    "Semantic tinting off".into()
+                },
+                is_alert: false,
+            },
+        );
+        cx.notify();
+        (next, warning)
     }
 
     pub fn vim_motions_enabled(&self) -> bool {
@@ -1741,9 +1787,14 @@ impl WorkbenchController {
             split_at_bookmarks_disabled_reason,
             delimiter: doc.session.dialect.delimiter,
             has_header: doc.session.dialect.has_header,
+            header_offset_rows: doc.session.header_offset_rows(),
+            preamble_row_count: doc.preamble_row_count(),
+            frozen_header_row_count: doc.frozen_header_row_count(),
             encoding: doc.session.encoding(),
             headers,
+            column_order: doc.columns.order.clone(),
             shown_columns: doc.columns.visible.clone(),
+            pinned_columns: doc.columns.pinned.clone(),
             total_rows: doc.available_data_rows(),
             available_rows: doc.grid_total_rows(),
             filter_active,
@@ -1755,6 +1806,7 @@ impl WorkbenchController {
                 .map(|res| res.map_err(|err| err.message)),
             filter_query_generation: doc.filter_query_generation,
             edit_revision: doc.edit_revision,
+            header_revision: doc.header_revision,
             default_live_filter_enabled: doc.default_live_filter_enabled(),
             filter_status: doc.filter_status.clone(),
             can_export_filtered: doc.is_filtered_export_ready(),
@@ -1795,6 +1847,7 @@ impl WorkbenchController {
             source_changed: doc.source_changed,
             applied_delimiter: tab.delimiter_mode.delimiter(),
             applied_header_mode: tab.header_mode,
+            applied_header_offset_rows: tab.header_offset_rows,
             applied_encoding: tab.encoding_mode,
             is_compressed: doc.is_compressed(),
             compressed_label: doc.compressed_label(),
@@ -2235,6 +2288,7 @@ impl WorkbenchController {
                 Some(b';') => quarry_workbench::DelimiterMode::Semicolon,
                 Some(_) => quarry_workbench::DelimiterMode::Auto,
             };
+            tab.header_offset_rows = options.header_offset_rows;
         }
         self.clear_viewport_read_state(id);
         self.pending_reveal_cells.remove(&id);
@@ -2318,6 +2372,48 @@ impl WorkbenchController {
         Ok(())
     }
 
+    /// Applies explicit underlying column order and per-column visibility from the Columns panel
+    /// without absorbing view-only pin ordering into `doc.columns.order`.
+    pub fn set_active_column_layout(
+        &mut self,
+        window: WindowId,
+        order: Vec<usize>,
+        shown: Vec<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(doc) = self.active_document_mut(window) {
+            let total = doc.columns.hidden.len();
+            let mut seen = vec![false; total];
+            let mut next_order = Vec::with_capacity(total);
+            for col in order {
+                if col < total && !seen[col] {
+                    seen[col] = true;
+                    next_order.push(col);
+                }
+            }
+            for &col in &doc.columns.order {
+                if col < total && !seen[col] {
+                    seen[col] = true;
+                    next_order.push(col);
+                }
+            }
+            let mut is_shown = vec![true; total];
+            for (col, flag) in is_shown.iter_mut().enumerate() {
+                if let Some(&visible) = shown.get(col) {
+                    *flag = visible;
+                }
+            }
+            doc.columns.order = next_order;
+            doc.columns.hidden = is_shown.iter().map(|&flag| !flag).collect();
+            doc.columns.shown = is_shown.iter().filter(|&&flag| flag).count();
+            doc.columns.refresh();
+            doc.bump_view_revision();
+            doc.clear_hidden_selection();
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
     pub fn set_active_shown_columns(
         &mut self,
         window: WindowId,
@@ -2347,6 +2443,47 @@ impl WorkbenchController {
             doc.clear_hidden_selection();
             cx.notify();
         }
+    }
+
+    pub fn reset_active_columns(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        if let Some(doc) = self.active_document_mut(window) {
+            doc.columns.reset();
+            doc.bump_view_revision();
+            doc.clear_hidden_selection();
+            cx.notify();
+        }
+    }
+
+    pub fn set_column_pinned_active(
+        &mut self,
+        window: WindowId,
+        source_col: usize,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let Some(doc) = self.active_document_mut(window) else {
+            return Err("Open a file first.".into());
+        };
+        let changed = doc.set_column_pinned(source_col, pinned)?;
+        if changed {
+            cx.notify();
+        }
+        Ok(changed)
+    }
+
+    pub fn unpin_all_columns_active(
+        &mut self,
+        window: WindowId,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let Some(doc) = self.active_document_mut(window) else {
+            return Err("Open a file first.".into());
+        };
+        let changed = doc.unpin_all_columns();
+        if changed {
+            cx.notify();
+        }
+        Ok(changed)
     }
 
     pub fn set_active_selection(&mut self, window: WindowId, selection: Option<GridSelection>) {
@@ -2667,6 +2804,34 @@ impl WorkbenchController {
             return Err("Open a file first.".into());
         };
         doc.rename_header(source_col, name)?;
+        self.scheduler.revoke_tab_close_approval(expected_doc_id);
+        let _ = self.scheduler.sync_fd_leases();
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn edit_preamble_cell_active(
+        &mut self,
+        window: WindowId,
+        expected_doc_id: DocumentId,
+        row: u64,
+        source_col: usize,
+        value: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.scheduler.active_document(window) != Some(expected_doc_id) {
+            return Err(
+                "The active document changed before this header band edit was applied. Switch back to the original tab or cancel."
+                    .into(),
+            );
+        }
+        if let Some(conflict) = self.scheduler.sibling_dirty_conflict(expected_doc_id) {
+            return Err(conflict);
+        }
+        let Some(doc) = self.active_document_mut(window) else {
+            return Err("Open a file first.".into());
+        };
+        doc.edit_preamble_cell(row, source_col, value)?;
         self.scheduler.revoke_tab_close_approval(expected_doc_id);
         let _ = self.scheduler.sync_fd_leases();
         cx.notify();

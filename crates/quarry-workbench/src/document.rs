@@ -85,7 +85,19 @@ pub fn owned_edit_snapshot_bytes() -> usize {
 pub struct MaterializationPreparation {
     pub undo: WorkingCopySnapshot,
     pub destination: PathBuf,
-    pub renames: BTreeMap<usize, Vec<u8>>,
+    pub frozen_headers: quarry_core::FrozenHeaderEdits,
+}
+
+/// How a completed structural working-copy materialization transforms `ColumnView` (order,
+/// hidden, and left-pinned columns).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColumnTransformKind {
+    /// Column indices are unchanged (Sort, Duplicates, Replace All, Cleanup, Insert/Delete Rows).
+    Preserve,
+    /// Columns were rearranged or deleted via `ColumnTransformation::Arrange`.
+    Arrange(Vec<usize>),
+    /// Column schema changed (Split, Combine, Insert Columns); reset view metadata.
+    Reset,
 }
 
 pub enum StructuralJob {
@@ -116,6 +128,7 @@ pub enum StructuralJob {
         destination: PathBuf,
         selected_columns: BTreeSet<usize>,
         undo: WorkingCopySnapshot,
+        column_transform: ColumnTransformKind,
     },
     Replacing {
         job: ReplaceAllJob,
@@ -153,6 +166,7 @@ pub struct MaterializedWorkingCopy {
     pub selected_columns: BTreeSet<usize>,
     pub notice: String,
     pub bookmark_transform: BookmarkTransform,
+    pub column_transform: ColumnTransformKind,
 }
 
 pub struct StructuralProgressDisplay {
@@ -376,6 +390,7 @@ pub struct Document {
     pub selected_columns: BTreeSet<usize>,
     pub column_selection_anchor: Option<usize>,
     pub headers: Vec<String>,
+    pub preamble_edits: SharedCellEdits,
     pub header_renames: Arc<BTreeMap<usize, Arc<String>>>,
     pub header_revision: u64,
     pub header_edit: Option<HeaderEdit>,
@@ -567,7 +582,7 @@ impl Document {
     /// Builds the view over a shared session (used when waking dormant dirty or compressed tabs).
     pub fn from_arc_session(session: Arc<Session>, path: &Path) -> Self {
         let buffer_rows = BOOTSTRAP_ROWS + 2 * OVERSCAN_ROWS;
-        let data_start = u64::from(session.dialect.has_header && !session.section_is_interior());
+        let data_start = session.data_start_row();
         let header_cols = session
             .section_header_row()
             .map_or(0, |row| row.fields.len());
@@ -693,6 +708,7 @@ impl Document {
             selected_columns: BTreeSet::new(),
             column_selection_anchor: None,
             headers,
+            preamble_edits: Arc::default(),
             header_renames: Arc::default(),
             header_revision: 0,
             header_edit: None,
@@ -722,6 +738,7 @@ impl Document {
             } else {
                 HeaderMode::NoHeader
             },
+            header_offset_rows: self.session.dialect.header_offset_rows,
             ..OpenOptions::default()
         }
     }
@@ -899,14 +916,16 @@ impl Document {
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
-        let job = match self.session.start_create_working_copy_inserting_rows(
-            renames,
-            self.owned_cell_edits(),
-            insertion,
-            &destination,
-        ) {
+        let job = match self
+            .session
+            .start_create_working_copy_inserting_rows_with_frozen_header_edits(
+                frozen_headers,
+                self.owned_cell_edits(),
+                insertion,
+                &destination,
+            ) {
             Ok(job) => job,
             Err(QuarryError::SourceChanged) => {
                 self.cleanup_empty_working_copy();
@@ -1093,15 +1112,17 @@ impl Document {
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
         let deleted_ranges = rows.clone();
-        let job = match self.session.start_create_working_copy_deleting_rows(
-            renames,
-            self.owned_cell_edits(),
-            rows,
-            &destination,
-        ) {
+        let job = match self
+            .session
+            .start_create_working_copy_deleting_rows_with_frozen_header_edits(
+                frozen_headers,
+                self.owned_cell_edits(),
+                rows,
+                &destination,
+            ) {
             Ok(job) => job,
             Err(QuarryError::SourceChanged) => {
                 self.cleanup_empty_working_copy();
@@ -1209,20 +1230,22 @@ impl Document {
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
-        let job = match self.session.start_create_sorted_working_copy_with_options(
-            renames,
-            self.owned_cell_edits(),
-            plan.clone(),
-            &destination,
-            quarry_core::SortOptions {
-                temporary_directory: Some(&self.working_directory),
-                source_index: self.index.as_ref(),
-                threads: None,
-                memory_budget_bytes: None,
-            },
-        ) {
+        let job = match self
+            .session
+            .start_create_sorted_working_copy_with_frozen_header_edits(
+                frozen_headers,
+                self.owned_cell_edits(),
+                plan.clone(),
+                &destination,
+                quarry_core::SortOptions {
+                    temporary_directory: Some(&self.working_directory),
+                    source_index: self.index.as_ref(),
+                    threads: None,
+                    memory_budget_bytes: None,
+                },
+            ) {
             Ok(job) => job,
             Err(QuarryError::SourceChanged) => {
                 self.cleanup_empty_working_copy();
@@ -1293,10 +1316,10 @@ impl Document {
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
-        let job = match self.session.start_find_duplicates_with_options(
-            renames,
+        let job = match self.session.start_find_duplicates_with_frozen_header_edits(
+            frozen_headers,
             self.owned_cell_edits(),
             DuplicateSpec {
                 target,
@@ -1492,12 +1515,14 @@ impl Document {
         let undo = WorkingCopySnapshot {
             path: self.session.path().to_path_buf(),
             overlay: StructuralOverlay {
+                preamble_edits: self.preamble_edits.as_ref().clone(),
                 header_renames: self.header_renames.as_ref().clone(),
                 cell_edits: self.cell_edits.as_ref().clone(),
             },
             edit_history: self.edit_history.clone(),
             source_generation: self.source_generation,
             bookmarks: self.bookmarks.clone(),
+            columns: Some(self.columns.clone()),
         };
         let state = self
             .working_copy
@@ -1508,15 +1533,11 @@ impl Document {
             .map_err(AppMessage::error)?;
         state.prune_directories(self.session.path());
         let destination = state.next_path().map_err(AppMessage::error)?;
-        let renames = self
-            .header_renames
-            .iter()
-            .map(|(column, name)| (*column, name.as_bytes().to_vec()))
-            .collect();
+        let frozen_headers = self.frozen_header_edits();
         Ok(MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         })
     }
 
@@ -1525,17 +1546,28 @@ impl Document {
         transformation: ColumnTransformation,
         selected_columns: BTreeSet<usize>,
     ) -> Result<(), AppMessage> {
+        let column_transform = match &transformation {
+            ColumnTransformation::Arrange { output_columns, .. } => {
+                ColumnTransformKind::Arrange(output_columns.clone())
+            }
+            ColumnTransformation::Cleanup(_) => ColumnTransformKind::Preserve,
+            ColumnTransformation::Split { .. }
+            | ColumnTransformation::Join { .. }
+            | ColumnTransformation::Insert { .. } => ColumnTransformKind::Reset,
+        };
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
-        let job = match self.session.start_create_working_copy(
-            renames,
-            self.owned_cell_edits(),
-            transformation,
-            destination.clone(),
-        ) {
+        let job = match self
+            .session
+            .start_create_working_copy_with_frozen_header_edits(
+                frozen_headers,
+                self.owned_cell_edits(),
+                transformation,
+                destination.clone(),
+            ) {
             Ok(job) => job,
             Err(QuarryError::SourceChanged) => {
                 self.cleanup_empty_working_copy();
@@ -1563,6 +1595,7 @@ impl Document {
             destination,
             selected_columns,
             undo,
+            column_transform,
         });
         self.structural_status = Some("Applying column edit…".into());
         self.structural_cancel_requested = false;
@@ -1591,14 +1624,16 @@ impl Document {
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
-        let job = match self.session.start_create_cleaned_working_copy(
-            renames,
-            self.owned_cell_edits(),
-            cleanup,
-            destination.clone(),
-        ) {
+        let job = match self
+            .session
+            .start_create_cleaned_working_copy_with_frozen_header_edits(
+                frozen_headers,
+                self.owned_cell_edits(),
+                cleanup,
+                destination.clone(),
+            ) {
             Ok(job) => job,
             Err(error) => {
                 self.cleanup_empty_working_copy();
@@ -1650,12 +1685,12 @@ impl Document {
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
         let job = match self
             .session
-            .start_create_replaced_working_copy_with_options(
-                renames,
+            .start_create_replaced_working_copy_with_frozen_header_edits(
+                frozen_headers,
                 self.owned_cell_edits(),
                 LiteralReplacement {
                     needle: query.to_vec(),
@@ -1879,6 +1914,7 @@ impl Document {
                         if summary.changed_cells == 1 { "" } else { "s" }
                     ),
                     bookmark_transform: BookmarkTransform::PreserveSameRows,
+                    column_transform: ColumnTransformKind::Preserve,
                 })),
                 Ok(outcome @ (CleanupOutcome::Unchanged | CleanupOutcome::Cancelled)) => {
                     self.remove_working_file(&destination);
@@ -1908,6 +1944,7 @@ impl Document {
                 destination,
                 selected_columns,
                 undo,
+                column_transform,
             } => match job.wait() {
                 Ok(SaveAsOutcome::Complete(summary)) => Ok(Some(MaterializedWorkingCopy {
                     path: summary.destination,
@@ -1916,6 +1953,7 @@ impl Document {
                     selected_columns,
                     notice: "Column edit applied. Save to keep it, or discard changes.".into(),
                     bookmark_transform: BookmarkTransform::PreserveSameRows,
+                    column_transform,
                 })),
                 Ok(SaveAsOutcome::Cancelled) => {
                     self.remove_working_file(&destination);
@@ -1957,6 +1995,7 @@ impl Document {
                         before_row: position,
                         count,
                     },
+                    column_transform: ColumnTransformKind::Preserve,
                 })),
                 Ok(SaveAsOutcome::Cancelled) => {
                     self.remove_working_file(&destination);
@@ -1995,6 +2034,7 @@ impl Document {
                         if count == 1 { "" } else { "s" }
                     ),
                     bookmark_transform: BookmarkTransform::ShiftDeleteRows { deleted_ranges },
+                    column_transform: ColumnTransformKind::Preserve,
                 })),
                 Ok(SaveAsOutcome::Cancelled) => {
                     self.remove_working_file(&destination);
@@ -2034,6 +2074,7 @@ impl Document {
                             if count == 1 { "" } else { "s" }
                         ),
                         bookmark_transform: BookmarkTransform::PreserveSameRows,
+                        column_transform: ColumnTransformKind::Preserve,
                     }))
                 }
                 Ok(ReplaceAllOutcome::NoMatch) => {
@@ -2094,6 +2135,7 @@ impl Document {
                         selected_columns,
                         notice: format!("{operation} Save to keep it, or discard changes."),
                         bookmark_transform: BookmarkTransform::ClearRowOrderChanged,
+                        column_transform: ColumnTransformKind::Preserve,
                     }))
                 }
                 Ok(SortOutcome::Cancelled) => {
@@ -2497,12 +2539,13 @@ impl Document {
         self.live_watch_last_generation = snap.generation;
         self.live_watch_last_ui_sync = Instant::now() - WATCH_REPAINT_THROTTLE;
         self.live_watch_snapshot = Some(snap);
-        self.live_watch_header_row =
-            if self.session.dialect.has_header && initial_committed_rows > 0 {
-                job.read_rows(0, 1).ok().and_then(|mut rows| rows.pop())
-            } else {
-                None
-            };
+        self.live_watch_header_row = match self.session.header_row_index() {
+            Some(header_row) if initial_committed_rows > header_row => job
+                .read_rows(header_row, 1)
+                .ok()
+                .and_then(|mut rows| rows.pop()),
+            _ => None,
+        };
         if self.live_watch_header_row.is_some() {
             self.refresh_column_headers();
         }
@@ -2774,13 +2817,15 @@ impl Document {
                 }
             }
         }
-        let committed_header_row = if self.session.dialect.has_header
-            && self.live_watch_header_row.is_none()
-            && snap.committed_rows > 0
-        {
-            job.read_rows(0, 1).ok().and_then(|mut rows| rows.pop())
-        } else {
-            None
+        let committed_header_row = match self.session.header_row_index() {
+            Some(header_row)
+                if self.live_watch_header_row.is_none() && snap.committed_rows > header_row =>
+            {
+                job.read_rows(header_row, 1)
+                    .ok()
+                    .and_then(|mut rows| rows.pop())
+            }
+            _ => None,
         };
         self.live_watch_last_generation = snap.generation;
         self.index = Some(live_index);
@@ -3968,14 +4013,12 @@ impl Document {
 
         let job = self
             .session
-            .start_filtered_export_with_edits(
+            .start_filtered_export_with_frozen_header_edits(
                 query,
                 Arc::new(self.cell_edits.as_ref().clone()),
-                self.header_renames
-                    .iter()
-                    .map(|(&column, name)| (column, name.as_bytes().to_vec()))
-                    .collect(),
+                self.frozen_header_edits(),
                 destination,
+                None,
             )
             .map_err(|error| {
                 if matches!(error, QuarryError::SourceChanged) {
@@ -4077,16 +4120,14 @@ impl Document {
     }
 
     /// Returns the 1-based global data row number for a local physical `row` when a counted scan
-    /// proved exact global ordinals, or `None` (*"global row unknown"*).
+    /// proved exact global ordinals, or `None` (*"global row unknown"* or inside the frozen header band).
     pub fn global_data_row_number(&self, local_physical_row: u64) -> Option<u64> {
         let first_physical = self.section_first_global_row()?;
         let global_physical = first_physical.saturating_add(local_physical_row);
-        if self.session.dialect.has_header {
-            // Global physical row 0 is the header; physical row 1 is data row 1.
-            Some(global_physical)
-        } else {
-            Some(global_physical.saturating_add(1))
-        }
+        let global_frozen = self.session.frozen_header_row_count() as u64;
+        global_physical
+            .checked_sub(global_frozen)
+            .map(|zero_based| zero_based.saturating_add(1))
     }
 
     /// Returns the 1-based global data row ordinal for bookmark keying: always `Some` on whole
@@ -4395,19 +4436,19 @@ impl Document {
     pub fn refresh_bookmark_global_ordinals(&mut self) {
         let is_section = self.is_section();
         let data_start = self.data_start;
-        let has_header = self.session.dialect.has_header;
+        let global_frozen = self.session.frozen_header_row_count() as u64;
         let first_global = self.section_first_global_row();
         self.bookmarks.backfill_global_ordinals(|local_row| {
             if is_section {
                 let first_physical = first_global?;
                 let global_physical = first_physical.saturating_add(local_row);
-                if has_header {
-                    Some(global_physical)
-                } else {
-                    Some(global_physical.saturating_add(1))
-                }
+                global_physical
+                    .checked_sub(global_frozen)
+                    .map(|zero_based| zero_based.saturating_add(1))
             } else {
-                Some(local_row.saturating_add(1).saturating_sub(data_start))
+                local_row
+                    .checked_sub(data_start)
+                    .map(|zero_based| zero_based.saturating_add(1))
             }
         });
     }
@@ -4604,13 +4645,103 @@ impl Document {
         match job.wait() {
             Ok(VerifyBoundaryOutcome::Verified {
                 bounds,
-                boundary_changed,
+                mut boundary_changed,
             }) => {
-                if !boundary_changed {
+                let upgraded = (!boundary_changed)
+                    .then(|| self.session.with_verified_section_bounds(bounds).ok())
+                    .flatten();
+                if let Some(ref upgraded) = upgraded
+                    && upgraded.data_start_row() != self.data_start
+                    && (self
+                        .cell_edits
+                        .keys()
+                        .any(|&(row, _)| row < upgraded.data_start_row())
+                        || self
+                            .cell_edit
+                            .as_ref()
+                            .is_some_and(|edit| edit.row < upgraded.data_start_row())
+                        || self
+                            .edit_history
+                            .has_cell_edit_below(upgraded.data_start_row()))
+                {
+                    boundary_changed = true;
+                } else if let Some(upgraded) = upgraded {
                     self.verified_bounds_override = Some(bounds);
                     self.pending_verified_reopen = None;
-                    if let Ok(upgraded) = self.session.with_verified_section_bounds(bounds) {
-                        self.session = Arc::new(upgraded);
+                    let prev_data_start = self.data_start;
+                    let new_data_start = upgraded.data_start_row();
+                    self.session = Arc::new(upgraded);
+                    if new_data_start != prev_data_start {
+                        self.data_start = new_data_start;
+                        self.header_revision = self.header_revision.wrapping_add(1);
+                        if self
+                            .cell_edit
+                            .as_ref()
+                            .is_some_and(|edit| edit.row < new_data_start)
+                        {
+                            self.cell_edit = None;
+                        }
+                        if self
+                            .selection
+                            .is_some_and(|selection| selection.row() < new_data_start)
+                        {
+                            self.selection = None;
+                        }
+                        self.clear_cell_range();
+                        if self
+                            .reveal_cell
+                            .is_some_and(|(row, _)| row < new_data_start)
+                        {
+                            self.reveal_cell = None;
+                        }
+                        if self
+                            .cursor
+                            .active()
+                            .is_some_and(|cell| cell.row < new_data_start)
+                            || self
+                                .cursor
+                                .anchor()
+                                .is_some_and(|cell| cell.row < new_data_start)
+                        {
+                            self.cursor.clear();
+                        }
+                        self.clear_row_selection();
+                        for row in prev_data_start..new_data_start {
+                            self.bookmarks.remove_row(row);
+                        }
+                        if self.search_job.is_some() {
+                            self.cancel_search();
+                            self.search_job = None;
+                        }
+                        if self.last_match.is_some_and(|m| m.row < new_data_start)
+                            || self.search_history.iter().any(|m| m.row < new_data_start)
+                        {
+                            self.last_match = None;
+                            self.search_history.clear();
+                            self.search_history_limits.clear();
+                            self.search_history_index = None;
+                            self.search_status = None;
+                            self.search_paused_row_limit = None;
+                        }
+                        if self.filter_active() {
+                            self.queue_filter_refresh();
+                        }
+                        self.refresh_column_headers();
+                        let prev_viewport = self.viewport_start;
+                        let max_start = self.data_start.saturating_add(max_viewport_start(
+                            self.available_data_rows(),
+                            self.visible_rows,
+                        ));
+                        self.viewport_start =
+                            self.viewport_start.max(new_data_start).min(max_start);
+                        if self.viewport_start != prev_viewport {
+                            self.scroll_points = 0.0;
+                        }
+                        self.buffer_start = self.viewport_start;
+                        self.buffered_rows.clear();
+                        self.whitespace.invalidate_rows();
+                        self.bump_view_revision();
+                        let _ = self.load_buffer(self.viewport_start);
                     }
                     if let Some(orig) = self.original_session.as_mut()
                         && let Ok(upgraded) = orig.with_verified_section_bounds(bounds)
@@ -4628,15 +4759,42 @@ impl Document {
                             "Section boundaries verified.".into()
                         },
                     );
-                } else {
+                } else if !boundary_changed {
+                    self.verified_bounds_override = Some(bounds);
+                    self.pending_verified_reopen = None;
+                    if let Some(orig) = self.original_session.as_mut()
+                        && let Ok(upgraded) = orig.with_verified_section_bounds(bounds)
+                    {
+                        *orig = upgraded;
+                    }
+                    self.refresh_bookmark_global_ordinals();
+                    self.section_verify_status = Some(
+                        if let Some(first) = self.global_data_row_number(self.data_start) {
+                            format!(
+                                "Section boundaries verified (starts at row {}).",
+                                group_digits(first)
+                            )
+                        } else {
+                            "Section boundaries verified.".into()
+                        },
+                    );
+                }
+                if boundary_changed {
                     self.pending_verified_reopen = Some(bounds);
-                    self.section_verify_status = Some(if self.is_dirty() {
-                        "Verified boundaries shifted. Save your draft as a new file first, or reopen at the verified bounds."
-                            .into()
-                    } else {
-                        "Verified boundaries shifted. Ready to reopen at exact record boundaries."
-                            .into()
-                    });
+                    self.section_verify_status = Some(
+                        if self.is_dirty()
+                            || self.cell_edit.is_some()
+                            || self.header_edit.is_some()
+                            || !self.edit_history.undo.is_empty()
+                            || !self.edit_history.redo.is_empty()
+                        {
+                            "Verified boundaries shifted. Save your draft as a new file first, or reopen at the verified bounds."
+                                .into()
+                        } else {
+                            "Verified boundaries shifted. Ready to reopen at exact record boundaries."
+                                .into()
+                        },
+                    );
                 }
                 Some(Ok(VerifyBoundaryOutcome::Verified {
                     bounds,
@@ -4818,43 +4976,36 @@ impl Document {
         {
             return Err(AppMessage::warning("Make a change before saving."));
         }
-        let renames = self
-            .header_renames
-            .iter()
-            .map(|(column, name)| (*column, name.as_bytes().to_vec()))
-            .collect();
+        let frozen_headers = self.frozen_header_edits();
         let saving_in_place = destination.is_none();
         let save_as_transformation = self.save_as_transformation();
         let result = match destination {
-            Some(destination) if utf8 => self.session.start_save_as_utf8(
-                renames,
+            Some(destination) if utf8 => self.session.start_save_as_utf8_with_frozen_header_edits(
+                frozen_headers,
                 self.owned_cell_edits(),
                 save_as_transformation,
                 destination,
             ),
-            Some(destination) => match save_as_transformation {
-                Some(transformation) => self.session.start_save_as_with_transformation(
-                    renames,
-                    self.owned_cell_edits(),
-                    transformation,
-                    destination,
-                ),
-                None => self.session.start_save_as_with_edits(
-                    renames,
-                    self.owned_cell_edits(),
-                    destination,
-                ),
-            },
-            None if self.has_structural_edits() => self.session.start_save_to_original(
-                renames,
+            Some(destination) => self.session.start_save_as_with_frozen_header_edits(
+                frozen_headers,
                 self.owned_cell_edits(),
-                self.original_session
-                    .as_ref()
-                    .expect("a structural working copy retains the original source guard"),
+                save_as_transformation,
+                destination,
             ),
-            None => self
+            None if self.has_structural_edits() => self
                 .session
-                .start_save_with_edits(renames, self.owned_cell_edits()),
+                .start_save_to_original_with_frozen_header_edits(
+                    frozen_headers,
+                    self.owned_cell_edits(),
+                    self.original_session
+                        .as_ref()
+                        .expect("a structural working copy retains the original source guard"),
+                ),
+            None => self.session.start_save_with_frozen_header_edits(
+                frozen_headers,
+                self.owned_cell_edits(),
+                None,
+            ),
         };
         let job = match result {
             Ok(job) => job,
@@ -5161,6 +5312,163 @@ impl Document {
         self.clear_hidden_selection();
     }
 
+    /// Pin or unpin `column` (keyed by source column). Non-dirty view metadata.
+    pub fn set_column_pinned(&mut self, column: usize, pinned: bool) -> Result<bool, String> {
+        self.commit_edits();
+        self.validate_column(column)?;
+        let changed = self.columns.set_pinned(column, pinned)?;
+        if changed {
+            self.bump_view_revision();
+            self.refresh_column_headers();
+        }
+        Ok(changed)
+    }
+
+    /// Unpin every currently pinned column. Non-dirty view metadata.
+    pub fn unpin_all_columns(&mut self) -> bool {
+        self.commit_edits();
+        if self.columns.unpin_all() {
+            self.bump_view_revision();
+            self.refresh_column_headers();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the sole selected column or the active cursor/selection column for single-column
+    /// view actions such as Pin / Unpin.
+    pub fn active_or_selected_column(&self) -> Option<usize> {
+        if self.selected_columns.len() == 1 {
+            return self.selected_columns.iter().next().copied();
+        }
+        if let Some(active) = self.cursor.active() {
+            return Some(active.column);
+        }
+        match self.selection {
+            Some(GridSelection::Cell { column, .. }) => Some(column),
+            _ => None,
+        }
+    }
+
+    /// Monotonic generation token for viewport-only semantic tinting cache invalidation.
+    pub fn semantic_generation(&self) -> u64 {
+        let mut h = self.instance_id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^= self.source_generation.rotate_left(13);
+        h ^= self.edit_revision.rotate_left(29);
+        h ^= self.header_revision.rotate_left(41);
+        h
+    }
+
+    /// Builds owned [`quarry_core::FrozenHeaderEdits`] (preamble + column header edits) for
+    /// Save, Export, Sort, Duplicates, Replace All, and structural working-copy jobs.
+    pub fn frozen_header_edits(&self) -> quarry_core::FrozenHeaderEdits {
+        quarry_core::FrozenHeaderEdits {
+            preamble: self
+                .preamble_edits
+                .iter()
+                .map(|(&key, value)| (key, value.as_ref().clone()))
+                .collect(),
+            headers: self
+                .header_renames
+                .iter()
+                .map(|(&column, name)| (column, name.as_bytes().to_vec()))
+                .collect(),
+        }
+    }
+
+    /// Number of leading preamble rows before the column header row (`0..=16`).
+    pub fn preamble_row_count(&self) -> usize {
+        self.session.preamble_rows().len()
+    }
+
+    /// Total frozen header band rows (`header_offset_rows + has_header`, `0..=16`).
+    pub fn frozen_header_row_count(&self) -> usize {
+        self.session.frozen_header_row_count()
+    }
+
+    /// Returns the effective bytes of a leading preamble cell (`row < preamble_row_count()`).
+    pub fn preamble_cell_bytes(&self, row: u64, column: usize) -> Option<&[u8]> {
+        if let Some(edited) = self.preamble_edits.get(&(row, column)) {
+            return Some(edited.as_slice());
+        }
+        let row_idx = usize::try_from(row).ok()?;
+        self.session
+            .preamble_rows()
+            .get(row_idx)?
+            .fields
+            .get(column)
+            .map(Vec::as_slice)
+    }
+
+    /// Returns true when the preamble cell at `(row, column)` can be edited as a header edit.
+    pub fn preamble_cell_is_editable(&self, row: u64, column: usize) -> bool {
+        !self.is_compressed()
+            && !self.is_section()
+            && !self.is_live_watching()
+            && !self.join_reserved()
+            && self.save_job.is_none()
+            && self.export_job.is_none()
+            && self.search_job.is_none()
+            && self.structural_job.is_none()
+            && usize::try_from(row)
+                .ok()
+                .and_then(|r| self.session.preamble_rows().get(r))
+                .and_then(|r| r.fields.get(column))
+                .is_some_and(|bytes| std::str::from_utf8(bytes).is_ok())
+    }
+
+    /// Edits a cell inside the frozen preamble band (`0..header_offset_rows`). Counts as a
+    /// header edit: bumps `header_revision`, participates in Undo/Redo, marks the document dirty,
+    /// and persists on Save/Export/Sort/Dedup/Replace.
+    pub fn edit_preamble_cell(
+        &mut self,
+        row: u64,
+        column: usize,
+        value: String,
+    ) -> Result<(), String> {
+        if let Some(reason) = self.compressed_read_only_reason() {
+            return Err(reason.into());
+        }
+        if self.is_live_watching() {
+            return Err(LIVE_WATCH_READ_ONLY_REASON.into());
+        }
+        if self.is_section() {
+            return Err(
+                "Frozen header edits are disabled on section documents. Use Save Section As New to edit on a standalone copy.".into(),
+            );
+        }
+        if self.join_reserved() {
+            return Err(JOIN_INPUT_RESERVED.into());
+        }
+        if self.save_job.is_some() {
+            return Err("Wait for the save to finish before editing frozen headers.".into());
+        }
+        if self.export_job.is_some() {
+            return Err(
+                "Wait for the filtered export to finish before editing frozen headers.".into(),
+            );
+        }
+        if self.search_job.is_some() {
+            return Err("Wait for the search to finish before editing frozen headers.".into());
+        }
+        if !self.preamble_cell_is_editable(row, column) {
+            return Err("Only UTF-8 cells in the frozen header band can be edited.".into());
+        }
+        let row_idx = usize::try_from(row).expect("editable preamble row fits usize");
+        let source = self.session.preamble_rows()[row_idx].fields[column].as_slice();
+        let next = (value.as_bytes() != source).then(|| value.into_bytes());
+        if self
+            .preamble_edits
+            .get(&(row, column))
+            .map(|v| v.as_slice())
+            != next.as_deref()
+        {
+            self.record_value_edit(EditTarget::PreambleCell(row, column), next);
+        }
+        Ok(())
+    }
+
     pub fn known_width(&self) -> usize {
         self.total_columns.max(self.progress.columns_found)
     }
@@ -5248,7 +5556,7 @@ impl Document {
         let mut fields = self
             .live_watch_header_row
             .as_ref()
-            .or_else(|| self.session.first_rows.first())
+            .or_else(|| self.session.header_row())
             .map(|row| row.fields.clone())
             .unwrap_or_default();
         for (column, name) in self.header_renames.iter() {
@@ -5277,13 +5585,7 @@ impl Document {
     }
 
     pub fn source_header_name(&self, column: usize) -> Option<&str> {
-        if !self.session.dialect.has_header {
-            return None;
-        }
-        let header_row = self
-            .session
-            .section_header_row()
-            .or_else(|| self.session.first_rows.first())?;
+        let header_row = self.session.header_row()?;
         let field = header_row.fields.get(column)?;
         std::str::from_utf8(field).ok()
     }
@@ -5474,6 +5776,10 @@ impl Document {
 
         let after = after.map(|value| value.into_boxed_slice().into_vec());
         let before = match target {
+            EditTarget::PreambleCell(row, column) => self
+                .preamble_edits
+                .get(&(row, column))
+                .map(|value| value.as_ref().clone()),
             EditTarget::Header(column) => self
                 .header_renames
                 .get(&column)
@@ -5502,6 +5808,14 @@ impl Document {
 
         self.whitespace.invalidate();
         match target {
+            EditTarget::PreambleCell(row, column) => {
+                if let Some(value) = value {
+                    Arc::make_mut(&mut self.preamble_edits).insert((row, column), Arc::new(value));
+                } else {
+                    Arc::make_mut(&mut self.preamble_edits).remove(&(row, column));
+                }
+                self.header_revision = self.header_revision.wrapping_add(1);
+            }
             EditTarget::Header(column) => {
                 if let Some(value) = value {
                     Arc::make_mut(&mut self.header_renames).insert(
@@ -5543,8 +5857,16 @@ impl Document {
         }
         self.header_edit = None;
         self.whitespace.invalidate();
+        let mut changed = false;
         if !self.header_renames.is_empty() {
             self.header_renames = Arc::default();
+            changed = true;
+        }
+        if !self.preamble_edits.is_empty() {
+            self.preamble_edits = Arc::default();
+            changed = true;
+        }
+        if changed {
             self.header_revision = self.header_revision.wrapping_add(1);
         }
         self.refresh_column_headers();
@@ -5591,19 +5913,20 @@ impl Document {
     }
 
     pub fn is_dirty(&self) -> bool {
-        let header_dirty = self.header_edit.as_ref().map_or_else(
-            || !self.header_renames.is_empty(),
-            |edit| {
-                self.header_renames
-                    .keys()
-                    .any(|column| *column != edit.column)
-                    || edit.draft.as_bytes()
-                        != self
-                            .source_header_name(edit.column)
-                            .expect("active header edit has source text")
-                            .as_bytes()
-            },
-        );
+        let header_dirty = !self.preamble_edits.is_empty()
+            || self.header_edit.as_ref().map_or_else(
+                || !self.header_renames.is_empty(),
+                |edit| {
+                    self.header_renames
+                        .keys()
+                        .any(|column| *column != edit.column)
+                        || edit.draft.as_bytes()
+                            != self
+                                .source_header_name(edit.column)
+                                .expect("active header edit has source text")
+                                .as_bytes()
+                },
+            );
         header_dirty || self.has_cell_edits() || self.has_structural_edits()
     }
 
@@ -5639,6 +5962,7 @@ impl Document {
                 .working_copy
                 .as_ref()
                 .is_some_and(|state| state.undo.is_some())
+            && self.preamble_edits.is_empty()
             && self.header_renames.is_empty()
             && !self.has_cell_edits()
             && self.header_edit.is_none()
@@ -6374,8 +6698,7 @@ impl Document {
             return Some(name.as_bytes());
         }
         self.session
-            .section_header_row()
-            .or_else(|| self.session.first_rows.first())?
+            .header_row()?
             .fields
             .get(column)
             .map(|value| value.as_slice())
@@ -6715,8 +7038,7 @@ impl Document {
         let Some(raw_bytes) = self
             .live_watch_header_row
             .as_ref()
-            .or_else(|| self.session.section_header_row())
-            .or_else(|| self.session.first_rows.first())
+            .or_else(|| self.session.header_row())
             .and_then(|row| row.fields.get(source_col))
         else {
             return Ok(None);
@@ -7293,6 +7615,12 @@ impl Document {
         if self.is_section() {
             return Err(
                 "Open-tab Join is not supported for bounded section tabs yet; save the section as a new file to join it."
+                    .into(),
+            );
+        }
+        if self.session.header_offset_rows() > 0 {
+            return Err(
+                "Open-tab Join is not supported for tabs with frozen header preamble rows yet; reopen with header offset 0 to join it."
                     .into(),
             );
         }
@@ -8919,8 +9247,8 @@ mod tests {
             .to_owned();
         let job = document
             .session
-            .start_create_working_copy(
-                preparation.renames,
+            .start_create_working_copy_with_frozen_header_edits(
+                preparation.frozen_headers,
                 document.owned_cell_edits(),
                 quarry_core::ColumnTransformation::Arrange {
                     source_width: 2,
@@ -9246,5 +9574,604 @@ mod tests {
         }
 
         doc.shutdown();
+    }
+
+    #[test]
+    fn frozen_header_band_preamble_edit_counts_as_header_edit_undo_redo_and_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preamble.csv");
+        std::fs::write(
+            &path,
+            "Report,Q3,USD\nGenerated,2026-11-28,Internal\nid,name,amount\n1,Alice,100\n2,Bob,200\n",
+        )
+        .unwrap();
+
+        let mut doc = Document::prepare_with_encoding(
+            &path,
+            OpenOptions {
+                delimiter: Some(b','),
+                header_mode: HeaderMode::FirstRow,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(doc.preamble_row_count(), 2);
+        assert_eq!(doc.frozen_header_row_count(), 3);
+        assert_eq!(doc.data_start, 3);
+        assert_eq!(doc.headers, vec!["id", "name", "amount"]);
+        assert!(!doc.is_dirty());
+        let rev0 = doc.header_revision;
+
+        // Pinning a column is non-dirty metadata.
+        assert_eq!(doc.set_column_pinned(2, true), Ok(true));
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.columns.pinned, vec![2]);
+        assert_eq!(doc.columns.visible, vec![2, 0, 1]);
+
+        // Editing a preamble cell counts as a header edit: bumps header_revision, dirty, Undo/Redo.
+        doc.edit_preamble_cell(0, 1, "Q4".into()).unwrap();
+        assert!(doc.is_dirty());
+        assert_eq!(doc.header_revision, rev0 + 1);
+        assert_eq!(doc.preamble_cell_bytes(0, 1), Some(&b"Q4"[..]));
+
+        // Undo & Redo via edit_history + set_edit_value (identical to WorkbenchScheduler::undo_or_redo).
+        let undone = doc.edit_history.undo.pop_back().unwrap();
+        doc.set_edit_value(undone.target, undone.before.clone());
+        doc.edit_history.redo.push(undone);
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.header_revision, rev0 + 2);
+        assert_eq!(doc.preamble_cell_bytes(0, 1), Some(&b"Q3"[..]));
+
+        let redone = doc.edit_history.redo.pop().unwrap();
+        doc.set_edit_value(redone.target, redone.after.clone());
+        doc.edit_history.undo.push_back(redone);
+        assert!(doc.is_dirty());
+        assert_eq!(doc.header_revision, rev0 + 3);
+        assert_eq!(doc.preamble_cell_bytes(0, 1), Some(&b"Q4"[..]));
+
+        // Save As persists both preamble edit and header rename.
+        doc.rename_header(2, "total".into()).unwrap();
+        let out = dir.path().join("saved.csv");
+        doc.start_save_as(out.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while doc.save_job.is_some() {
+            assert!(Instant::now() < deadline);
+            doc.poll_save().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "Report,Q4,USD\nGenerated,2026-11-28,Internal\nid,name,total\n1,Alice,100\n2,Bob,200\n"
+        );
+
+        // Open-tab Join cleanly rejects offset-bearing tabs instead of treating preamble row 0 as schema.
+        let join_err = match doc.capture_join_document(1) {
+            Err(err) => err,
+            Ok(_) => panic!("offset-bearing tab must be rejected by open-tab Join"),
+        };
+        assert!(join_err.contains("frozen header preamble"));
+        doc.shutdown();
+    }
+
+    #[test]
+    fn move_selected_columns_preserves_moved_order_in_view_save_and_save_as() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("move_cols.csv");
+        std::fs::write(&path, "A,B,C\n1,2,3\n4,5,6\n").unwrap();
+
+        let mut scheduler =
+            crate::WorkbenchScheduler::new(crate::WorkbenchSchedulerConfig::default());
+        let win = crate::WindowId::PRIMARY;
+        scheduler
+            .open_path(
+                win,
+                path.clone(),
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+            )
+            .unwrap();
+        let id = scheduler.active_document(win).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .progress
+            .done
+        {
+            assert!(Instant::now() < deadline);
+            scheduler.poll_all();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Pin C (col 2), then move A (col 0) to the end (0-based position 2 -> output order [1, 2, 0] = B,C,A).
+        {
+            let doc = scheduler.tab_mut(id).unwrap().document.as_mut().unwrap();
+            assert_eq!(doc.set_column_pinned(2, true), Ok(true));
+            doc.start_move_columns(vec![0], 2).unwrap();
+        }
+        while scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .structural_job
+            .is_some()
+        {
+            assert!(Instant::now() < deadline);
+            let _ = scheduler.poll_structural_edits();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Working copy physical columns are now ["B", "C", "A"]. C (now col 1) stays pinned first,
+        // so display headers are ["C", "B", "A"] and unpinned columns follow the moved physical order.
+        {
+            let doc = scheduler.tab_mut(id).unwrap().document.as_mut().unwrap();
+            assert_eq!(doc.columns.pinned, vec![1]);
+            assert_eq!(doc.columns.order, vec![0, 1, 2]);
+            assert_eq!(doc.columns.visible, vec![1, 0, 2]);
+            assert_eq!(doc.headers, vec!["C", "B", "A"]);
+
+            // Unpin C: grid displays exact moved physical order B, C, A (NOT A, B, C!).
+            assert!(doc.unpin_all_columns());
+            assert_eq!(doc.columns.visible, vec![0, 1, 2]);
+            assert_eq!(doc.headers, vec!["B", "C", "A"]);
+        }
+
+        // Save As writes B, C, A (never reversing the move back to A, B, C).
+        let copy_path = dir.path().join("moved_copy.csv");
+        scheduler
+            .tab_mut(id)
+            .unwrap()
+            .document
+            .as_mut()
+            .unwrap()
+            .start_save_as(copy_path.clone())
+            .unwrap();
+        while scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .save_job
+            .is_some()
+        {
+            assert!(Instant::now() < deadline);
+            let _ = scheduler.poll_saves();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&copy_path).unwrap(),
+            "B,C,A\n2,3,1\n5,6,4\n"
+        );
+
+        // In-place Save also writes B, C, A.
+        scheduler
+            .tab_mut(id)
+            .unwrap()
+            .document
+            .as_mut()
+            .unwrap()
+            .start_save()
+            .unwrap();
+        while scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .save_job
+            .is_some()
+        {
+            assert!(Instant::now() < deadline);
+            let _ = scheduler.poll_saves();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "B,C,A\n2,3,1\n5,6,4\n"
+        );
+        let _ = scheduler.close_window(win);
+    }
+
+    #[test]
+    fn live_watch_preserves_offset_header_row_not_preamble() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watch_offset.csv");
+        std::fs::write(
+            &path,
+            "Report,Q4\nGenerated,2026-11-28\nid,name\n1,Alice\n2,Bob\n",
+        )
+        .unwrap();
+
+        let mut doc = Document::open(
+            &path,
+            OpenOptions {
+                header_mode: HeaderMode::FirstRow,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !doc.progress.done {
+            assert!(Instant::now() < deadline);
+            doc.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(doc.headers, vec!["id", "name"]);
+
+        // Starting Live Watch must read the offset header row (index 2), never preamble row 0.
+        doc.start_live_watch_with_config(quarry_core::WatchConfig {
+            poll_interval: Duration::from_millis(10),
+            ..quarry_core::WatchConfig::default()
+        })
+        .unwrap();
+        assert_eq!(doc.headers, vec!["id", "name"]);
+        assert_eq!(doc.available_data_rows(), 2);
+
+        // Appending a new row preserves offset headers and increments data row count.
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            file.write_all(b"3,Carol\n").unwrap();
+            file.flush().unwrap();
+        }
+        let watch_deadline = Instant::now() + Duration::from_secs(5);
+        while doc.available_data_rows() < 3 {
+            assert!(Instant::now() < watch_deadline);
+            doc.poll_live_watch().unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(doc.headers, vec!["id", "name"]);
+        assert_eq!(doc.available_data_rows(), 3);
+        let _ = doc.stop_live_watch();
+        doc.shutdown();
+    }
+
+    #[test]
+    fn adopt_decompressed_refreshes_data_start_and_viewport_after_header_redetection() {
+        let dir = tempfile::tempdir().unwrap();
+        let preview_path = dir.path().join("preview.csv");
+        // Initial preview has only preamble rows, so Auto header detection yields has_header == false
+        // and data_start == 2.
+        std::fs::write(&preview_path, "Report,Q4\nGenerated,2026-11-28\n").unwrap();
+        let mut doc = Document::open(
+            &preview_path,
+            OpenOptions {
+                header_mode: HeaderMode::Auto,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !doc.progress.done {
+            assert!(Instant::now() < deadline);
+            doc.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!doc.session.dialect.has_header);
+        assert_eq!(doc.data_start, 2);
+
+        // Complete decompressed file includes the offset header row + 2 data rows, so Auto header
+        // detection now yields has_header == true and data_start_row() == 3.
+        let full_path = dir.path().join("full.csv");
+        std::fs::write(
+            &full_path,
+            "Report,Q4\nGenerated,2026-11-28\nid,name\n1,Alice\n2,Bob\n",
+        )
+        .unwrap();
+        let full_session = Session::open(
+            &full_path,
+            OpenOptions {
+                header_mode: HeaderMode::Auto,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(full_session.dialect.has_header);
+        assert_eq!(full_session.data_start_row(), 3);
+        let full_index = full_session
+            .start_indexing(IndexConfig::default())
+            .unwrap()
+            .wait()
+            .unwrap();
+
+        doc.adopt_decompressed(full_session, full_index).unwrap();
+        assert_eq!(doc.data_start, 3);
+        assert_eq!(doc.headers, vec!["id", "name"]);
+        assert_eq!(doc.available_data_rows(), 2);
+        assert_eq!(doc.viewport_start, 3);
+        assert_eq!(doc.buffer_start, 3);
+        assert_eq!(
+            doc.buffered_rows[0].fields,
+            vec![b"1".to_vec(), b"Alice".to_vec()]
+        );
+        doc.shutdown();
+    }
+
+    #[test]
+    fn in_place_save_preserves_pins_when_saved_ragged_file_preview_is_narrower() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ragged_pins.csv");
+        let mut content = String::from("A,B\n");
+        for i in 1..=250 {
+            content.push_str(&format!("{i},v{i}\n"));
+        }
+        content.push_str("251,v251,late_col\n");
+        std::fs::write(&path, &content).unwrap();
+
+        let mut scheduler =
+            crate::WorkbenchScheduler::new(crate::WorkbenchSchedulerConfig::default());
+        let win = crate::WindowId::PRIMARY;
+        scheduler
+            .open_path(
+                win,
+                path.clone(),
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+            )
+            .unwrap();
+        let id = scheduler.active_document(win).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .progress
+            .done
+        {
+            assert!(Instant::now() < deadline);
+            scheduler.poll_all();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Full index discovered 3 columns (including late_col on row 251). Pin B (col 1) and rename A.
+        {
+            let doc = scheduler.tab_mut(id).unwrap().document.as_mut().unwrap();
+            assert_eq!(doc.total_columns, 3);
+            assert_eq!(doc.set_column_pinned(1, true), Ok(true));
+            doc.begin_header_edit(0);
+            doc.header_edit.as_mut().unwrap().draft = "A_renamed".into();
+            doc.commit_header_edit();
+            doc.start_save().unwrap();
+        }
+        while scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .save_job
+            .is_some()
+        {
+            assert!(Instant::now() < deadline);
+            let _ = scheduler.poll_saves();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Wait for replacement document's background reindexing to finish.
+        while !scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .progress
+            .done
+        {
+            assert!(Instant::now() < deadline);
+            scheduler.poll_all();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let doc = scheduler.tab(id).unwrap().document.as_ref().unwrap();
+        assert_eq!(doc.total_columns, 3);
+        assert_eq!(doc.columns.pinned, vec![1]);
+        assert_eq!(doc.headers[0], "B");
+        assert_eq!(doc.headers[1], "A_renamed");
+        let _ = scheduler.close_window(win);
+    }
+
+    #[test]
+    fn poll_section_verify_refreshes_data_start_and_guards_pre_boundary_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mid_band_section.csv");
+        let row0 = "# Report,Q4\n";
+        let content = format!("{row0}# Generated,2026\nid,name\n1,Alice\n2,Bob\n3,Carol\n");
+        std::fs::write(&path, &content).unwrap();
+
+        let window = ByteWindow::new(row0.len() as u64, content.len() as u64).unwrap();
+        let section_opts = SectionOpenOptions {
+            open: OpenOptions {
+                delimiter: Some(b','),
+                header_mode: HeaderMode::FirstRow,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+            ..SectionOpenOptions::default()
+        };
+
+        // 1. Clean speculative interior section starting at global row 1 (inside frozen band).
+        let mut doc = Document::prepare_section(&path, window, section_opts.clone()).unwrap();
+        doc.start_indexing().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !doc.progress.done {
+            assert!(Instant::now() < deadline);
+            doc.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(doc.data_start, 0);
+        assert_eq!(doc.viewport_start, 0);
+        assert_eq!(
+            doc.buffered_rows[0].fields[0].as_slice(),
+            b"# Generated",
+            "before verification, speculative section starts at local row 0"
+        );
+        doc.selection = Some(GridSelection::Cell { row: 0, column: 0 });
+        doc.toggle_bookmark_row(0).unwrap();
+        doc.toggle_bookmark_row(2).unwrap();
+        assert!(doc.bookmarks.contains_row(0));
+        assert!(doc.bookmarks.contains_row(2));
+
+        doc.start_verify_section_boundary(None).unwrap();
+        let outcome = loop {
+            assert!(Instant::now() < deadline);
+            if let Some(res) = doc.poll_section_verify() {
+                break res.unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(matches!(
+            outcome,
+            VerifyBoundaryOutcome::Verified {
+                boundary_changed: false,
+                ..
+            }
+        ));
+        assert_eq!(doc.session.data_start_row(), 2);
+        assert_eq!(doc.data_start, 2);
+        assert_eq!(doc.viewport_start, 2);
+        assert_eq!(doc.buffer_start, 2);
+        assert!(doc.selection.is_none());
+        assert!(!doc.bookmarks.contains_row(0));
+        assert_eq!(doc.global_data_row_number(0), None);
+        assert_eq!(doc.global_data_row_number(1), None);
+        assert_eq!(doc.global_data_row_number(2), Some(1));
+        assert_eq!(doc.global_data_row_number(3), Some(2));
+        assert_eq!(
+            doc.bookmarks
+                .get(2)
+                .and_then(|entry| entry.key.global_ordinal),
+            Some(1),
+            "verified section bookmark on first data record must match whole-file data row 1"
+        );
+        assert_eq!(
+            doc.buffered_rows[0].fields[0].as_slice(),
+            b"1",
+            "after verification, first buffered data row must skip remaining preamble and header"
+        );
+
+        // 2. If the user edited local row 0 before verification revealed it lies in the frozen band,
+        // verification must not drop or orphan the edit; it must surface pending_verified_reopen.
+        let mut dirty_doc = Document::prepare_section(&path, window, section_opts.clone()).unwrap();
+        dirty_doc.start_indexing().unwrap();
+        while !dirty_doc.progress.done {
+            assert!(Instant::now() < deadline);
+            dirty_doc.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        dirty_doc.record_value_edit(EditTarget::Cell(0, 1), Some(b"2027".to_vec()));
+        assert!(dirty_doc.is_dirty());
+        dirty_doc.start_verify_section_boundary(None).unwrap();
+        let dirty_outcome = loop {
+            assert!(Instant::now() < deadline);
+            if let Some(res) = dirty_doc.poll_section_verify() {
+                break res.unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(matches!(
+            dirty_outcome,
+            VerifyBoundaryOutcome::Verified {
+                boundary_changed: true,
+                ..
+            }
+        ));
+        assert!(dirty_doc.pending_verified_reopen.is_some());
+        assert_eq!(dirty_doc.data_start, 0);
+        assert_eq!(
+            dirty_doc.cell_edits.get(&(0, 1)).map(|v| v.as_slice()),
+            Some(b"2027".as_slice())
+        );
+
+        // 3. An active inline draft on local row 0 (not yet committed to cell_edits) must be
+        // retained and require explicit reopen rather than being cleared.
+        let mut draft_doc = Document::prepare_section(&path, window, section_opts.clone()).unwrap();
+        draft_doc.start_indexing().unwrap();
+        while !draft_doc.progress.done {
+            assert!(Instant::now() < deadline);
+            draft_doc.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        draft_doc.begin_cell_edit(0, 1, b"2026".to_vec()).unwrap();
+        draft_doc.cell_edit.as_mut().unwrap().draft = "2028_draft".into();
+        draft_doc.start_verify_section_boundary(None).unwrap();
+        let draft_outcome = loop {
+            assert!(Instant::now() < deadline);
+            if let Some(res) = draft_doc.poll_section_verify() {
+                break res.unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(matches!(
+            draft_outcome,
+            VerifyBoundaryOutcome::Verified {
+                boundary_changed: true,
+                ..
+            }
+        ));
+        assert!(draft_doc.pending_verified_reopen.is_some());
+        assert_eq!(draft_doc.data_start, 0);
+        assert_eq!(
+            draft_doc
+                .cell_edit
+                .as_ref()
+                .map(|e| (e.row, e.column, e.draft.as_str())),
+            Some((0, 1, "2028_draft"))
+        );
+
+        // 4. An undone edit on local row 0 retained in Redo must also block in-place adoption so
+        // Redo can never recreate a data edit on a newly frozen row.
+        let mut redo_doc = Document::prepare_section(&path, window, section_opts).unwrap();
+        redo_doc.start_indexing().unwrap();
+        while !redo_doc.progress.done {
+            assert!(Instant::now() < deadline);
+            redo_doc.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        redo_doc.record_value_edit(EditTarget::Cell(0, 1), Some(b"2029".to_vec()));
+        let undone = redo_doc.edit_history.undo.pop_back().unwrap();
+        redo_doc.set_edit_value(undone.target, undone.before.clone());
+        redo_doc.edit_history.redo.push(undone);
+        assert!(!redo_doc.is_dirty());
+        assert!(redo_doc.edit_history.has_cell_edit_below(2));
+        redo_doc.start_verify_section_boundary(None).unwrap();
+        let redo_outcome = loop {
+            assert!(Instant::now() < deadline);
+            if let Some(res) = redo_doc.poll_section_verify() {
+                break res.unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(matches!(
+            redo_outcome,
+            VerifyBoundaryOutcome::Verified {
+                boundary_changed: true,
+                ..
+            }
+        ));
+        assert!(redo_doc.pending_verified_reopen.is_some());
+        assert_eq!(redo_doc.data_start, 0);
+        assert!(!redo_doc.edit_history.redo.is_empty());
     }
 }

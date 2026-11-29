@@ -576,6 +576,7 @@ impl ExportMergeState {
                     self.rows_scanned,
                     rec_start == 0,
                     data_start,
+                    config.header_offset_rows,
                     delimiter,
                     query,
                     edits,
@@ -604,6 +605,7 @@ impl ExportMergeState {
                 self.rows_scanned,
                 rec_start == 0,
                 data_start,
+                config.header_offset_rows,
                 delimiter,
                 query,
                 edits,
@@ -710,18 +712,19 @@ impl ExportMergeState {
                     )?;
                 } else if !self.in_quote {
                     let base_row = self.rows_scanned;
-                    let has_edits_in_chunk = !edits.cells.is_empty()
-                        && edits
-                            .cells
-                            .range(
-                                (base_row, 0)
-                                    ..=(
-                                        base_row.saturating_add(chunk.field_start.rows_scanned),
-                                        usize::MAX,
-                                    ),
-                            )
-                            .next()
-                            .is_some();
+                    let has_edits_in_chunk = base_row < data_start
+                        || (!edits.cells.is_empty()
+                            && edits
+                                .cells
+                                .range(
+                                    (base_row, 0)
+                                        ..=(
+                                            base_row.saturating_add(chunk.field_start.rows_scanned),
+                                            usize::MAX,
+                                        ),
+                                )
+                                .next()
+                                .is_some());
                     if has_edits_in_chunk {
                         self.write_range_sequential(
                             file,
@@ -774,6 +777,7 @@ impl ExportMergeState {
                             self.rows_scanned,
                             self.open_record_start == 0,
                             data_start,
+                            config.header_offset_rows,
                             delimiter,
                             query,
                             edits,
@@ -790,18 +794,19 @@ impl ExportMergeState {
 
                         if let Some(tail) = q.tail {
                             let tail_base = self.rows_scanned;
-                            let has_edits_in_tail = !edits.cells.is_empty()
-                                && edits
-                                    .cells
-                                    .range(
-                                        (tail_base, 0)
-                                            ..=(
-                                                tail_base.saturating_add(tail.rows_scanned),
-                                                usize::MAX,
-                                            ),
-                                    )
-                                    .next()
-                                    .is_some();
+                            let has_edits_in_tail = tail_base < data_start
+                                || (!edits.cells.is_empty()
+                                    && edits
+                                        .cells
+                                        .range(
+                                            (tail_base, 0)
+                                                ..=(
+                                                    tail_base.saturating_add(tail.rows_scanned),
+                                                    usize::MAX,
+                                                ),
+                                        )
+                                        .next()
+                                        .is_some());
                             if has_edits_in_tail {
                                 self.write_range_sequential(
                                     file,
@@ -929,6 +934,7 @@ fn scan_export_giant_line_sequential(
                         merge.rows_scanned,
                         rec_start == 0,
                         data_start,
+                        config.header_offset_rows,
                         delimiter,
                         query,
                         edits,
@@ -951,6 +957,7 @@ fn scan_export_giant_line_sequential(
                                 merge.rows_scanned,
                                 rec_start == 0,
                                 data_start,
+                                config.header_offset_rows,
                                 delimiter,
                                 query,
                                 edits,
@@ -998,6 +1005,7 @@ fn scan_export_giant_line_sequential(
                 merge.rows_scanned,
                 rec_start == 0,
                 data_start,
+                config.header_offset_rows,
                 delimiter,
                 query,
                 edits,
@@ -1474,7 +1482,11 @@ mod tests {
             query,
             par_dest.clone(),
             session.export_config(),
-            FilteredEdits { cells, headers },
+            FilteredEdits {
+                cells,
+                headers,
+                preamble: BTreeMap::new(),
+            },
             Some(session.source_stamp.clone()),
             ExportParallelTuning {
                 requested_threads: 4,
@@ -1694,6 +1706,87 @@ mod tests {
                 max_alignment_search: 1024,
                 reorder_budget_bytes: 4 * 1024,
                 delay_chunk_zero: Some(Duration::from_millis(60)),
+                on_reorder_wait: None,
+            },
+        )
+        .unwrap()
+        .wait()
+        .unwrap();
+        let FilterExportOutcome::Complete(par_summary) = par_out else {
+            panic!("expected parallel export complete");
+        };
+
+        assert_eq!(par_summary.rows_written, seq_summary.rows_written);
+        assert_eq!(par_summary.bytes_written, seq_summary.bytes_written);
+        assert_eq!(fs::read(&par_dest).unwrap(), fs::read(&seq_dest).unwrap());
+    }
+
+    #[test]
+    fn parallel_filtered_export_preserves_quoted_multiline_preamble_spanning_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("quoted_preamble.csv");
+        let seq_dest = dir.path().join("seq.csv");
+        let par_dest = dir.path().join("par.csv");
+
+        // Preamble row 0 has a quoted multiline field that crosses the 4 KiB chunk boundary,
+        // followed by preamble row 1, header row 2, and data rows.
+        let mut data = Vec::new();
+        data.extend_from_slice(b"Report,\"");
+        for i in 0..120 {
+            data.extend_from_slice(
+                format!("preamble_line_{i:03}_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n").as_bytes(),
+            );
+        }
+        data.extend_from_slice(b"\"\nGenerated,2026-11-28\nid,note\n");
+        for i in 0..80 {
+            let tag = if i % 2 == 0 { "KEEP" } else { "DROP" };
+            data.extend_from_slice(format!("{i},{tag}_{i:04}_payload\n").as_bytes());
+        }
+        fs::write(&source, &data).unwrap();
+
+        let session = Session::open(
+            &source,
+            OpenOptions {
+                header_mode: crate::HeaderMode::FirstRow,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let query = FilterQuery::single(1, FilterOperator::Contains, b"KEEP".to_vec());
+
+        let seq_out = session
+            .start_filtered_export_with_edits_and_threads(
+                query.clone(),
+                Arc::default(),
+                BTreeMap::new(),
+                &seq_dest,
+                Some(1),
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        let FilterExportOutcome::Complete(seq_summary) = seq_out else {
+            panic!("expected sequential export complete");
+        };
+
+        let par_out = FilterExportJob::start_with_edits_and_tuning(
+            session.path().to_path_buf(),
+            session.file_size,
+            session.dialect.delimiter,
+            session.dialect.has_header,
+            query,
+            par_dest.clone(),
+            session.export_config(),
+            FilteredEdits::default(),
+            Some(session.source_stamp.clone()),
+            ExportParallelTuning {
+                requested_threads: 4,
+                min_parallel_bytes: 64,
+                chunk_bytes: 4 * 1024,
+                max_alignment_search: 1024,
+                reorder_budget_bytes: 64 * 1024,
+                delay_chunk_zero: None,
                 on_reorder_wait: None,
             },
         )
