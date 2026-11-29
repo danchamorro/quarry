@@ -8235,7 +8235,7 @@ fn shift_click_pointer_route_preserves_range_and_column_click_cancels_pending_ra
 async fn pinned_columns_cap_unpin_on_hide_structural_remap_and_jump_across_col_64(
     cx: &mut TestAppContext,
 ) {
-    let dir = TempDir::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wide80.csv");
     let mut csv = String::new();
     for c in 0..80 {
@@ -8256,7 +8256,7 @@ async fn pinned_columns_cap_unpin_on_hide_structural_remap_and_jump_across_col_6
     }
     std::fs::write(&path, csv).unwrap();
 
-    let controller = init_test_workbench(cx, dir.path());
+    let controller = init_test_app(cx);
     let (win, view) = open_test_window(cx, &controller);
     let win_id = cx.update(|cx| view.read(cx).window_id);
 
@@ -8396,7 +8396,7 @@ async fn pinned_columns_cap_unpin_on_hide_structural_remap_and_jump_across_col_6
 async fn frozen_header_band_excludes_sort_filter_and_persists_header_edit_with_undo_redo(
     cx: &mut TestAppContext,
 ) {
-    let dir = TempDir::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("preamble.csv");
     std::fs::write(
         &path,
@@ -8404,7 +8404,7 @@ async fn frozen_header_band_excludes_sort_filter_and_persists_header_edit_with_u
     )
     .unwrap();
 
-    let controller = init_test_workbench(cx, dir.path());
+    let controller = init_test_app(cx);
     let (win, view) = open_test_window(cx, &controller);
     let win_id = cx.update(|cx| view.read(cx).window_id);
 
@@ -8455,12 +8455,12 @@ async fn frozen_header_band_excludes_sort_filter_and_persists_header_edit_with_u
         assert!(snap.header_revision > initial_header_rev);
 
         // Undo reverts the preamble edit and clears dirty.
-        view.update(cx, |q, cx| q.undo_action(&UndoEdit, window, cx));
+        view.update(cx, |q, cx| q.undo_action(&super::UndoEdit, window, cx));
         window.render_frame(cx);
         assert!(!view.read(cx).snapshot(cx).unwrap().dirty);
 
         // Redo restores the preamble edit.
-        view.update(cx, |q, cx| q.redo_action(&RedoEdit, window, cx));
+        view.update(cx, |q, cx| q.redo_action(&super::RedoEdit, window, cx));
         window.render_frame(cx);
         assert!(view.read(cx).snapshot(cx).unwrap().dirty);
 
@@ -8482,7 +8482,7 @@ async fn frozen_header_band_excludes_sort_filter_and_persists_header_edit_with_u
 async fn semantic_tinting_defaults_off_toggles_caches_and_preserves_distinct_a11y_labels(
     cx: &mut TestAppContext,
 ) {
-    let dir = TempDir::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("semantic.csv");
     std::fs::write(
         &path,
@@ -8490,7 +8490,7 @@ async fn semantic_tinting_defaults_off_toggles_caches_and_preserves_distinct_a11
     )
     .unwrap();
 
-    let controller = init_test_workbench(cx, dir.path());
+    let controller = init_test_app(cx);
     let (win, view) = open_test_window(cx, &controller);
 
     cx.update_window(win.into(), |_, window, cx| {
@@ -8540,7 +8540,7 @@ async fn semantic_tinting_defaults_off_toggles_caches_and_preserves_distinct_a11
 
         // Toggle semantic tinting on -> menu checkmark updates & cache populates on paint.
         view.update(cx, |q, cx| {
-            q.toggle_semantic_tinting_action(&ToggleSemanticTinting, window, cx);
+            q.toggle_semantic_tinting_action(&super::ToggleSemanticTinting, window, cx);
         });
         window.render_frame(cx);
         assert!(controller.read(cx).semantic_tinting_enabled());
@@ -8561,7 +8561,7 @@ async fn semantic_tinting_defaults_off_toggles_caches_and_preserves_distinct_a11
 async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_checked_menu(
     cx: &mut TestAppContext,
 ) {
-    let dir = TempDir::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("focus.csv");
     let mut csv = String::from("id,name,score\n");
     for i in 1..=50 {
@@ -8569,7 +8569,7 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
     }
     std::fs::write(&path, csv).unwrap();
 
-    let controller = init_test_workbench(cx, dir.path());
+    let controller = init_test_app(cx);
     let window_id = cx.update(|cx| controller.update(cx, |c, _| c.allocate_window()));
     let mut view_slot = None;
     let controller_clone = controller.clone();
@@ -8610,7 +8610,7 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
 
         // Enter Focus Mode.
         view.update(cx, |q, cx| {
-            q.toggle_focus_mode_action(&ToggleFocusMode, window, cx);
+            q.toggle_focus_mode_action(&super::ToggleFocusMode, window, cx);
         });
         window.render_frame(cx);
         assert!(view.read(cx).is_focus_mode());
@@ -8618,7 +8618,7 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
         assert!(menu_state.focus_mode);
 
         // Confirm checked View -> Focus Mode item in built application menus.
-        let built_menus = menus::build_app_menus_with_state(menu_state);
+        let built_menus = super::menus::build_app_menus_with_state(menu_state);
         let view_menu = built_menus
             .iter()
             .find(|m| m.name.as_ref() == "View")
@@ -8654,7 +8654,7 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
 
         // Exit Focus Mode via keyboard action.
         view.update(cx, |q, cx| {
-            q.toggle_focus_mode_action(&ToggleFocusMode, window, cx);
+            q.toggle_focus_mode_action(&super::ToggleFocusMode, window, cx);
         });
         window.render_frame(cx);
         assert!(!view.read(cx).is_focus_mode());

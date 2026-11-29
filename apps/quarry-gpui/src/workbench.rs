@@ -492,7 +492,7 @@ impl WorkbenchController {
             whitespace_prefs: whitespace::Preferences::load(None),
             word_wrap_prefs: WordWrapPreferences::load(None),
             vim_prefs: VimMotionPreferences::load(None),
-            semantic_tint_prefs: SemanticTintPreferences::load(None),
+            semantic_tint_prefs: SemanticTintPreferences::load_from(None, false),
             window_messages: BTreeMap::new(),
             pending_review: None,
             active_review_token: None,
@@ -521,7 +521,7 @@ impl WorkbenchController {
         let whitespace_prefs = whitespace::Preferences::application();
         let word_wrap_prefs = WordWrapPreferences::application();
         let vim_prefs = VimMotionPreferences::application();
-        let semantic_tint_prefs = SemanticTintPreferences::application();
+        let semantic_tint_prefs = SemanticTintPreferences::load_default();
         let theme_home = std::env::var_os("HOME").map(PathBuf::from);
         let config = WorkbenchSchedulerConfig {
             defer_gzip_decompression: true,

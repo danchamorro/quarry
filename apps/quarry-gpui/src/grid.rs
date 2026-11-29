@@ -955,7 +955,7 @@ impl TableDelegate for Grid {
                             Some(raw),
                         )
                     } else {
-                        SemanticClass::Text
+                        SemanticClass::Plain
                     };
                     let wrapped_metrics = if wrap_active {
                         let cache_key = RowWrapCacheKey {
@@ -1034,15 +1034,7 @@ impl TableDelegate for Grid {
             if numeric_cell {
                 text_div = text_div.text_right();
             }
-            if semantic_tinting
-                && let Some(tint_color) = match semantic_class {
-                    SemanticClass::Number => Some(tokens.semantic_number),
-                    SemanticClass::Boolean => Some(tokens.semantic_boolean),
-                    SemanticClass::Timestamp => Some(tokens.semantic_timestamp),
-                    SemanticClass::NullLiteral => Some(tokens.semantic_null),
-                    SemanticClass::Empty | SemanticClass::Missing | SemanticClass::Text => None,
-                }
-            {
+            if semantic_tinting && let Some(tint_color) = semantic_class.text_color(&tokens) {
                 text_div = text_div.text_color(rgb(tint_color.to_rgb_hex()));
             }
             cell = cell.child(
