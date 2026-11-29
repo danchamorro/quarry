@@ -426,8 +426,13 @@ impl WorkbenchController {
         }
         let custom_themes_dir = custom_themes_dir
             .or_else(|| theme_home.as_deref().and_then(custom_themes_dir_for_home));
-        let keymap_path =
-            keymap_path.or_else(|| theme_home.as_deref().and_then(keymap_path_for_home));
+        let keymap_path = keymap_path.or_else(|| {
+            if cfg!(windows) {
+                None
+            } else {
+                theme_home.as_deref().and_then(keymap_path_for_home)
+            }
+        });
         let is_macos = cfg!(target_os = "macos");
         let resolved_keymap = match keymap_path.as_deref() {
             Some(path) => load_keymap(path, is_macos),

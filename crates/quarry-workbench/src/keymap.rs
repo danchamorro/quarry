@@ -219,6 +219,9 @@ impl KeyChord {
             if m.platform && !m.control && !m.alt && k == "`" {
                 return Some("macOS (Window Switcher)");
             }
+            if m.platform && !m.alt && m.shift && matches!(k, "3" | "4" | "5") {
+                return Some("macOS (Screenshots)");
+            }
             None
         } else {
             if !m.platform && m.control && !m.alt && !m.shift && k == "q" {
@@ -1246,24 +1249,39 @@ pub fn parse_keymap_toml(
             ));
         }
 
-        let key_start = cursor.pos;
-        while let Some(b) = cursor.peek_byte() {
-            if b == b'=' || b == b'\n' || b == b'\r' {
-                break;
+        let key = if matches!(cursor.peek_byte(), Some(b'"' | b'\'')) {
+            let decoded = cursor
+                .parse_quoted_string()
+                .map_err(|err| format!("keymap.toml line {line_no}: invalid action name: {err}"))?;
+            cursor.skip_horizontal_ws();
+            if cursor.peek_byte() != Some(b'=') {
+                return Err(format!(
+                    "keymap.toml line {line_no}: expected `action = \"shortcut\"`."
+                ));
             }
             cursor.pos += 1;
-        }
-        if cursor.peek_byte() != Some(b'=') {
-            return Err(format!(
-                "keymap.toml line {line_no}: expected `action = \"shortcut\"`."
-            ));
-        }
-        let key = trim_toml_ws(&cursor.src[key_start..cursor.pos]);
-        cursor.pos += 1;
+            decoded
+        } else {
+            let key_start = cursor.pos;
+            while let Some(b) = cursor.peek_byte() {
+                if b == b'=' || b == b'\n' || b == b'\r' {
+                    break;
+                }
+                cursor.pos += 1;
+            }
+            if cursor.peek_byte() != Some(b'=') {
+                return Err(format!(
+                    "keymap.toml line {line_no}: expected `action = \"shortcut\"`."
+                ));
+            }
+            let bare = trim_toml_ws(&cursor.src[key_start..cursor.pos]).to_owned();
+            cursor.pos += 1;
+            bare
+        };
         if key.is_empty() {
             return Err(format!("keymap.toml line {line_no}: missing action name."));
         }
-        let Some(action) = KeymapAction::from_id(key) else {
+        let Some(action) = KeymapAction::from_id(&key) else {
             return Err(format!(
                 "keymap.toml line {line_no}: unknown keymap action `{key}`."
             ));
@@ -1568,22 +1586,26 @@ pub fn load_keymap_for_current_user(is_macos: bool) -> ResolvedKeymap {
 /// symlinked parent directories or symlinked targets.
 pub fn install_sample_keymap(path: &Path) -> Result<bool, String> {
     let (trusted_root, rel_dirs, file_name) = split_keymap_root_components_and_name(path)?;
-    let parent_display = path
+    let parent = path
         .parent()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| trusted_root.display().to_string());
-    let dir =
-        quarry_core::ContainedDir::ensure_directory_under_root(trusted_root, &rel_dirs).map_err(
-            |err| {
-                if is_symlink_or_nonregular_io_error(&err) {
-                    format!(
-                        "Refused to create keymap: directory {parent_display} must not traverse symbolic links."
-                    )
-                } else {
-                    format!("Could not prepare keymap directory {parent_display}: {err}")
-                }
-            },
-        )?;
+        .ok_or_else(|| format!("Keymap path {} has no parent directory.", path.display()))?;
+    let parent_display = parent.display().to_string();
+    let dir_result = match std::fs::symlink_metadata(trusted_root) {
+        Ok(_) => quarry_core::ContainedDir::ensure_directory_under_root(trusted_root, &rel_dirs),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            quarry_core::ContainedDir::ensure_directory(parent)
+        }
+        Err(err) => Err(err),
+    };
+    let dir = dir_result.map_err(|err| {
+        if is_symlink_or_nonregular_io_error(&err) {
+            format!(
+                "Refused to create keymap: directory {parent_display} must not traverse symbolic links."
+            )
+        } else {
+            format!("Could not prepare keymap directory {parent_display}: {err}")
+        }
+    })?;
 
     match dir.write_new_regular_file_atomically(file_name, sample_keymap_toml().as_bytes()) {
         Ok(()) => Ok(true),
@@ -1949,5 +1971,56 @@ command_palette = "primary-f"
         let err = install_sample_keymap(&keymap_path)
             .expect_err("sample install must refuse symlinked intermediate .config");
         assert!(err.contains("symbolic links"), "got: {err}");
+    }
+
+    #[test]
+    fn rejects_macos_screenshot_chords_accepts_quoted_keys_and_creates_missing_xdg_dirs() {
+        for shot in ["cmd-shift-3", "cmd-shift-4", "cmd-shift-5"] {
+            assert!(
+                KeyChord::parse(shot, true)
+                    .unwrap_err()
+                    .contains("Screenshots"),
+                "expected macOS screenshot reservation error for {shot}"
+            );
+        }
+
+        let quoted = r#"
+[bindings]
+"command_palette" = "primary-p"
+'toggle_word_wrap' = 'alt-w'
+"#;
+        let resolved = parse_keymap_toml(quoted, None, true)
+            .expect("quoted TOML action names must parse identically to bare keys");
+        assert_eq!(resolved.override_count, 2);
+        assert_eq!(
+            resolved.display_shortcut_for_command(CommandId::OpenCommandPalette, true),
+            Some(Some("⌘P".to_owned()))
+        );
+
+        let mixed_dup =
+            "[bindings]\ncommand_palette = \"primary-p\"\n\"command_palette\" = \"primary-j\"\n";
+        assert!(
+            parse_keymap_toml(mixed_dup, None, true)
+                .unwrap_err()
+                .contains("duplicate binding")
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let nested_xdg_keymap = tmp.path().join("missing-xdg/sub/quarry/keymap.toml");
+        assert!(
+            install_sample_keymap(&nested_xdg_keymap)
+                .expect("sample install should create missing XDG config directories")
+        );
+        assert!(nested_xdg_keymap.exists());
+
+        // Single-component validation must reject trailing separators or `.` suffixes.
+        assert!(
+            quarry_core::ContainedDir::open_directory_under_root(tmp.path(), &["missing-xdg/"])
+                .is_err()
+        );
+        assert!(
+            quarry_core::ContainedDir::open_directory_under_root(tmp.path(), &["missing-xdg/."])
+                .is_err()
+        );
     }
 }

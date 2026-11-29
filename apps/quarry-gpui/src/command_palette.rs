@@ -171,7 +171,7 @@ impl CommandPalette {
         }
     }
 
-    fn close_without_focus_event(&mut self, cx: &mut Context<Self>) {
+    pub fn close_without_focus_event(&mut self, cx: &mut Context<Self>) {
         self.open = false;
         self.selected_index = 0;
         self.cached_rows.clear();

@@ -184,7 +184,7 @@ impl ContainedDir {
         for seg in relative_components {
             let mut comps = Path::new(seg).components();
             match (comps.next(), comps.next()) {
-                (Some(Component::Normal(_)), None) => {}
+                (Some(Component::Normal(name)), None) if name == std::ffi::OsStr::new(seg) => {}
                 _ => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
@@ -246,7 +246,7 @@ impl ContainedDir {
         for seg in relative_components {
             let mut comps = Path::new(seg).components();
             match (comps.next(), comps.next()) {
-                (Some(Component::Normal(_)), None) => {}
+                (Some(Component::Normal(name)), None) if name == std::ffi::OsStr::new(seg) => {}
                 _ => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
