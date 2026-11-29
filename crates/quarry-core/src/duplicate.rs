@@ -856,7 +856,7 @@ fn run_duplicates_inner(
     let mut index = StructuralIndex::new(IndexConfig::default())?;
     let mut header_width = 0_usize;
     for hdr in &scan.frozen_headers {
-        header_width = header_width.max(parallel::count_record_fields(hdr, delimiter)?);
+        header_width = header_width.max(hdr.field_count);
     }
 
     let (retained, bytes_written, retained_max_width) = if in_memory_fast_path {

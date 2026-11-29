@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -834,8 +834,47 @@ pub(super) struct InMemoryRun {
     pub(super) _budget_guard: Option<JobBudgetGuard>,
 }
 
+pub(super) enum FrozenHeaderPayload {
+    InMemory(Vec<u8>),
+    Spilled(SpillFile),
+}
+
+pub(super) struct FrozenHeaderRecord {
+    pub(super) field_count: usize,
+    pub(super) payload: FrozenHeaderPayload,
+}
+
+fn store_frozen_header(
+    bytes: Vec<u8>,
+    delimiter: u8,
+    retained_bytes: &mut usize,
+    in_memory_cap: usize,
+    workspace: &LazyRunWorkspace,
+) -> Result<FrozenHeaderRecord, QuarryError> {
+    let field_count = count_record_fields(&bytes, delimiter)?;
+    if retained_bytes.saturating_add(bytes.len()) <= in_memory_cap {
+        *retained_bytes = retained_bytes.saturating_add(bytes.len());
+        Ok(FrozenHeaderRecord {
+            field_count,
+            payload: FrozenHeaderPayload::InMemory(bytes),
+        })
+    } else {
+        let (file, mut writer) = workspace.create_run()?;
+        writer
+            .write_all(&bytes)
+            .map_err(|error| crate::storage::storage_error(file.as_ref(), error))?;
+        writer
+            .flush()
+            .map_err(|error| crate::storage::storage_error(file.as_ref(), error))?;
+        Ok(FrozenHeaderRecord {
+            field_count,
+            payload: FrozenHeaderPayload::Spilled(file),
+        })
+    }
+}
+
 pub(super) struct AdaptiveScanSummary {
-    pub(super) frozen_headers: Vec<Vec<u8>>,
+    pub(super) frozen_headers: Vec<FrozenHeaderRecord>,
     pub(super) preferred_ending: Vec<u8>,
     pub(super) runs: Vec<SpillFile>,
     pub(super) in_memory_runs: Vec<InMemoryRun>,
@@ -1120,7 +1159,7 @@ fn evaluate_record<'a>(
 }
 
 struct ParallelCollector {
-    frozen_headers: Vec<(u64, Vec<u8>)>,
+    frozen_headers: Vec<(u64, FrozenHeaderRecord)>,
     first_ending: Option<(u64, Vec<u8>)>,
     spilled_runs: Vec<SpillFile>,
     completed_arenas: Vec<InMemoryRun>,
@@ -1426,7 +1465,9 @@ fn create_initial_runs_serial(
     let mut absolute_start = 0_u64;
     let mut physical_row = 0_u64;
 
-    let mut frozen_headers: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut frozen_headers: Vec<(u64, FrozenHeaderRecord)> = Vec::new();
+    let mut retained_header_bytes = 0_usize;
+    let frozen_header_ram_cap = (job_budget.limit() / 4).min(64 * 1024);
     let mut first_ending: Option<(u64, Vec<u8>)> = None;
     let mut maximum_width = 0_usize;
     let mut max_key_bytes = 0_usize;
@@ -1523,7 +1564,14 @@ fn create_initial_runs_serial(
         match evaluated {
             ProcessedRecord::Cancelled => return Ok(false),
             ProcessedRecord::FrozenHeader { row, bytes } => {
-                frozen_headers.push((row, bytes));
+                let stored = store_frozen_header(
+                    bytes,
+                    delimiter,
+                    &mut retained_header_bytes,
+                    frozen_header_ram_cap,
+                    workspace,
+                )?;
+                frozen_headers.push((row, stored));
                 shared
                     .header_rows
                     .store(frozen_headers.len() as u64, Ordering::Release);
@@ -1891,7 +1939,9 @@ fn create_initial_runs_parallel(
             let mut budget_guard: Option<JobBudgetGuard> = None;
             let mut large_guard: Option<LargeRecordGuard> = None;
 
-            let mut local_frozen_headers: Vec<(u64, Vec<u8>)> = Vec::new();
+            let mut local_frozen_headers: Vec<(u64, FrozenHeaderRecord)> = Vec::new();
+            let mut local_retained_header_bytes = 0_usize;
+            let local_header_ram_cap = ((job_budget.limit() / 4).min(64 * 1024)) / actual_workers;
             let mut local_first_ending: Option<(u64, Vec<u8>)> = None;
             let mut local_runs: Vec<SpillFile> = Vec::new();
             let mut local_rows = 0_u64;
@@ -2028,7 +2078,14 @@ fn create_initial_runs_parallel(
                     match evaluated {
                         ProcessedRecord::Cancelled => return Ok(false),
                         ProcessedRecord::FrozenHeader { row, bytes } => {
-                            local_frozen_headers.push((row, bytes));
+                            let stored = store_frozen_header(
+                                bytes,
+                                delimiter,
+                                &mut local_retained_header_bytes,
+                                local_header_ram_cap,
+                                &workspace,
+                            )?;
+                            local_frozen_headers.push((row, stored));
                             shared.header_rows.fetch_add(1, Ordering::AcqRel);
                         }
                         ProcessedRecord::Data {
@@ -3186,7 +3243,7 @@ pub(super) fn reduce_runs_parallel_with_dedup(
 pub(super) fn write_output_header_and_bom(
     output: &mut ExportTarget,
     bom_present: bool,
-    frozen_headers: &[Vec<u8>],
+    frozen_headers: &[FrozenHeaderRecord],
     index: &mut StructuralIndex,
     shared: &SharedState,
 ) -> Result<u64, QuarryError> {
@@ -3195,9 +3252,31 @@ pub(super) fn write_output_header_and_bom(
         write_output(output, UTF8_BOM, shared)?;
         bytes_written = output.bytes_written();
     }
+    let mut stream_buf = Vec::new();
     for (idx, header) in frozen_headers.iter().enumerate() {
         let record_start = if idx == 0 { 0 } else { bytes_written };
-        write_output(output, header, shared)?;
+        match &header.payload {
+            FrozenHeaderPayload::InMemory(bytes) => {
+                write_output(output, bytes, shared)?;
+            }
+            FrozenHeaderPayload::Spilled(spill) => {
+                let mut reader = spill
+                    .open()
+                    .map_err(|error| crate::storage::storage_error(spill.as_ref(), error))?;
+                if stream_buf.is_empty() {
+                    stream_buf.resize(64 * 1024, 0);
+                }
+                loop {
+                    let read = reader
+                        .read(&mut stream_buf)
+                        .map_err(|error| crate::storage::storage_error(spill.as_ref(), error))?;
+                    if read == 0 {
+                        break;
+                    }
+                    write_output(output, &stream_buf[..read], shared)?;
+                }
+            }
+        }
         bytes_written = output.bytes_written();
         if bytes_written.saturating_sub(record_start) > output.record_limit() as u64 {
             return Err(QuarryError::RecordTooLarge {

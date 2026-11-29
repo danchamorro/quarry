@@ -8609,32 +8609,49 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
         assert!(!view.read(cx).is_focus_mode());
         let normal_table_h = f32::from(window.find("table").bounds().size.height);
 
+        // Open Find Bar & Query Bar before entering Focus Mode: entering Focus Mode must close them
+        // so data rows still meet the >= 95% height requirement cleanly.
+        view.update(cx, |q, cx| {
+            q.find_bar
+                .update(cx, |bar, cx| bar.open_find(false, window, cx));
+            q.query_bar
+                .update(cx, |bar, cx| bar.open_and_focus(window, cx));
+        });
+        window.render_frame(cx);
+        assert!(view.read(cx).find_bar.read(cx).is_open());
+        assert!(view.read(cx).query_bar.read(cx).is_open());
+
         // Enter Focus Mode.
         view.update(cx, |q, cx| {
             q.toggle_focus_mode_action(&super::ToggleFocusMode, window, cx);
         });
         window.render_frame(cx);
         assert!(view.read(cx).is_focus_mode());
+        assert!(!view.read(cx).find_bar.read(cx).is_open());
+        assert!(!view.read(cx).query_bar.read(cx).is_open());
         let menu_state = view.read(cx).menu_check_state_for_test(cx);
         assert!(menu_state.focus_mode);
 
-        // Confirm checked View -> Focus Mode item in built application menus.
-        let built_menus = super::menus::build_app_menus_with_state(menu_state);
-        let view_menu = built_menus
+        // Confirm checked View -> Focus Mode item in the actual global installed application menus.
+        let global_menus = gpui_kit::base::GlobalState::global(cx).app_menus();
+        let view_menu = global_menus
             .iter()
             .find(|m| m.name.as_ref() == "View")
             .expect("View menu");
         let focus_checked = view_menu.items.iter().any(|item| {
             matches!(
                 item,
-                gpui_kit::MenuItem::Action {
+                gpui_kit::OwnedMenuItem::Action {
                     name,
                     checked: true,
                     ..
                 } if name.as_ref() == "Focus Mode"
             )
         });
-        assert!(focus_checked, "View -> Focus Mode must be checked while active");
+        assert!(
+            focus_checked,
+            "View -> Focus Mode must be checked in global app menus while active"
+        );
 
         // Measure actual drawable content height ratio at minimum window size (860 x 540).
         let drawable_h = f32::from(window.viewport_size().height);
@@ -8651,6 +8668,57 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
             ratio_excluding_header >= 0.95,
             "Focus Mode data rows ({data_rows_h:.1}px, header={header_h:.1}px) / drawable height ({drawable_h:.1}px) = {:.2}% must be >= 95%",
             ratio_excluding_header * 100.0
+        );
+    })
+    .unwrap();
+
+    // Open a second window (inactive after re-activating window 1) with Focus Mode OFF, then
+    // toggle a shared controller preference (Semantic Tinting) from active window 1: inactive
+    // window 2 must NOT overwrite window 1's checked Focus Mode menu item!
+    let (_win2, _view2) = open_test_window(cx, &controller);
+    cx.update_window(win.into(), |_, window, cx| {
+        window.activate_window();
+        view.update(cx, |q, cx| {
+            q.sync_app_menus_force(cx);
+            q.toggle_semantic_tinting_action(&super::ToggleSemanticTinting, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| {
+        let global_menus = gpui_kit::base::GlobalState::global(cx).app_menus();
+        let view_menu = global_menus
+            .iter()
+            .find(|m| m.name.as_ref() == "View")
+            .expect("View menu");
+        let focus_still_checked = view_menu.items.iter().any(|item| {
+            matches!(
+                item,
+                gpui_kit::OwnedMenuItem::Action {
+                    name,
+                    checked: true,
+                    ..
+                } if name.as_ref() == "Focus Mode"
+            )
+        });
+        let tint_checked = view_menu.items.iter().any(|item| {
+            matches!(
+                item,
+                gpui_kit::OwnedMenuItem::Action {
+                    name,
+                    checked: true,
+                    ..
+                } if name.as_ref() == "Semantic Value Tinting"
+            )
+        });
+        assert!(
+            focus_still_checked,
+            "inactive window must NOT overwrite active window's checked Focus Mode menu state"
+        );
+        assert!(
+            tint_checked,
+            "Semantic Value Tinting checkmark must stay synchronized"
         );
 
         // Exit Focus Mode via keyboard action.

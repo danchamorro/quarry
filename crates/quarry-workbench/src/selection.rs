@@ -373,8 +373,10 @@ impl ColumnView {
         true
     }
 
-    /// Remaps `order`, `hidden`, and `pinned` after a physical Move/Delete Selected Columns
-    /// arrangement where `output_columns[new_idx] == old_source_col`.
+    /// Remaps `hidden` and `pinned` after a physical Move/Delete Selected Columns arrangement
+    /// where `output_columns[new_idx] == old_source_col`. Because the working copy is already
+    /// physically ordered by `output_columns`, `order` resets to the new physical order
+    /// `0..output_columns.len()` so a physical Move is displayed and saved in its new order.
     pub fn remap_after_arrangement(&mut self, output_columns: &[usize]) {
         let old_to_new: HashMap<usize, usize> = output_columns
             .iter()
@@ -388,21 +390,6 @@ impl ColumnView {
                 new_hidden[new_idx] = was_hidden;
             }
         }
-        let mut new_order = Vec::with_capacity(new_len);
-        let mut seen = vec![false; new_len];
-        for &old_col in &self.order {
-            if let Some(&new_idx) = old_to_new.get(&old_col)
-                && !seen[new_idx]
-            {
-                seen[new_idx] = true;
-                new_order.push(new_idx);
-            }
-        }
-        for (new_idx, was_seen) in seen.iter().enumerate() {
-            if !was_seen {
-                new_order.push(new_idx);
-            }
-        }
         let mut new_pinned = Vec::with_capacity(self.pinned.len().min(MAX_PINNED_COLUMNS));
         for &old_col in &self.pinned {
             if let Some(&new_idx) = old_to_new.get(&old_col)
@@ -413,7 +400,7 @@ impl ColumnView {
                 new_pinned.push(new_idx);
             }
         }
-        self.order = new_order;
+        self.order = (0..new_len).collect();
         self.hidden = new_hidden;
         self.pinned = new_pinned;
         self.shown = self.hidden.iter().filter(|&&h| !h).count();
@@ -654,8 +641,15 @@ mod tests {
         small.remap_after_arrangement(&[4, 0, 2, 3]);
         // Old col 4 is now source col 0 (still pinned); old col 1 was deleted (dropped).
         assert_eq!(small.pinned, vec![0]);
-        assert_eq!(small.visible[0], 0);
+        assert_eq!(small.visible, vec![0, 1, 2, 3]);
         assert_eq!(small.shown_count(), 4);
+
+        // Move Selected Columns with no pins: moving A(0) to end of A,B,C -> output_columns = [1, 2, 0]
+        // must display new physical order [0, 1, 2] (B,C,A) rather than reversing back to A,B,C.
+        let mut moved = ColumnView::new(3);
+        moved.remap_after_arrangement(&[1, 2, 0]);
+        assert_eq!(moved.order, vec![0, 1, 2]);
+        assert_eq!(moved.visible, vec![0, 1, 2]);
     }
 
     #[test]

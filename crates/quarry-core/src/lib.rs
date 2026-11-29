@@ -3205,6 +3205,122 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    fn verified_section_replace_all_preserves_frozen_header_band_and_small_budget_sort_spools_headers()
+     {
+        use crate::{
+            ByteWindow, CaseSensitivity, FrozenHeaderEdits, LiteralReplacement, ReplaceAllOutcome,
+            SectionOpenOptions, SortDirection, SortMode, SortOptions, SortOutcome, SortSpec,
+        };
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("section_frozen.csv");
+        let content = concat!(
+            "Report,NEEDLE,v1\n",
+            "Notes,NEEDLE,v2\n",
+            "id,NEEDLE_col,val\n",
+            "3,NEEDLE,300\n",
+            "1,NEEDLE,100\n",
+            "2,other,200\n",
+        );
+        fs::write(&path, content).unwrap();
+
+        // 1. Byte-0 verified section with 2 preamble rows + 1 header row: Replace All must
+        //    leave all 3 frozen header rows untouched and replace only data rows >= 3.
+        let sec = Session::open_section(
+            &path,
+            ByteWindow::new(0, content.len() as u64).unwrap(),
+            SectionOpenOptions {
+                open: OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    header_offset_rows: 2,
+                    ..OpenOptions::default()
+                },
+                ..SectionOpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(sec.data_start_row(), 3);
+        let replaced_path = dir.path().join("section_replaced.csv");
+        let rep = sec
+            .start_create_replaced_working_copy(
+                BTreeMap::new(),
+                BTreeMap::new(),
+                LiteralReplacement {
+                    needle: b"NEEDLE".to_vec(),
+                    replacement: b"FIXED".to_vec(),
+                    case_sensitivity: CaseSensitivity::Sensitive,
+                },
+                &replaced_path,
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        let ReplaceAllOutcome::Complete(summary) = rep else {
+            panic!("expected section replace complete");
+        };
+        assert_eq!(summary.replacements, 2);
+        assert_eq!(
+            fs::read_to_string(&replaced_path).unwrap(),
+            concat!(
+                "Report,NEEDLE,v1\n",
+                "Notes,NEEDLE,v2\n",
+                "id,NEEDLE_col,val\n",
+                "3,FIXED,300\n",
+                "1,FIXED,100\n",
+                "2,other,200\n",
+            )
+        );
+
+        // 2. Small-budget sort with 15 large preamble rows + 1 header row (= 16 frozen rows)
+        //    spools frozen headers cleanly within the configured memory budget.
+        let big_path = dir.path().join("big_preamble_sort.csv");
+        let mut big = String::new();
+        let pad = "X".repeat(2048);
+        for p in 0..15 {
+            big.push_str(&format!("P{p:02},{pad}\n"));
+        }
+        big.push_str("id,payload\n3,c\n1,a\n2,b\n");
+        fs::write(&big_path, &big).unwrap();
+        let big_session = Session::open(
+            &big_path,
+            OpenOptions {
+                header_mode: HeaderMode::FirstRow,
+                header_offset_rows: 15,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let sorted_path = dir.path().join("big_preamble_sorted.csv");
+        let sort_out = big_session
+            .start_create_sorted_working_copy_with_frozen_header_edits(
+                FrozenHeaderEdits {
+                    preamble: BTreeMap::from([((0, 0), b"P00_EDITED".to_vec())]),
+                    headers: BTreeMap::new(),
+                },
+                BTreeMap::new(),
+                SortSpec {
+                    column: 0,
+                    mode: SortMode::Number,
+                    direction: SortDirection::Ascending,
+                    case_sensitivity: CaseSensitivity::Sensitive,
+                },
+                &sorted_path,
+                SortOptions {
+                    memory_budget_bytes: Some(4096),
+                    ..SortOptions::default()
+                },
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(matches!(sort_out, SortOutcome::Complete(_)));
+        let sorted = fs::read_to_string(&sorted_path).unwrap();
+        assert!(sorted.starts_with(&format!("P00_EDITED,{pad}\nP01,{pad}\n")));
+        assert!(sorted.ends_with("id,payload\n1,a\n2,b\n3,c\n"));
+    }
 }
 
 mod working_storage;

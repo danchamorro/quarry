@@ -79,7 +79,7 @@ A Quarry window is organized into five clean horizontal bands separated by 1 px 
 
 ### Focus Mode
 
-**View → Focus Mode** (`Cmd+Shift+Enter` on macOS, `Ctrl+Shift+Enter` on Linux, or `F11`) hides the in-window menu bar, tab bar, toolbar, banners, and status bar while compacting the column header row to `26 px` and floating a zero-layout-height keyboard-focusable **Exit Focus** button in the top-right corner. Measuring against drawable content height and explicitly counting the `26 px` column header row as chrome, Focus Mode devotes `>= 95%` of height to data rows even at the minimum window size (`860 × 540`: `(540 - 26) / 540 = 95.19%`).
+**View → Focus Mode** (`Cmd+Shift+Enter` on macOS, `Ctrl+Shift+Enter` on Linux, or `F11`) hides the in-window menu bar, tab bar, toolbar, banners, status bar, and transient Find/Query overlays on entry while compacting the column header row to `26 px` and floating a zero-layout-height keyboard-focusable **Exit Focus** button in the top-right corner. Measuring against drawable content height on standard tables (`header_offset_rows == 0`) and explicitly counting the `26 px` column header row as chrome, Focus Mode devotes `>= 95%` of height to data rows even at the minimum window size (`860 × 540`: `(540 - 26) / 540 = 95.19%`). Explicit user-configured frozen preamble rows (`header_offset_rows > 0`) and on-demand Find/Query bars remain visible when explicitly active.
 
 ### Geometry Constants
 

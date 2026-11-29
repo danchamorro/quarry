@@ -2431,3 +2431,49 @@ fn join_classifies_a_saved_input_by_the_handle_it_reads() {
         );
     }
 }
+
+#[test]
+fn compressed_open_refreshes_frozen_header_band_after_truncated_bootstrap() {
+    const BUDGET: u64 = 4 * 1024;
+    let source_dir = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    // Member 1 holds only preamble row 0, followed by 2,000 empty gzip members that exhaust the
+    // bootstrap compressed budget before preamble row 1, the offset header row, and data rows.
+    let mut bytes = with_empty_members(b"Report,Q4,Meta\n", 2_000);
+    bytes.extend(gzip(
+        b"Generated,2026-11-28,Internal\nid,name,amount\n1,Alice,100\n2,Bob,200\n",
+    ));
+    let path = write(source_dir.path(), "offset_members.csv.gz", &bytes);
+    let options = OpenOptions {
+        header_mode: HeaderMode::Auto,
+        header_offset_rows: 2,
+        ..OpenOptions::default()
+    };
+    let bootstrap =
+        CompressedBootstrap::open_with_budget(&path, options, None, None, BUDGET).unwrap();
+    assert_eq!(bootstrap.first_rows.len(), 1);
+    assert!(!bootstrap.dialect.has_header);
+
+    let job = bootstrap
+        .start_decompression(config(temp.path()), WorkingCopyCleanup::default())
+        .unwrap();
+    let CompressedOpenOutcome::Complete { session, index } = job.wait().unwrap() else {
+        panic!("unexpected cancellation");
+    };
+    assert_eq!(index.indexed_rows(), 5);
+    assert_eq!(session.header_offset_rows(), 2);
+    assert!(session.dialect.has_header);
+    assert_eq!(session.frozen_header_row_count(), 3);
+    let header_row = session.header_row().expect("offset header row");
+    assert_eq!(
+        header_row.fields,
+        vec![b"id".to_vec(), b"name".to_vec(), b"amount".to_vec()]
+    );
+    assert_eq!(
+        session.preamble_rows().len(),
+        2,
+        "both preamble rows should be preserved after completion"
+    );
+    drop(session);
+    assert!(entries(temp.path()).is_empty());
+}

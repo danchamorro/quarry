@@ -712,7 +712,11 @@ pub(crate) fn start_section_splice(
         return Err(QuarryError::SourceChanged);
     }
     let section_is_interior = aligned_start > 0;
-    let data_start = u64::from(has_header && !section_is_interior);
+    let data_start = if section_is_interior {
+        0
+    } else {
+        (config.header_offset_rows + usize::from(has_header)) as u64
+    };
     if cell_edits
         .first_key_value()
         .is_some_and(|((row, _), _)| *row < data_start)
@@ -1283,7 +1287,11 @@ pub(crate) fn start_section_working_copy_op(
         ));
     }
     let section_is_interior = parent_bounds.snapped.base > 0;
-    let data_start = u64::from(has_header && !section_is_interior);
+    let data_start = if section_is_interior {
+        0
+    } else {
+        (config.header_offset_rows + usize::from(has_header)) as u64
+    };
     if cell_edits
         .first_key_value()
         .is_some_and(|((row, _), _)| *row < data_start)

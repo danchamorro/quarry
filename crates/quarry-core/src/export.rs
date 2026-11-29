@@ -2363,6 +2363,11 @@ impl Session {
         destination: impl AsRef<Path>,
     ) -> Result<SaveAsJob, QuarryError> {
         if let Some(meta) = &self.section {
+            if !frozen_headers.preamble.is_empty() {
+                return Err(QuarryError::InvalidOption(
+                    "Header edits are not supported on bounded section documents.",
+                ));
+            }
             let (read_base, read_end) = self.active_byte_range();
             return crate::splice::start_section_working_copy_op(
                 self.path.clone(),
@@ -2430,6 +2435,11 @@ impl Session {
             ));
         }
         if let Some(meta) = &self.section {
+            if !frozen_headers.preamble.is_empty() {
+                return Err(QuarryError::InvalidOption(
+                    "Header edits are not supported on bounded section documents.",
+                ));
+            }
             let (read_base, read_end) = self.active_byte_range();
             return crate::splice::start_section_working_copy_op(
                 self.path.clone(),
@@ -2563,6 +2573,11 @@ impl Session {
         options: ReplaceAllOptions<'_>,
     ) -> Result<ReplaceAllJob, QuarryError> {
         if let Some(meta) = &self.section {
+            if !frozen_headers.preamble.is_empty() {
+                return Err(QuarryError::InvalidOption(
+                    "Header edits are not supported on bounded section documents.",
+                ));
+            }
             let (read_base, read_end) = self.active_byte_range();
             return crate::splice::start_section_replace_all(
                 self.path.clone(),
@@ -6440,7 +6455,8 @@ fn run_save_section_as(
                        rows_written: &mut u64,
                        next_edit: &mut Option<u64>|
      -> Result<(), QuarryError> {
-        let is_header_in_section = !section_is_interior && has_header && row_idx == 0;
+        let is_header_in_section =
+            !section_is_interior && has_header && row_idx == config.header_offset_rows as u64;
         let has_header_rename = is_header_in_section && !header_renames.is_empty();
         let has_cell_edit = *next_edit == Some(row_idx);
         if has_cell_edit {

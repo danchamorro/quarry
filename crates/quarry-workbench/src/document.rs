@@ -7500,6 +7500,12 @@ impl Document {
                     .into(),
             );
         }
+        if self.session.header_offset_rows() > 0 {
+            return Err(
+                "Open-tab Join is not supported for tabs with frozen header preamble rows yet; reopen with header offset 0 to join it."
+                    .into(),
+            );
+        }
         self.commit_join_drafts()?;
         if self.has_structural_edits() && self.original_session.is_none() {
             return Err("The original source cannot be identified. Save a copy and reopen it before joining.".into());
@@ -9521,6 +9527,142 @@ mod tests {
             std::fs::read_to_string(&out).unwrap(),
             "Report,Q4,USD\nGenerated,2026-11-28,Internal\nid,name,total\n1,Alice,100\n2,Bob,200\n"
         );
+
+        // Open-tab Join cleanly rejects offset-bearing tabs instead of treating preamble row 0 as schema.
+        let join_err = match doc.capture_join_document(1) {
+            Err(err) => err,
+            Ok(_) => panic!("offset-bearing tab must be rejected by open-tab Join"),
+        };
+        assert!(join_err.contains("frozen header preamble"));
         doc.shutdown();
+    }
+
+    #[test]
+    fn move_selected_columns_preserves_moved_order_in_view_save_and_save_as() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("move_cols.csv");
+        std::fs::write(&path, "A,B,C\n1,2,3\n4,5,6\n").unwrap();
+
+        let mut scheduler =
+            crate::WorkbenchScheduler::new(crate::WorkbenchSchedulerConfig::default());
+        let win = crate::WindowId::PRIMARY;
+        scheduler
+            .open_path(
+                win,
+                path.clone(),
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+            )
+            .unwrap();
+        let id = scheduler.active_document(win).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .progress
+            .done
+        {
+            assert!(Instant::now() < deadline);
+            scheduler.poll_all();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Pin C (col 2), then move A (col 0) to the end (0-based position 2 -> output order [1, 2, 0] = B,C,A).
+        {
+            let doc = scheduler.tab_mut(id).unwrap().document.as_mut().unwrap();
+            assert_eq!(doc.set_column_pinned(2, true), Ok(true));
+            doc.start_move_columns(vec![0], 2).unwrap();
+        }
+        while scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .structural_job
+            .is_some()
+        {
+            assert!(Instant::now() < deadline);
+            let _ = scheduler.poll_structural_edits();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Working copy physical columns are now ["B", "C", "A"]. C (now col 1) stays pinned first,
+        // so display headers are ["C", "B", "A"] and unpinned columns follow the moved physical order.
+        {
+            let doc = scheduler.tab_mut(id).unwrap().document.as_mut().unwrap();
+            assert_eq!(doc.columns.pinned, vec![1]);
+            assert_eq!(doc.columns.order, vec![0, 1, 2]);
+            assert_eq!(doc.columns.visible, vec![1, 0, 2]);
+            assert_eq!(doc.headers, vec!["C", "B", "A"]);
+
+            // Unpin C: grid displays exact moved physical order B, C, A (NOT A, B, C!).
+            assert!(doc.unpin_all_columns());
+            assert_eq!(doc.columns.visible, vec![0, 1, 2]);
+            assert_eq!(doc.headers, vec!["B", "C", "A"]);
+        }
+
+        // Save As writes B, C, A (never reversing the move back to A, B, C).
+        let copy_path = dir.path().join("moved_copy.csv");
+        scheduler
+            .tab_mut(id)
+            .unwrap()
+            .document
+            .as_mut()
+            .unwrap()
+            .start_save_as(copy_path.clone())
+            .unwrap();
+        while scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .save_job
+            .is_some()
+        {
+            assert!(Instant::now() < deadline);
+            let _ = scheduler.poll_saves();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&copy_path).unwrap(),
+            "B,C,A\n2,3,1\n5,6,4\n"
+        );
+
+        // In-place Save also writes B, C, A.
+        scheduler
+            .tab_mut(id)
+            .unwrap()
+            .document
+            .as_mut()
+            .unwrap()
+            .start_save()
+            .unwrap();
+        while scheduler
+            .tab(id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .save_job
+            .is_some()
+        {
+            assert!(Instant::now() < deadline);
+            let _ = scheduler.poll_saves();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "B,C,A\n2,3,1\n5,6,4\n"
+        );
+        let _ = scheduler.close_window(win);
     }
 }
