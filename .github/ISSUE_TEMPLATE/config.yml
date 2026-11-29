@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Documentation and common workflows
-    url: https://github.com/danchamorro/quarry/wiki
-    about: Find installation instructions, the user guide, and frequently asked questions.
-  - name: Public roadmap
-    url: https://github.com/danchamorro/quarry/blob/main/docs/ROADMAP.md
-    about: Check shipped highlights and upcoming v1.0 milestones before opening a new proposal.
+    url: https://github.com/danchamorro/quarry/blob/main/docs/README.md
+    about: Find the installation guides, user guide, and troubleshooting steps.
+  - name: Open issues
+    url: https://github.com/danchamorro/quarry/issues
+    about: Search existing bug reports and proposals before opening a new issue.

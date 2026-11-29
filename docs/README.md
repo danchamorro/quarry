@@ -1,52 +1,25 @@
 # Quarry documentation
 
-Map of the maintained documentation in this directory. Product claims and their
-evidence live in the [v1.0 Claim Ledger](V1_CLAIM_LEDGER.md); per-release notes
-live in [`releases/`](releases/) and [`CHANGELOG.md`](../CHANGELOG.md).
+The guides in this checkout describe its source revision. For an installed release, choose its tag on GitHub to read the matching guides. Published downloads and version-specific notes are on [GitHub Releases](https://github.com/danchamorro/quarry/releases).
 
-## Start here
+| I want to… | Start here |
+|---|---|
+| Install Quarry or build the CLI | [Download and install](../README.md#download--install) · [Build from source](../README.md#build-from-source) |
+| Open, edit, filter, join, or recover a file | [User guide](USER_GUIDE.md) |
+| Preview or export data from the shell | [CLI examples](USER_GUIDE.md#use-the-cli) |
+| Look up a shortcut or write a filter expression | [Keyboard reference](USER_GUIDE.md#mouse-and-keyboard-reference) · [Query Bar and CLI syntax](USER_GUIDE.md#filter-expressions-query-bar--cli---where) |
+| Install or uninstall on Linux, configure Omarchy themes, or choose scratch storage | [Linux & Omarchy](LINUX_AND_OMARCHY.md) |
+| Verify a macOS bundle, update an installation, or roll back | [macOS packaging](MACOS_PACKAGING.md) |
+| Test a prerelease or report a problem | [Beta tester guide](BETA_TESTER_GUIDE.md) |
+| See what changed or find open work | [Changelog](../CHANGELOG.md) · [GitHub Issues](https://github.com/danchamorro/quarry/issues) |
 
-- [User Guide](USER_GUIDE.md) — opening files, editing, filters, sorting,
-  sections, bookmarks, Live Watch Mode, shortcuts, and safety guards.
-- [Linux & Omarchy Guide](LINUX_AND_OMARCHY.md) — packaging, native
-  Wayland/Hyprland, live theme sync, `tmpfs` scratch routing, AT-SPI.
-- [macOS Packaging Guide](MACOS_PACKAGING.md) — bundling, verification,
-  rollback, signing, notarization, and release artifacts.
-- [Beta Tester Guide](BETA_TESTER_GUIDE.md) and [Beta Release
-  Notes](BETA_RELEASE_NOTES.md) — current prerelease, compatibility, and how to
-  report problems.
+## Development
 
-## Product and engineering
+- [Contributing](CONTRIBUTING.md) covers the workspace, local checks, and pull requests.
+- [Product requirements](PRD.md) and [engineering principles](ENGINEERING_PRINCIPLES.md) describe the constraints on new work.
+- [Architecture](ARCHITECTURE.md), [desktop design](DESIGN.md), and the [architecture decision records](adr/) explain how the implementation fits together and why specific designs were chosen.
+- [Release checklist](BETA_RELEASE_CHECKLIST.md) covers candidate validation and publication. The [multi-target license audit](../packaging/licenses/AUDIT.md#2026-11-26-multi-target-linux-x86_64-and-arm64-gpui-notice-inventories) describes which notice inventories ship with the macOS and Linux packages.
 
-- [Product Requirements](PRD.md) — current capabilities on `main` and remaining
-  `v1.0` product requirements.
-- [Roadmap](ROADMAP.md) — shipped highlights on `main`, upcoming v1.0
-  milestones, and pointer to open GitHub Issues.
-- [Design System](DESIGN.md) — palettes, typography, layout, and components.
-- [Engineering Principles](ENGINEERING_PRINCIPLES.md) — the rules every change
-  is measured against.
-- [Architecture](ARCHITECTURE.md) — streaming engine, positional I/O, SIMD
-  indexing, sidecar cache, bounded memory, Live Watch Mode, and packaging.
-- [Architecture Decision Records](adr/) — `ADR 0001` through `ADR 0016`.
-- [Contributing](CONTRIBUTING.md) — repository layout, validation commands, and
-  review expectations.
+## Measurements and validation
 
-## Verification and evidence
-
-- [v1.0 Claim Ledger](V1_CLAIM_LEDGER.md) — claim contracts with evidence and
-  owner decision gates.
-- [Benchmark Datasets](BENCHMARK_DATASETS.md) and [`benchmarks/`](benchmarks/) —
-  dataset setup and dated measurement reports.
-- [Inspect File validation](INSPECTION_VALIDATION.md) — inspection and recovery
-  copy acceptance evidence.
-- [Beta Release Checklist](BETA_RELEASE_CHECKLIST.md) — per-archive acceptance
-  records.
-- [GPUI frontend validation](../apps/quarry-gpui/VALIDATION.md) — frontend
-  hardening evidence.
-
-## Historical records
-
-- [Roadmap History](ROADMAP_HISTORY.md), [Beta Release
-  History](BETA_RELEASE_HISTORY.md), and [Pre-Beta
-  Checklist](PRE_BETA_CHECKLIST.md) — superseded planning and acceptance
-  records, kept for traceability.
+The [v1.0 claim ledger](V1_CLAIM_LEDGER.md) distinguishes engineering targets from measured results. To reproduce a performance measurement, start with the [benchmark datasets](BENCHMARK_DATASETS.md) and use the revision, hardware, and cache conditions in the [benchmark index](benchmarks/README.md). [File inspection and recovery validation](INSPECTION_VALIDATION.md) records the inputs and outcomes of the original recovery checks.

@@ -34,7 +34,7 @@ even when the user only reviews the count. Memory is bounded by run, record,
 and merge payload limits. This phase does not add the temporary-location and
 free-space controls reserved for priority 4.
 
-The [validation report](../benchmarks/2026-09-05-find-remove-duplicates.md)
+The [validation report](https://github.com/danchamorro/quarry/blob/c3febf35a86dfde37122fa6cf49b44d454288156/docs/benchmarks/2026-09-05-find-remove-duplicates.md)
 records exact retained bytes, cancellation, cleanup, source preservation,
 and measured memory and disk use on the deterministic 1 GB workload.
 

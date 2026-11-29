@@ -67,37 +67,30 @@ sha256sum daily_weather_preprocessed_1896_2023.csv hacknernews.csv
 Compare the weather MD5 values with the table above. The Hacker News source
 page does not publish a checksum. Compare both extracted files' SHA-256 values
 with the measured input identities in the
-[Phase 2 engine benchmarks](benchmarks/2026-11-21-phase2-engine-benchmarks.md)
-or the historical [2026-09-11 single-threaded baseline](benchmarks/2026-09-11-public-datasets.md).
-Matching hashes establish that a repeat run used the same input bytes as those
-reports and the matched [Phase 3 out-of-core benchmarks](benchmarks/2026-11-22-phase3-out-of-core-benchmarks.md).
+[Phase 2 engine report](benchmarks/2026-11-21-phase2-engine-benchmarks.md#verified-inputs).
+Matching hashes establish that a repeat run used the same input bytes as that
+report and the matched [Phase 3 out-of-core benchmarks](benchmarks/2026-11-22-phase3-out-of-core-benchmarks.md).
 
 ## Repeat the benchmarks
 
 From a clean Quarry checkout, run the sequential suite against the directory
 containing both extracted CSVs. Commit or set aside tracked and untracked
-changes first. The runner builds the release CLI with locked dependencies and
+changes first. The runner builds the locked release benchmark binary and
 verifies that the checkout stays clean at the same commit before recording it:
 
 ```bash
 python3 scripts/benchmark-public-datasets.py \
   /absolute/path/quarry-benchmark-data \
-  /absolute/path/new-quarry-benchmark-results
+  /absolute/path/new-quarry-benchmark-results \
+  --threads 8 \
+  --expected-outputs docs/benchmarks/2026-11-21-phase1-public-datasets-golden.json
 ```
 
 The results directory must not already exist. Build time is outside the recorded
 benchmark interval. The script writes separate log files and records their
 filenames, exact commands, source hashes, and timings in `results.json`.
 Successful generated outputs are removed after the CLI checks finish; failed
-cases retain their output
-directory for inspection. The input CSVs are preserved. Allow room for sort
+cases retain their output directory for inspection. The input CSVs are preserved. Allow room for sort
 working files and run without competing disk-heavy jobs.
 
-The [public-dataset benchmark report](benchmarks/2026-09-11-public-datasets.md)
-records the input sizes and hashes, Quarry revision, machine, cache conditions,
-validation, results, and measured temporary disk use. Use the same revision and
-verify matching input hashes when comparing a repeat run.
-
-Earlier reports using `LARGE_FILE_12GB.csv` and `LARGE_FILE_50GB.csv` describe
-different local fixtures. Their results remain historical measurements of
-those inputs; they are not measurements of these public datasets.
+The [single-threaded baseline](benchmarks/2026-11-21-phase1-public-datasets-baseline.md) records each workload and its output digest. Use its fixture hashes and cache conditions for comparisons. The [benchmark index](benchmarks/README.md) also identifies reports that used different fixtures or measured the desktop.

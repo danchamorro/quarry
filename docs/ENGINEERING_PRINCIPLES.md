@@ -22,7 +22,7 @@ CSV edge cases are real. Never trade silent data corruption for a benchmark win.
 Profile before introducing unsafe code, custom allocators, SIMD, GPU rendering, or complicated concurrency.
 
 ## 8. Keep the engine independent
-The Rust engine should not know whether the UI is SwiftUI, AppKit, egui, Slint, or something else.
+Keep parsing, file access, and transformations independent of GPUI. The CLI and desktop share the same engine and file-safety rules.
 
 ## 9. Bound every cache and queue
 If a structure can grow with the number of rows, matches, or chunks, it needs a budget, paging strategy, or explicit justification.

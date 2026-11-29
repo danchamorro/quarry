@@ -18,14 +18,15 @@ Quarry runs natively on Linux (`x86_64` and `arm64`) and [Omarchy](https://omarc
 
 ## Installing a Prebuilt Release (Recommended)
 
-Prebuilt Linux tarballs for **`x86_64`** (most desktops and laptops) and **`arm64`** (`aarch64`) are published on [GitHub Releases](https://github.com/danchamorro/quarry/releases) (latest: **[v0.2.0-beta.3](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.3)**)—no Rust toolchain or compiler required.
+Choose the tarball matching the output of `uname -m`. Pick `x86_64` for an x86-64 desktop or `arm64` for an `aarch64` machine.
 
-1. Download `Quarry-v0.2.0-beta.3-linux-x86_64.tar.gz` (or `arm64`) and its `SHA256SUMS-linux-*.txt`.
+1. Download the tarball and its matching `SHA256SUMS-linux-*.txt` from the same [GitHub release](https://github.com/danchamorro/quarry/releases).
 2. From the directory containing the downloaded files, verify the checksum and run the included user installer:
 
 ```bash
 ARCH="x86_64" # or "arm64"
-ARCHIVE="Quarry-v0.2.0-beta.3-linux-${ARCH}.tar.gz"
+TAG="v0.2.0-beta.3" # set to the downloaded release tag
+ARCHIVE="Quarry-${TAG}-linux-${ARCH}.tar.gz"
 awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
   tar -xzf "$ARCHIVE" &&
   cd "${ARCHIVE%.tar.gz}" &&
@@ -122,34 +123,10 @@ On Omarchy, Arch, and many systemd Linux desktops, `/tmp` is mounted as a RAM-ba
 
 ## Linux Keyboard Shortcuts
 
-Quarry uses `Ctrl` on Linux where macOS uses `Command`:
-
-| Action | Linux Shortcut |
-|---|---|
-| New Window | `Ctrl+N` |
-| Open File | `Ctrl+O` |
-| Open Section… | `Ctrl+Shift+O` |
-| Close Tab / Close Window | `Ctrl+W` / `Ctrl+Shift+W` |
-| Next / Previous Tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
-| Save / Save As… | `Ctrl+S` / `Ctrl+Shift+S` |
-| Reload from Disk | `Ctrl+R` |
-| Undo / Redo | `Ctrl+Z` / `Ctrl+Shift+Z` |
-| Copy Selection | `Ctrl+C` |
-| Edit Selected Cell | `F2` |
-| Find / Find Next / Find Previous | `Ctrl+F` / `Ctrl+G` / `Ctrl+Shift+G` |
-| Replace… | `Ctrl+H` |
-| Toggle Row Bookmark | `Ctrl+B` |
-| Next / Previous Row Bookmark | `Ctrl+]` / `Ctrl+[` |
-| Open Grid Context Menu | `Shift+F10` or right-click |
-| Toggle Adaptive Word Wrap | `Alt+Z` |
-| Start / Stop Live Watch Mode | `Ctrl+Shift+L` |
-| Quit Quarry | `Ctrl+Q` |
-
----
+See the [keyboard reference](USER_GUIDE.md#mouse-and-keyboard-reference) for Linux bindings alongside their macOS equivalents. In the grid, press `/` for Quick Filter. Use `Ctrl+K` to search the Command Palette and `Ctrl+L` to jump to a row or column on `main`.
 
 ## Accessibility (AT-SPI) & Wayland Notes
 
 - **AT-SPI:** Quarry exposes its window, grid, toolbar, dialogs, status badges, and live announcements through `accesskit_unix` over the session AT-SPI bus.
 - **Wayland vs XWayland:** On Hyprland and other Wayland compositors, Quarry runs natively on Wayland without XWayland. You can confirm this on Hyprland with `hyprctl clients -j` (`"xwayland": false` for class `dev.quarry.gpui`).
-- **Software Vulkan in VMs:** Inside headless or virtualized Linux guests without a passthrough GPU, Mesa's `llvmpipe` Vulkan ICD works out of the box (though frame pacing reflects software rendering rather than hardware GPU performance).
-- **Prebuilt Linux tarballs:** Prebuilt `x86_64` and `arm64` `.tar.gz` bundles with audited third-party notices and desktop integration are built in CI and attached to GitHub Releases; additional distro-native packages (such as Flatpak/AppImage/AUR) are tracked for v1.0 ([Roadmap](ROADMAP.md), [v1.0 Claim Ledger](V1_CLAIM_LEDGER.md)).
+- **Software Vulkan in VMs:** Inside headless or virtualized Linux guests without a passthrough GPU, Mesa's Lavapipe software Vulkan driver can render the app (though frame pacing reflects software rendering rather than hardware GPU performance).

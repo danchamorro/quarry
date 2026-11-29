@@ -20,8 +20,8 @@ quarry-core
    +-- Session and format detection
    +-- Structural index worker
    +-- Bounded viewport reads
-   +-- Literal search worker
-   +-- Bounded filter-index worker
+   +-- Literal and bounded regex search
+   +-- Filter expression parser and bounded filter-index worker
    +-- Bounded filtered-row read worker
    +-- Streaming filtered-export worker
    +-- Streaming edited Save and Save As worker
@@ -202,31 +202,19 @@ Join Files uses a partitioned multi-threaded **Hash-Join** under its own 512 MiB
 Optimize common paths without compromising quoted fields, escaped quotes, embedded delimiters/newlines, CRLF/LF, UTF-8 boundaries, malformed records, wide rows, or giant fields. Avoid allocating an owned string for every cell; materialize only what the viewport needs.
 
 ## Viewport
-The engine seeks from the nearest checkpoint and parses every field in a
-bounded row range. The desktop viewer's active viewport buffer retains the visible
-rows plus 16 rows of overscan on each side and renders at most 64 columns at a
-time. Horizontal windowing keeps every shown column reachable while limiting
-UI work; it does not project fields out of the parsed rows.
+The engine seeks from a structural checkpoint and parses a bounded range of records. The GPUI grid reports the visible row range to the workbench, which requests viewport data with overscan. Rendering tracks visible columns independently of the file’s record width.
 
 ## Column views
-The viewer keeps source column indexes as the canonical identity for search,
-selection, and copy. A UI-only column view stores display order, hidden state,
-and the complete shown-column list. Search, hide/show, manager-only drag, and
-reset actions update this metadata without changing parsed rows or output order.
-Main-grid headers select columns and expose structural actions; resizing is
-available when 64 or fewer columns are shown. A search match automatically shows
-and centers its source column, while row copy continues to serialize every
-source field in file order.
 
-View order and hidden state remain non-dirty UI metadata and never affect saved
-output. Move Selected Columns and Delete Selected Columns are separate document
-operations and do not consult the view metadata.
+Source column numbers identify fields across hiding, reordering, and search. The columns popover changes the display order and visibility. These changes leave the document clean. In-place Save preserves source order. Save As can apply the display order to a new copy and includes all columns, even hidden ones. Structural Move and Delete operations create a new working version.
 
 The opening viewport supplies an initial width. During the ordinary background
 index pass, the encoding-aware scanner counts fields in completed logical records
 and publishes the widest count with progress. The viewer appends newly found
 columns without resetting the layout and confirms the count on successful
 completion. Sort-produced indexes carry the width collected during run creation.
+
+The [Cell Inspector](../apps/quarry-gpui/src/cell_inspector.rs) reads the selected value independently of grid clipping. The hover preview uses already-loaded viewport data. Opening the drawer exposes syntax highlighting, raw text, and bounded JSON formatting. Grid focus, range selection, and the inspector therefore share the selected cell identity while serving different read and copy operations.
 
 ## Clipboard copying
 Quarry maintains two distinct clipboard contracts so row-level raw data export and display-space rectangular Smart Copy never silently collide:
@@ -329,8 +317,7 @@ restores the existing destination ACL inside private staging before publication.
 duplicates can use a separate scratch folder through additive Session APIs and
 CLI `--temp-dir`. Their preflight checks both scratch and destination, combining
 the allowance when both share a volume. See
-[ADR 0005](adr/0005-temporary-storage.md) and the
-[priority 4 validation](benchmarks/2026-09-05-temporary-disk-handling.md).
+[ADR 0005](adr/0005-temporary-storage.md) for the capacity policy.
 
 ## Concurrency
 Rust workers currently handle indexing, overlay-aware literal and bounded regex search,
@@ -353,6 +340,8 @@ setting with their operation input. The unchecked default folds ASCII letters
 for comparison while leaving all other bytes unchanged. **Match case** selects
 raw byte comparison. This preserves byte offsets and invalid UTF-8 handling
 without claiming locale-aware or full Unicode case folding.
+
+The GPUI [Query Bar](../apps/quarry-gpui/src/query_bar.rs) and CLI `filter --where` and `export --where` share the [filter expression parser](../crates/quarry-core/src/filter_expr.rs). The desktop stores each tab’s draft separately from its active query. Invalid input leaves the active result visible. Apply and live edits submit validated queries to the same filter engine as the rule builder.
 
 Literal matching stays the default. `crates/quarry-core/src/regex_match.rs` adds
 opt-in bounded regular expressions for `quarry search --regex`,
@@ -410,8 +399,7 @@ file and clears filtering.
 
 A `FilterQuery` owns the Filters tool's case setting and one or more
 `FilterPredicate` values. Each predicate stores a source column, operator,
-value, and optional upper bound for inclusive Between. Text operators are
-Contains, Equals, and Does not equal. Numeric operators are Greater than,
+value, and optional upper bound for inclusive Between. Text predicates support Contains, Equals, Does not equal, and bounded regex matching. Numeric operators are Greater than,
 Greater than or equal, Less than, Less than or equal, and Between. Numeric
 bounds are validated before starting a worker. Each worker compiles them using
 the exact canonical decimal key parser shared with Number sorting before
@@ -444,10 +432,6 @@ index owns its query so a caller cannot accidentally read its checkpoints with
 different filter semantics. Memory therefore depends on the predicate values,
 fixed chunk and index budgets, the 64 MiB maximum record and its decoded fields,
 and the requested row count, not on file size or match count.
-
-The [numeric filter validation](benchmarks/2026-09-05-numeric-filters.md)
-records exact five-operator counts, byte-preserving export, cancellation, and
-bounded index memory on a 1 GB fixture, with a paired text-filter baseline.
 
 ## Filtered export
 Filtered export scans the active indexed CSV once with the same decoded-cell
@@ -565,19 +549,7 @@ through existing physical-row paths. A separate lazy row-order index remains
 deferred until a later feature proves it is needed;
 [issue #79](https://github.com/danchamorro/quarry/issues/79) records that condition.
 
-The deterministic [Phase 6A release validation](benchmarks/2026-08-21-stable-text-sort.md)
-measured 16.88 MiB and 17.55 MiB peak process RSS for the 1 GB and 12 GB sorts.
-Measured peak temporary disk was 2.12 GiB and 24.65 GiB, both below the
-conservative preflight estimate. Complete order and preservation scans passed,
-the prepublication multiset and stable-tie checks passed, source hashes remained
-unchanged, and both cancellation runs finished within 4 ms without leaving a
-destination or temporary run.
-
-The [numeric validation](benchmarks/2026-09-04-numeric-sort.md) and
-[additional-mode validation](benchmarks/2026-09-04-additional-sort-modes.md)
-cover the newer modes on a deterministic 1 GB workload, including complete
-order and row-preservation checks, cancellation, and bounded memory and disk.
-They do not extend the older 12 GB and 50 GB Text results to the new modes.
+The [out-of-core benchmarks](benchmarks/2026-11-22-phase3-out-of-core-benchmarks.md) report sort operation time, whole-command time including verification, output parity, and peak memory on the public datasets.
 
 ## Duplicate analysis and removal
 
@@ -603,9 +575,7 @@ prepares and indexes the candidate and rechecks both active and original source
 stamps before consuming history. It then enters the existing working-copy,
 Undo/Redo, Save, Save As, and Discard path. A dismissed or abandoned candidate,
 no duplicates, or failure cleans up unpublished output and preserves the prior
-document. [ADR 0004](adr/0004-bounded-duplicate-removal.md) records this choice;
-the [validation report](benchmarks/2026-09-05-find-remove-duplicates.md) records
-the exact-output and large-file checks.
+document. [ADR 0004](adr/0004-bounded-duplicate-removal.md) records the keep-first decision. The [out-of-core report](benchmarks/2026-11-22-phase3-out-of-core-benchmarks.md) measures the parallel implementation against the single-threaded baseline.
 
 ## Document editing and persistence
 
@@ -896,18 +866,7 @@ Track time-to-first-rows, memory, index/search/filter/export/save throughput,
 scroll frame time, cache behavior, cancellation latency, and exact edited-output
 validation.
 
-Move Selected Columns and Delete Selected Columns use the same bounded
-structural materialization worker measured for Split and Join. Replace All
-reuses its private rewrite, progress, cancellation, guarded-publication, and
-working-copy paths. Exact core and
-desktop regressions validate Arrange ordering and deletion plus replacement
-overlay precedence, non-overlapping matches, no-match behavior, record limits,
-accessibility, Undo, source preservation, cancellation, and temporary-file
-cleanup. The [12 GB Replace All benchmark](benchmarks/2026-08-22-12gb-replace-all.md)
-and [50 GB capability suite](benchmarks/2026-08-22-50gb-capability-suite.md)
-measure the production Replace All path directly. Separate large-file Move
-Selected Columns and Delete Selected Columns timings are not claimed because
-those operations add no new worker-path evidence.
+The [benchmark guide](BENCHMARK_DATASETS.md) describes the public datasets and how to check output against the frozen digests. The [50 GB capability suite](benchmarks/2026-08-22-50gb-capability-suite.md) records an earlier run on a different fixture. Use each report’s revision and workload when quoting a result.
 
 Delete Selected Rows uses the same guarded private rewrite boundary with direct
 record skipping. Its [Phase 8A release validation](benchmarks/2026-09-04-delete-selected-rows.md)

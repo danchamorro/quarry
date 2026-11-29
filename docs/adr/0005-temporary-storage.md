@@ -67,7 +67,7 @@ Save As, and export keep their existing publication timing. For private jobs,
 New work can move to another drive without copying or discarding the active
 Undo history. Users must keep drives holding retained versions connected.
 Preflight counting adds a source scan to affected operations while keeping RAM
-bounded. The [validation report](../benchmarks/2026-09-05-temporary-disk-handling.md)
+bounded. The [validation report](https://github.com/danchamorro/quarry/blob/c3febf35a86dfde37122fa6cf49b44d454288156/docs/benchmarks/2026-09-05-temporary-disk-handling.md)
 records before/after measurements, exact outputs, capacity and write failures,
 alternate folders, cancellation cleanup, and installed-app verification for the
 original temporary-storage implementation. The later private-handoff change is

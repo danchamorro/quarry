@@ -29,7 +29,7 @@ Key architectural constraints enforced by this decision:
 
 ## Evidence (Phase 4B-1 through Phase 4B-3 Cutover Verification)
 
-Full raw measurements and environment details are recorded in [2026-11-23-phase4b1-gpui-hardening.md](../benchmarks/2026-11-23-phase4b1-gpui-hardening.md), [2026-11-23-phase4b2-gpui-workbench-verification.md](../benchmarks/2026-11-23-phase4b2-gpui-workbench-verification.md), [2026-11-23-phase4b3-gpui-cutover-verification.md](../benchmarks/2026-11-23-phase4b3-gpui-cutover-verification.md), and [apps/quarry-gpui/VALIDATION.md](../../apps/quarry-gpui/VALIDATION.md):
+Full raw measurements and environment details are recorded in [2026-11-23-phase4b1-gpui-hardening.md](../benchmarks/2026-11-23-phase4b1-gpui-hardening.md), [2026-11-23-phase4b2-gpui-workbench-verification.md](../benchmarks/2026-11-23-phase4b2-gpui-workbench-verification.md), and [2026-11-23-phase4b3-gpui-cutover-verification.md](../benchmarks/2026-11-23-phase4b3-gpui-cutover-verification.md):
 
 | Gate | Venue | Result |
 |---|---|---|

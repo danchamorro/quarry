@@ -10,7 +10,7 @@ Before making substantial changes, read:
 - [`docs/PRD.md`](PRD.md)
 - [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)
 - [`docs/DESIGN.md`](DESIGN.md)
-- [`docs/ROADMAP.md`](ROADMAP.md)
+- [Open issues](https://github.com/danchamorro/quarry/issues)
 
 ## Repository Layout
 
@@ -18,7 +18,7 @@ Before making substantial changes, read:
 - `crates/quarry-core` — streaming engine: parallel positional I/O, persistent sidecar index cache, search, filter, sort, duplicates, join, combine, section windows, guarded splice-save, inspection/recovery, and atomic saves.
 - `crates/quarry-workbench` — frontend-neutral desktop workbench state: document/tab lifecycle, multi-window dormancy scheduler, undo/redo, bookmarks, and semantic Light/Dark/Omarchy theme palettes.
 - `apps/quarry-gpui` — active GPU-rendered Rust desktop application for macOS and Linux/Omarchy ([ADR 0013](adr/0013-adopt-gpui-desktop-frontend.md)).
-- `apps/quarry-cli` — headless CLI (`quarry-cli`) for scripting, validation, and benchmarking.
+- `apps/quarry-cli` — Cargo package providing the `quarry` CLI and `quarry-bench` for scripting, validation, and benchmarking.
 - `apps/quarry-appkit` — frozen macOS AppKit comparator retained for historical reference.
 - `docs/` — architecture, design system, user guide, Linux/Omarchy and macOS packaging guides, ADRs, claim ledger, and benchmark reports.
 - `scripts/` — macOS and Linux app packaging, signing, verification, and release commands, third-party notice generation, and benchmark runners.
@@ -32,8 +32,8 @@ Quarry pins its Rust toolchain in [`rust-toolchain.toml`](../rust-toolchain.toml
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
 ./scripts/generate-notices.sh --check
 ```
 
@@ -50,8 +50,8 @@ To build and verify the local macOS app bundle (or run `./scripts/macos-app.sh i
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy -p quarry-delimited -p quarry-core -p quarry-workbench -p quarry-gpui -p quarry-cli --all-targets --locked -- -D warnings
-cargo test -p quarry-delimited -p quarry-core -p quarry-workbench -p quarry-gpui -p quarry-cli --locked
+cargo clippy -p quarry-delimited -p quarry-core -p quarry-workbench -p quarry-gpui -p quarry-cli --all-targets --all-features --locked -- -D warnings
+cargo test -p quarry-delimited -p quarry-core -p quarry-workbench -p quarry-gpui -p quarry-cli --all-features --locked
 cargo build --release -p quarry-gpui --locked
 ```
 
@@ -77,11 +77,8 @@ See [`docs/LINUX_AND_OMARCHY.md`](LINUX_AND_OMARCHY.md) for required Linux syste
 
 - Use Conventional Commit titles in plain language (for example, `fix(ui): keep tab labels readable in narrow windows`).
 - Explain the problem and fix concisely in the PR description.
-- Include before/after screenshots (or a short clip for motion/timing) for UI changes, using synthetic data only.
+- For UI changes, attach before/after images from macOS and Linux/Omarchy using synthetic data. Include a short clip when motion or timing matters.
 - Include unit or integration tests covering correctness, edge cases, cancellation, and error handling.
-- Run live end-to-end verification for the affected surface with the
-  `verify-quarry` skill (`.agents/skills/verify-quarry/`) inside the VMPal VMs,
-  and add or update a feature recipe when a change introduces a new dialog,
-  menu item, shortcut, or CLI command. Unit and headless tests do not replace
-  that check.
+- Verify application changes in the installed app or CLI on both macOS and Linux/Omarchy. Exercise the affected controls and check the resulting file bytes. Record the revision, fixture, expected result, and what happened.
+- Maintainers run the local `verify-quarry` recipes in the macOS and Omarchy VMs in parallel and update the affected recipe when a user-facing workflow changes.
 - Keep `main` green: formatting, strict Clippy, tests, and notice checks must pass before merging.

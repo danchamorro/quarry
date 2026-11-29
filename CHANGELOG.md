@@ -21,6 +21,14 @@ GitHub pull requests.
 - Added opt-in persisted **Vim Motions** (**View → Vim Motions**, off by default) supporting `hjkl`, `gg` (with a pending-key indicator and timeout), `G`, `0`, `$`, and `n`/`N` on the focused grid while staying inactive inside text inputs, IME composition, and VoiceOver chords. (#240)
 - Added a fuzzy **Command Palette** (`Cmd+K` / `Ctrl+K`, **View → Command Palette…**) and **Go to Row / Column** (`Cmd+L` / `Ctrl+L` or `#` prefix) with 1-based column indices, duplicate header disambiguation, automatic unhiding of hidden columns, and horizontal centering. Documented in `docs/USER_GUIDE.md`. (#240)
 
+### Changed
+
+- Updated the installation and user guides to distinguish published beta features from changes on `main`. The documentation index now points to GitHub Issues for open work, GitHub Releases for downloads, and the benchmark index for measurements. (#245)
+
+### Removed
+
+- Removed superseded prototype benchmarks, beta installation logs, and intermediate feature reports. The retained reports identify the builds and datasets behind engine comparisons and desktop verification. (#245)
+
 ## [2026-11-27]
 
 ### Added
@@ -172,7 +180,7 @@ GitHub pull requests.
 - Added a pure-scalar reference CSV parser oracle, a seeded torture-corpus generator (`scripts/generate-torture-corpus.py`), and 64-bit sparse-file index tests beyond 16 TB. (#154)
 - Added `docs/V1_CLAIM_LEDGER.md` to track v1.0 performance, behavioral, accessibility, and platform targets alongside measurement criteria and evidence status. (#152)
 - Added native Linux ARM64 (`ubuntu-24.04-arm`) and macOS Intel (`macos-15-intel`) CI jobs plus strict Clippy checks on Linux CI. (#153)
-- Published **[Quarry 0.1.0 beta 3](docs/releases/v0.1.0-beta.3.md)** (build 167, tag `v0.1.0-beta.3`, clean `f5402e4`), Developer ID signed, notarized, and stapled for Apple Silicon macOS, with the build 167 verification report and updated release documentation. (#147)
+- Published **[Quarry 0.1.0 beta 3](https://github.com/danchamorro/quarry/releases/tag/v0.1.0-beta.3)** (build 167, tag `v0.1.0-beta.3`, clean `f5402e4`), Developer ID signed, notarized, and stapled for Apple Silicon macOS, with the build 167 verification report and updated release documentation. (#147)
 
 ### Changed
 
@@ -258,7 +266,7 @@ GitHub pull requests.
 
 ### Added
 
-- Published **[Quarry 0.1.0 beta 2](docs/releases/v0.1.0-beta.2.md)** (build 140, tag `v0.1.0-beta.2`), signed, notarized, and stapled for Apple Silicon macOS, with candidate verification reports and updated release docs. (#87, #89)
+- Published **[Quarry 0.1.0 beta 2](https://github.com/danchamorro/quarry/releases/tag/v0.1.0-beta.2)** (build 140, tag `v0.1.0-beta.2`), signed, notarized, and stapled for Apple Silicon macOS, with candidate verification reports and updated release docs. (#87, #89)
 - Added complete horizontal and vertical cell grid lines, including headers and row numbers, to the desktop viewer. (#82)
 
 ### Fixed
@@ -270,7 +278,7 @@ GitHub pull requests.
 
 ### Added
 
-- Published **[Quarry 0.1.0 beta 1](docs/releases/v0.1.0-beta.1.md)** (build 127, tag `v0.1.0-beta.1`), signed and notarized for Apple Silicon macOS, and fixed Cargo workspace member discovery in third-party notice freshness checks. (#52)
+- Published **[Quarry 0.1.0 beta 1](https://github.com/danchamorro/quarry/releases/tag/v0.1.0-beta.1)** (build 127, tag `v0.1.0-beta.1`), signed and notarized for Apple Silicon macOS, and fixed Cargo workspace member discovery in third-party notice freshness checks. (#52)
 - Added beta identity indicators and **File menu → About & Feedback…** showing version, build, and source revision, copying build details, and linking to the bug form and user guide. (#53)
 
 ### Changed

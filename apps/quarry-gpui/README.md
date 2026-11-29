@@ -21,10 +21,12 @@ This crate is a member of the root Cargo workspace and shares the root
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy -p quarry-gpui --all-targets --locked -- -D warnings
-cargo test -p quarry-gpui --locked
+cargo clippy -p quarry-gpui --all-targets --all-features --locked -- -D warnings
+cargo test -p quarry-gpui --all-features --locked
 cargo build -p quarry-gpui --release --locked
 ```
+
+The [contributor guide](../../docs/CONTRIBUTING.md) covers macOS and Linux checks, packaging, and live verification. The [desktop design guide](../../docs/DESIGN.md) describes the grid, command surfaces, and theme system. The [cutover report](../../docs/benchmarks/2026-11-23-phase4b3-gpui-cutover-verification.md) records the first packaged GPUI build, rollback, and platform checks.
 
 GPUI Kit and its GPUI implementation are Apache-2.0. Quarry ships with zero
 HTTP/TLS/network transport dependencies and zero telemetry (`C01`, `C39`, `C40`).
