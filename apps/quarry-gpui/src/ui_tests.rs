@@ -8817,3 +8817,117 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+async fn full_grid_lines_flush_column_padding_across_gutter_pinned_and_scrolling_columns(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grid_lines.csv");
+    std::fs::write(
+        &path,
+        "Report,Q4 Summary\nid,customer,amount,notes\n1,Acme,120.50,Renewal\n2,Globex,84.00,Pending\n",
+    )
+    .unwrap();
+
+    let controller = init_test_app(cx);
+    let (win, view) = open_test_window(cx, &controller);
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![path.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    header_offset_rows: 1,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.headers.len() == 4 && s.preamble_row_count == 1)
+    });
+
+    cx.update_window(win.into(), |_, window, cx| {
+        // Verify shared vertical divider contract for 0 pins, 1 pin, and 2 pins.
+        assert_eq!(
+            crate::grid::column_right_divider(0, 0),
+            crate::grid::VerticalDivider::GutterBoundary
+        );
+        assert_eq!(crate::grid::column_right_divider(0, 0).width_px(), 1.0);
+        assert_eq!(
+            crate::grid::column_right_divider(1, 0),
+            crate::grid::VerticalDivider::Hairline
+        );
+        assert_eq!(
+            crate::grid::column_right_divider(0, 1),
+            crate::grid::VerticalDivider::Hairline
+        );
+        assert_eq!(
+            crate::grid::column_right_divider(1, 1),
+            crate::grid::VerticalDivider::PinnedBoundary
+        );
+        assert_eq!(crate::grid::column_right_divider(1, 1).width_px(), 2.0);
+        assert_eq!(
+            crate::grid::column_right_divider(2, 1),
+            crate::grid::VerticalDivider::Hairline
+        );
+        assert_eq!(
+            crate::grid::column_right_divider(1, 2),
+            crate::grid::VerticalDivider::Hairline
+        );
+        assert_eq!(
+            crate::grid::column_right_divider(2, 2),
+            crate::grid::VerticalDivider::PinnedBoundary
+        );
+
+        // Verify internal cell padding constants match DataTable's outer `render_th` right padding
+        // so header absolute right-edge dividers align to the exact column boundary.
+        assert_eq!(
+            px(crate::grid::GRID_CELL_PAD_X_SINGLE_PX),
+            gpui_kit::component::Size::Small.table_cell_padding().right
+        );
+        assert_eq!(
+            px(crate::grid::GRID_CELL_PAD_X_WRAP_PX),
+            gpui_kit::component::Size::Size(px(crate::WRAPPED_ROW_HEIGHT_PX))
+                .table_cell_padding()
+                .right
+        );
+
+        // Pin first column so gutter, pinned, and scrolling boundaries are all exercised.
+        controller.update(cx, |c, cx| {
+            assert_eq!(c.set_column_pinned_active(win_id, 0, true, cx), Ok(true));
+        });
+        window.render_frame(cx);
+
+        let table = view.read(cx).table.clone();
+        let col_count = table.read(cx).delegate().columns_count(cx);
+        assert_eq!(col_count, 5, "gutter + 4 data columns");
+        let zero_edges = gpui_kit::Edges::all(px(0.));
+        for col_ix in 0..col_count {
+            let col = table.read(cx).delegate().column(col_ix, cx);
+            assert_eq!(
+                col.paddings,
+                Some(zero_edges),
+                "column {col_ix} must have zero outer padding so full vertical grid lines connect edge-to-edge"
+            );
+        }
+
+        // Toggle Word Wrap on and render a frame to ensure wrapped padding + grid lines stay clean.
+        view.update(cx, |q, cx| {
+            q.toggle_word_wrap_action(&super::ToggleWordWrap, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(controller.read(cx).effective_word_wrap(win_id).is_active());
+    })
+    .unwrap();
+}

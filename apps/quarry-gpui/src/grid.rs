@@ -11,7 +11,7 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    App, Context, Entity, FontFeatures, InteractiveElement, IntoElement, MouseButton,
+    App, Context, Edges, Entity, FontFeatures, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div,
     px, rgb,
 };
@@ -23,6 +23,49 @@ use quarry_workbench::{
 
 use crate::whitespace_ui::render_whitespace;
 use crate::workbench::WorkbenchController;
+
+/// Internal cell padding applied inside full-bleed `render_td` / `render_th` containers
+/// (since `Column::paddings` is zeroed so vertical grid lines span edge-to-edge without gaps).
+pub(crate) const GRID_CELL_PAD_X_SINGLE_PX: f32 = 6.0;
+const GRID_CELL_PAD_Y_SINGLE_PX: f32 = 3.0;
+pub(crate) const GRID_CELL_PAD_X_WRAP_PX: f32 = 8.0;
+const GRID_CELL_PAD_Y_WRAP_PX: f32 = 4.0;
+
+/// Right-edge vertical grid line style shared across header, frozen preamble, and body cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VerticalDivider {
+    /// Standard 1 px `table_row_border` (`grid_line`) column divider.
+    Hairline,
+    /// 1 px stronger `border` (`separator`) divider on the `#` gutter when no columns are pinned.
+    GutterBoundary,
+    /// 2 px stronger `border` (`separator`) divider on the right edge of the last pinned column.
+    PinnedBoundary,
+}
+
+impl VerticalDivider {
+    pub(crate) const fn width_px(self) -> f32 {
+        match self {
+            Self::Hairline | Self::GutterBoundary => 1.0,
+            Self::PinnedBoundary => 2.0,
+        }
+    }
+}
+
+/// Computes the right-edge vertical divider for `table_col` (`0` = `#` gutter, `1..` = data columns)
+/// so header, frozen preamble, and body rows stay aligned to the exact same edge and thickness.
+pub(crate) const fn column_right_divider(table_col: usize, pinned_count: usize) -> VerticalDivider {
+    if table_col == 0 {
+        if pinned_count == 0 {
+            VerticalDivider::GutterBoundary
+        } else {
+            VerticalDivider::Hairline
+        }
+    } else if pinned_count > 0 && table_col == pinned_count {
+        VerticalDivider::PinnedBoundary
+    } else {
+        VerticalDivider::Hairline
+    }
+}
 
 /// OpenType `tnum` (tabular figures) font feature configuration for native CoreText
 /// and `cosmic-text` shaping so numeric columns and row numbers stay vertically aligned.
@@ -537,6 +580,7 @@ impl TableDelegate for Grid {
             let gutter_width = self.gutter_width_px(cx);
             return Column::new("source-row", "#")
                 .width(px(gutter_width))
+                .paddings(Edges::all(px(0.)))
                 .fixed_left()
                 .resizable(false)
                 .movable(false)
@@ -544,10 +588,10 @@ impl TableDelegate for Grid {
                 .text_right();
         }
         let Some(doc) = doc else {
-            return Column::new("empty", "");
+            return Column::new("empty", "").paddings(Edges::all(px(0.)));
         };
         let Some(&source) = doc.columns.visible.get(column - 1) else {
-            return Column::new(format!("missing-{column}"), "");
+            return Column::new(format!("missing-{column}"), "").paddings(Edges::all(px(0.)));
         };
         let selected = doc.selected_columns.contains(&source);
         let pinned = doc.columns.is_pinned(source);
@@ -558,6 +602,7 @@ impl TableDelegate for Grid {
         };
         let mut col = Column::new(format!("source-{source}"), title)
             .width(self.widths.get(&source).copied().unwrap_or(px(124.)))
+            .paddings(Edges::all(px(0.)))
             .min_width(px(60.))
             .max_width(px(900.));
         if pinned {
@@ -607,42 +652,64 @@ impl TableDelegate for Grid {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
+        let (wrap_active, pinned_count) = {
+            let controller = self.controller.read(cx);
+            (
+                controller.effective_word_wrap(self.window_id).is_active(),
+                controller
+                    .active_document(self.window_id)
+                    .map_or(0, |d| d.columns.pinned_count()),
+            )
+        };
+        let pad_x = if wrap_active {
+            GRID_CELL_PAD_X_WRAP_PX
+        } else {
+            GRID_CELL_PAD_X_SINGLE_PX
+        };
+        let right_divider = column_right_divider(column, pinned_count);
         if column == 0 {
             let name = self.column(column, cx).name.clone();
-            return div()
+            let mut gutter = div()
                 .id("grid-th-row-num")
+                .relative()
                 .size_full()
+                .pl(px(pad_x))
                 .flex()
                 .items_center()
                 .justify_end()
                 .child(name);
+            // DataTable's `render_th` adds `pr(pad_x)` around the delegate when `Column::paddings`
+            // is zeroed, and omits a resize handle on non-resizable col 0. When columns are pinned,
+            // paint the 1 px gutter divider at the exact column right edge (`right(-pad_x)`).
+            if right_divider == VerticalDivider::Hairline {
+                gutter = gutter.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(-pad_x))
+                        .w(px(right_divider.width_px()))
+                        .bg(cx.theme().table_row_border),
+                );
+            }
+            return gutter;
         }
         let source_col = self.source_column_at(column, cx);
-        let (selected, pinned, is_last_pinned, header_name, header_len, tokens, show_all) = {
+        let (selected, pinned, header_name, header_len, tokens, show_all) = {
             let controller = self.controller.read(cx);
             let tokens = controller.active_palette();
             let show_all = controller.show_all_whitespace();
             let doc = controller.active_document(self.window_id);
             let selected = source_col
                 .is_some_and(|src| doc.is_some_and(|doc| doc.selected_columns.contains(&src)));
-            let pinned_count = doc.map_or(0, |d| d.columns.pinned_count());
             let pinned =
                 source_col.is_some_and(|src| doc.is_some_and(|d| d.columns.is_pinned(src)));
-            let is_last_pinned = pinned && pinned_count > 0 && column == pinned_count;
             let header_name = source_col
                 .and_then(|src| doc.map(|d| d.column_name(src)))
                 .unwrap_or_default();
             let header_len =
                 source_col.and_then(|src| doc.and_then(|d| d.header_value(src).map(<[u8]>::len)));
-            (
-                selected,
-                pinned,
-                is_last_pinned,
-                header_name,
-                header_len,
-                tokens,
-                show_all,
-            )
+            (selected, pinned, header_name, header_len, tokens, show_all)
         };
 
         let (rendered, indicated, pending, tooltip_text) =
@@ -670,10 +737,9 @@ impl TableDelegate for Grid {
                 (None, false, false, None)
             };
 
-        let mut header = div()
-            .id(("grid-th", column))
-            .relative()
+        let mut header_inner = div()
             .size_full()
+            .pl(px(pad_x))
             .flex()
             .items_center()
             .gap_1()
@@ -687,19 +753,12 @@ impl TableDelegate for Grid {
                 cx.theme().foreground
             });
 
-        if is_last_pinned {
-            header = header
-                .border_r_2()
-                .border_color(cx.theme().border)
-                .pr(px(4.));
-        }
-
         if selected {
-            header = header.child(div().flex_shrink_0().child("✓"));
+            header_inner = header_inner.child(div().flex_shrink_0().child("✓"));
         }
 
         if pinned {
-            header = header.child(
+            header_inner = header_inner.child(
                 div()
                     .flex_shrink_0()
                     .px(px(4.))
@@ -713,13 +772,34 @@ impl TableDelegate for Grid {
         }
 
         let text_el = div().flex_1().min_w_0().overflow_hidden().text_ellipsis();
-        header = if let Some(rendered) = rendered {
-            header.child(
+        header_inner = if let Some(rendered) = rendered {
+            header_inner.child(
                 text_el.child(rendered.into_styled_text(rgb(tokens.mark.to_rgb_hex()).into())),
             )
         } else {
-            header.child(text_el.child(header_name))
+            header_inner.child(text_el.child(header_name))
         };
+
+        let mut header = div()
+            .id(("grid-th", column))
+            .relative()
+            .size_full()
+            .child(header_inner);
+
+        if right_divider == VerticalDivider::PinnedBoundary {
+            // Paint the 2 px pinned-column boundary flush with the column's right edge
+            // (accounting for DataTable's outer `pr(pad_x)` wrapper in `render_th`),
+            // matching the preamble and body 2 px `border_r_2` separator pixel-for-pixel.
+            header = header.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(-pad_x))
+                    .w(px(right_divider.width_px()))
+                    .bg(cx.theme().border),
+            );
+        }
 
         if indicated {
             header = header.child(
@@ -874,9 +954,22 @@ impl TableDelegate for Grid {
                 cx.theme().foreground
             });
         cell = if wrap_active {
-            cell.items_start()
+            cell.px(px(GRID_CELL_PAD_X_WRAP_PX))
+                .py(px(GRID_CELL_PAD_Y_WRAP_PX))
+                .items_start()
         } else {
-            cell.items_center().whitespace_nowrap().text_ellipsis()
+            cell.px(px(GRID_CELL_PAD_X_SINGLE_PX))
+                .py(px(GRID_CELL_PAD_Y_SINGLE_PX))
+                .items_center()
+                .whitespace_nowrap()
+                .text_ellipsis()
+        };
+        cell = match column_right_divider(column, pinned_count) {
+            VerticalDivider::PinnedBoundary => cell.border_r_2().border_color(cx.theme().border),
+            VerticalDivider::GutterBoundary => cell.border_r_1().border_color(cx.theme().border),
+            VerticalDivider::Hairline => {
+                cell.border_r_1().border_color(cx.theme().table_row_border)
+            }
         };
 
         if column == 0 {
@@ -958,10 +1051,6 @@ impl TableDelegate for Grid {
                 );
             }
         });
-
-        if column > 0 && pinned_count > 0 && column == pinned_count {
-            cell = cell.border_r_2().border_color(cx.theme().border).pr(px(4.));
-        }
 
         if column > pinned_count {
             let scroll_ix = column - 1 - pinned_count;
@@ -1121,8 +1210,8 @@ impl TableDelegate for Grid {
                 cell = cell.child(
                     div()
                         .absolute()
-                        .top(px(2.))
-                        .right(px(2.))
+                        .top(px(3.))
+                        .right(px(4.))
                         .w(px(5.))
                         .h(px(5.))
                         .rounded_full()
@@ -1132,8 +1221,8 @@ impl TableDelegate for Grid {
                 cell = cell.child(
                     div()
                         .absolute()
-                        .top(px(2.))
-                        .right(px(2.))
+                        .top(px(3.))
+                        .right(px(4.))
                         .w(px(5.))
                         .h(px(5.))
                         .rounded_full()

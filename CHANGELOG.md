@@ -9,6 +9,12 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-11-29]
+
+### Added
+
+- Rendered continuous full horizontal and vertical grid lines across column headers, frozen preamble rows, and body cells (with a stronger 2 px pinned-column divider) so adjacent columns stay visually separated across Light, Dark, and Omarchy themes. Documented in `docs/DESIGN.md`. (#249)
+
 ## [2026-11-28]
 
 ### Added
