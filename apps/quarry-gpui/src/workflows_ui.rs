@@ -2495,7 +2495,7 @@ pub fn open_custom_themes_dialog(
                                                 if let Ok(Ok(Some(paths))) = sel.await
                                                     && let Some(path) = paths.into_iter().next()
                                                 {
-                                                    let _ = cx.update(|cx| {
+                                                    cx.update(|cx| {
                                                         if let Ok(resolved) =
                                                             c_import.update(cx, |c, cx| {
                                                                 c.import_custom_theme(&path, cx)
