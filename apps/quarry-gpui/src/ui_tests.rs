@@ -8607,7 +8607,7 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
 
     cx.update_window(win.into(), |_, window, cx| {
         assert!(!view.read(cx).is_focus_mode());
-        let normal_table_h = f32::from(window.find("quarry-table-area").bounds().size.height);
+        let normal_table_h = f32::from(window.find("table").bounds().size.height);
 
         // Enter Focus Mode.
         view.update(cx, |q, cx| {
@@ -8638,7 +8638,7 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
 
         // Measure actual drawable content height ratio at minimum window size (860 x 540).
         let drawable_h = f32::from(window.viewport_size().height);
-        let focus_table_h = f32::from(window.find("quarry-table-area").bounds().size.height);
+        let focus_table_h = f32::from(window.find("table").bounds().size.height);
         let header_h = f32::from(window.find(("col-header", 1usize)).bounds().size.height);
         assert!(
             focus_table_h > normal_table_h,
