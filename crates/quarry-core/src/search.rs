@@ -622,7 +622,7 @@ impl Session {
             ));
         }
         let strip_bom_at_zero = !self.section_is_interior();
-        let data_start = u64::from(self.dialect.has_header && strip_bom_at_zero);
+        let data_start = self.data_start_row();
         cell_edits.retain(|(row, _), _| *row >= data_start);
         let start = if start.row < data_start {
             SearchPosition {

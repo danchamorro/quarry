@@ -1108,8 +1108,9 @@ Click **Columns…** to change the view without changing the CSV structure:
   index confirms the full count. The grid automatically adds columns through
   column 65,536 to bound memory use on extremely wide files.
 - Uncheck a column to hide it, or check it to show it.
+- Click **Pin** next to any shown column (or right-click a column header → **Pin Column Left**, or use **View → Pin Selected Column Left**) to pin up to **8** columns to the left edge while scrolling wide tables. Hiding a pinned column automatically unpins it, and **Move Selected Columns** / **Delete Selected Columns** remap surviving pins automatically. Click **Unpin All** (or **View → Unpin All Columns**) to clear all pins.
 - Use the up and down arrows next to a column to change its displayed position.
-- Click **Reset** to restore the default visibility and order.
+- Click **Reset** to restore the default visibility, order, and pins.
 - Click **Done** or **Close**, or press **Esc**, to close the window.
 
 The popover keeps each column’s original file number visible as you change the display order.
@@ -1127,6 +1128,19 @@ shown column to its header and the cell values already loaded into the grid.
 Auto-fit works with any number of shown columns.
 
 For a long value, widen the column, turn on **View → Word Wrap**, or open the **Cell Inspector**. Copying a cell uses its underlying value.
+
+### Freeze header preamble rows
+
+When a CSV begins with report metadata or title rows above the column headers, open the **Format** popover in the toolbar and choose **Header offset** (`0` to `15` preamble rows with a header row, or up to `16` with **No header**), then click **Reopen**:
+
+- Preamble rows stay frozen in a synchronized band (`H1`, `H2`, …) above the column header while you scroll horizontally or vertically.
+- Frozen header rows are excluded from **Sort Rows**, **Filters**, **Find & Remove Duplicates**, **Find / Replace**, and data-row operations.
+- Double-click any cell in the frozen preamble band to edit it. Edits count as header edits, support **Undo / Redo**, mark the tab unsaved, and persist on **Save** and **Save As…**.
+
+### Semantic value tinting and Focus Mode
+
+- **Semantic Value Tinting:** Off by default. Enable it via **View → Semantic Value Tinting**, the toolbar **Tint** button, or the Command Palette (persisted across launches). Numbers, booleans, ISO/date/time timestamps, and literal `NULL` strings receive subtle, high-contrast foreground colors without shifting column alignment. Screen-reader labels distinguish absent cells, empty cells, and literal `NULL` values.
+- **Focus Mode:** Press `Command+Shift+Enter` (macOS), `Ctrl+Shift+Enter` (Linux), or `F11` — or choose **View → Focus Mode** or the toolbar **Focus** button — to hide the menu bar, tab bar, toolbar, banners, and status bar so `>= 95%` of the window height is devoted to grid data. Press the shortcut again, click the floating **Exit Focus** button in the top-right corner, or uncheck **View → Focus Mode** to exit.
 
 ### Temporary storage, index cache, and free space
 
@@ -1311,6 +1325,7 @@ setting.
 | Open the grid context menu | `Shift+F10` or right-click | `Shift+F10` or right-click |
 | Start / stop Live Watch Mode | `Command+Shift+L` | `Ctrl+Shift+L` |
 | Toggle adaptive word wrap | `Option+Z` (grid focused) | `Alt+Z` (grid focused) |
+| Toggle Focus Mode | `Command+Shift+Enter` or `F11` | `Ctrl+Shift+Enter` or `F11` |
 | Move by one page | `Page Up` / `Page Down` | `Page Up` / `Page Down` |
 | Select a row or column range | `Shift+Click` row/column numbers | `Shift+Click` row/column numbers |
 | Add or remove selected rows/columns | `Command+Click` row/column numbers | `Ctrl+Click` row/column numbers |

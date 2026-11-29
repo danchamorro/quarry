@@ -1103,20 +1103,35 @@ fn bootstrap_text(
             "UTF-16 bootstrap limit must fit a code unit",
         ));
     }
-    let (delimiter, bootstrap, ends) = match leading_records(stream, options, encoding) {
+    let bootstrap_rows = if options.header_offset_rows > 0 {
+        options
+            .rows
+            .max(options.header_offset_rows.saturating_add(2))
+    } else {
+        options.rows
+    };
+    let effective_options = OpenOptions {
+        rows: bootstrap_rows,
+        ..options
+    };
+    let (delimiter, bootstrap, ends) = match leading_records(stream, effective_options, encoding) {
         Err(_) if stream.budget_spent && stream.failure.is_none() => {
-            budget_records(stream, options, encoding)?
+            budget_records(stream, effective_options, encoding)?
         }
         result => result?,
     };
     let first_rows = crate::materialize_rows(
         &bootstrap,
-        &ends[..ends.len().min(options.rows)],
+        &ends[..ends.len().min(bootstrap_rows)],
         delimiter,
         encoding,
     )?;
+    let header_slice = &first_rows[options.header_offset_rows.min(first_rows.len())..];
     let has_header = match options.header_mode {
-        HeaderMode::Auto => crate::detect_header(&first_rows),
+        HeaderMode::Auto => {
+            options.header_offset_rows < crate::MAX_FROZEN_HEADER_ROWS
+                && crate::detect_header(header_slice)
+        }
         HeaderMode::FirstRow => true,
         HeaderMode::NoHeader => false,
     };
@@ -1125,6 +1140,7 @@ fn bootstrap_text(
         Dialect {
             delimiter,
             has_header,
+            header_offset_rows: options.header_offset_rows,
         },
         first_rows,
         bootstrap.len() as u64,

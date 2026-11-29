@@ -333,7 +333,7 @@ impl DuplicateJob {
     ) -> Result<Self, QuarryError> {
         Self::start_with_options_internal(
             session,
-            header_renames,
+            crate::FrozenHeaderEdits::from_headers(header_renames),
             cell_edits,
             spec,
             destination,
@@ -349,7 +349,7 @@ impl DuplicateJob {
     #[allow(clippy::too_many_arguments)]
     fn start_with_options_internal(
         session: &Session,
-        header_renames: BTreeMap<usize, Vec<u8>>,
+        header_edits: crate::FrozenHeaderEdits,
         cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
         spec: DuplicateSpec,
         destination: PathBuf,
@@ -364,7 +364,7 @@ impl DuplicateJob {
         let requested_workers = resolve_worker_count(threads)?;
         validate_overlays(
             session.dialect.has_header,
-            &header_renames,
+            &header_edits,
             &cell_edits,
             config,
         )?;
@@ -414,7 +414,7 @@ impl DuplicateJob {
                     &source_stamp,
                     delimiter,
                     has_header,
-                    header_renames,
+                    header_edits,
                     cell_edits,
                     spec,
                     destination,
@@ -551,6 +551,25 @@ impl Session {
         destination: impl AsRef<Path>,
         options: DuplicateOptions<'_>,
     ) -> Result<DuplicateJob, QuarryError> {
+        self.start_find_duplicates_with_frozen_header_edits(
+            crate::FrozenHeaderEdits::from_headers(header_renames),
+            cell_edits,
+            spec,
+            destination,
+            options,
+        )
+    }
+
+    /// Analyze duplicates preserving all frozen header band rows (preamble + column header row)
+    /// with their unsaved edits applied while deduplicating only data rows.
+    pub fn start_find_duplicates_with_frozen_header_edits(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
+        cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
+        spec: DuplicateSpec,
+        destination: impl AsRef<Path>,
+        options: DuplicateOptions<'_>,
+    ) -> Result<DuplicateJob, QuarryError> {
         let run_memory_bytes = match options.memory_budget_bytes {
             Some(0) => {
                 return Err(QuarryError::InvalidOption(
@@ -573,13 +592,14 @@ impl Session {
             .cloned();
         DuplicateJob::start_with_options_internal(
             self,
-            header_renames,
+            frozen_headers,
             cell_edits,
             spec,
             destination.as_ref().to_path_buf(),
             SortConfig {
                 encoding: self.encoding,
                 run_memory_bytes,
+                header_offset_rows: self.dialect.header_offset_rows,
                 ..DEFAULT_SORT_CONFIG
             },
             options.temporary_directory.map(Path::to_path_buf),
@@ -606,7 +626,7 @@ fn run_duplicates(
     source_stamp: &SourceStamp,
     delimiter: u8,
     has_header: bool,
-    header_renames: BTreeMap<usize, Vec<u8>>,
+    header_edits: crate::FrozenHeaderEdits,
     cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
     spec: DuplicateSpec,
     destination: PathBuf,
@@ -642,26 +662,31 @@ fn run_duplicates(
             records
         }
     };
+    let preamble_extra: u64 = header_edits.preamble.values().fold(0_u64, |sum, v| {
+        sum.saturating_add((v.len() as u64).saturating_mul(2).saturating_add(4))
+    });
     let output_bytes = estimate_edited_output_bytes(
         shared.total_bytes,
         records,
-        &header_renames,
+        &header_edits.headers,
         &cell_edits,
         None,
         None,
-    );
+    )
+    .saturating_add(preamble_extra);
     let output_bytes = if config.encoding == Encoding::Utf8 {
         output_bytes
     } else {
         output_bytes.saturating_mul(3)
     };
+    let data_start = (config.header_offset_rows as u64).saturating_add(u64::from(has_header));
     let temporary_directory = temporary_directory.unwrap_or_else(|| output_parent(&destination));
     check_operation_storage(
         temporary_directory,
         &destination,
         crate::estimate_duplicate_target_temporary_bytes(
             output_bytes,
-            records.saturating_sub(u64::from(has_header)),
+            records.saturating_sub(data_start),
             &spec.target,
         ),
         output_bytes,
@@ -676,7 +701,7 @@ fn run_duplicates(
         source_stamp,
         delimiter,
         has_header,
-        Arc::new(header_renames),
+        Arc::new(header_edits),
         Arc::new(cell_edits),
         Arc::new(spec),
         &mut output,
@@ -740,7 +765,7 @@ fn run_duplicates_inner(
     source_stamp: &SourceStamp,
     delimiter: u8,
     has_header: bool,
-    header_renames: Arc<BTreeMap<usize, Vec<u8>>>,
+    header_edits: Arc<crate::FrozenHeaderEdits>,
     cell_edits: Arc<BTreeMap<(u64, usize), Vec<u8>>>,
     spec: Arc<DuplicateSpec>,
     output: &mut ExportTarget,
@@ -767,7 +792,7 @@ fn run_duplicates_inner(
         shared.total_bytes,
         delimiter,
         has_header,
-        header_renames,
+        header_edits,
         cell_edits,
         parallel::AdaptiveRunOrder::Duplicates(spec),
         bom_present,
@@ -829,16 +854,16 @@ fn run_duplicates_inner(
         }
     }
     let mut index = StructuralIndex::new(IndexConfig::default())?;
-    let header_width = match scan.header.as_deref() {
-        Some(hdr) => parallel::count_record_fields(hdr, delimiter)?,
-        None => 0,
-    };
+    let mut header_width = 0_usize;
+    for hdr in &scan.frozen_headers {
+        header_width = header_width.max(parallel::count_record_fields(hdr, delimiter)?);
+    }
 
     let (retained, bytes_written, retained_max_width) = if in_memory_fast_path {
         let prefix_bytes = parallel::write_output_header_and_bom(
             output,
             bom_present,
-            scan.header.as_deref(),
+            &scan.frozen_headers,
             &mut index,
             shared,
         )?;
@@ -853,7 +878,11 @@ fn run_duplicates_inner(
                 &scan.preferred_ending,
                 config.max_record_bytes,
                 prefix_bytes,
-                if has_header { 0 } else { prefix_bytes },
+                if scan.frozen_headers.is_empty() {
+                    prefix_bytes
+                } else {
+                    0
+                },
                 shared,
                 Some(&mut index),
             )?
@@ -940,7 +969,7 @@ fn run_duplicates_inner(
         let prefix_bytes = parallel::write_output_header_and_bom(
             output,
             bom_present,
-            scan.header.as_deref(),
+            &scan.frozen_headers,
             &mut index,
             shared,
         )?;
@@ -952,7 +981,11 @@ fn run_duplicates_inner(
             records,
             config.max_record_bytes,
             prefix_bytes,
-            if has_header { 0 } else { prefix_bytes },
+            if scan.frozen_headers.is_empty() {
+                prefix_bytes
+            } else {
+                0
+            },
             shared,
             Some(&mut index),
         )?
@@ -1210,6 +1243,7 @@ mod tests {
                     header_mode,
                     sample_bytes: 32,
                     bootstrap_limit: 64 * 1024 * 1024,
+                    header_offset_rows: 0,
                 },
             )
             .unwrap()
@@ -1246,6 +1280,7 @@ mod tests {
             max_record_bytes: 1024,
             run_memory_bytes: 96,
             merge_fan_in: 2,
+            header_offset_rows: 0,
         }
     }
 
@@ -1627,7 +1662,7 @@ mod tests {
             &session.source_stamp,
             b',',
             true,
-            BTreeMap::new(),
+            crate::FrozenHeaderEdits::default(),
             BTreeMap::new(),
             spec(&[0], CaseSensitivity::Sensitive),
             fixture.destination.clone(),
@@ -1767,7 +1802,7 @@ mod tests {
                         .join(format!("dup-{case:?}-{mode}-w{workers}.csv"));
                     let job = DuplicateJob::start_with_options_internal(
                         &session,
-                        header_renames.clone(),
+                        crate::FrozenHeaderEdits::from_headers(header_renames.clone()),
                         cell_edits.clone(),
                         dup_spec.clone(),
                         dest.clone(),
@@ -2096,7 +2131,7 @@ mod tests {
         let spacious_dest = fixture.directory.join("spacious.csv");
         let DuplicateOutcome::Complete(spacious) = DuplicateJob::start_with_options_internal(
             &session,
-            BTreeMap::new(),
+            crate::FrozenHeaderEdits::default(),
             BTreeMap::new(),
             spec(&[0], CaseSensitivity::Sensitive),
             spacious_dest.clone(),
@@ -2123,7 +2158,7 @@ mod tests {
         let tight_dest = fixture.directory.join("tight.csv");
         let DuplicateOutcome::Complete(tight) = DuplicateJob::start_with_options_internal(
             &session,
-            BTreeMap::new(),
+            crate::FrozenHeaderEdits::default(),
             BTreeMap::new(),
             spec(&[0], CaseSensitivity::Sensitive),
             tight_dest.clone(),
@@ -2276,6 +2311,7 @@ mod tests {
                 header_mode: HeaderMode::FirstRow,
                 sample_bytes: 64,
                 bootstrap_limit: 64 * 1024,
+                header_offset_rows: 0,
             },
             None,
         )
@@ -2363,7 +2399,7 @@ mod tests {
             let dest = col_case.directory.join(format!("{name}.csv"));
             let DuplicateOutcome::Complete(sum) = DuplicateJob::start_with_options_internal(
                 &col_session,
-                BTreeMap::new(),
+                crate::FrozenHeaderEdits::default(),
                 BTreeMap::new(),
                 collision_spec.clone(),
                 dest.clone(),

@@ -43,6 +43,7 @@ pub(crate) struct ExportConfig {
     pub(crate) output_encoding: crate::Encoding,
     pub(crate) chunk_bytes: usize,
     pub(crate) max_record_bytes: usize,
+    pub(crate) header_offset_rows: usize,
 }
 
 const DEFAULT_EXPORT_CONFIG: ExportConfig = ExportConfig {
@@ -50,6 +51,7 @@ const DEFAULT_EXPORT_CONFIG: ExportConfig = ExportConfig {
     output_encoding: crate::Encoding::Utf8,
     chunk_bytes: DEFAULT_READ_CHUNK,
     max_record_bytes: DEFAULT_MAX_RECORD_BYTES,
+    header_offset_rows: 0,
 };
 pub(crate) const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -753,6 +755,7 @@ impl Drop for WorkerCompletion<'_> {
 struct FilteredEdits {
     cells: FilterEdits,
     headers: BTreeMap<usize, Vec<u8>>,
+    preamble: BTreeMap<(u64, usize), Vec<u8>>,
 }
 
 pub struct FilterExportJob {
@@ -806,7 +809,27 @@ impl FilterExportJob {
             ));
         }
         validate_query(&query)?;
-        validate_filter_edits(&edits.cells, u64::from(has_header), config.max_record_bytes)?;
+        let header_offset = config.header_offset_rows as u64;
+        let data_start = header_offset.saturating_add(u64::from(has_header));
+        validate_filter_edits(&edits.cells, data_start, config.max_record_bytes)?;
+        if edits
+            .preamble
+            .last_key_value()
+            .is_some_and(|((row, _), _)| *row >= header_offset)
+        {
+            return Err(QuarryError::InvalidOption(
+                "preamble edits must target preamble rows",
+            ));
+        }
+        if edits
+            .preamble
+            .values()
+            .any(|value| value.len() > config.max_record_bytes)
+        {
+            return Err(QuarryError::RecordTooLarge {
+                limit: config.max_record_bytes,
+            });
+        }
         if !has_header && !edits.headers.is_empty() {
             return Err(QuarryError::InvalidOption(
                 "cannot rename headers in a headerless file",
@@ -830,7 +853,7 @@ impl FilterExportJob {
                     source,
                     output,
                     delimiter,
-                    u64::from(has_header),
+                    data_start,
                     &query,
                     &edits,
                     config,
@@ -876,7 +899,11 @@ impl FilterExportJob {
                 "filter export chunk must be non-zero",
             ));
         }
-        let data_start = u64::from(has_header && !section_is_interior);
+        let data_start = if section_is_interior {
+            0
+        } else {
+            (config.header_offset_rows as u64).saturating_add(u64::from(has_header))
+        };
         validate_query(&query)?;
         validate_filter_edits(&edits.cells, data_start, config.max_record_bytes)?;
         if !has_header && !edits.headers.is_empty() {
@@ -1024,7 +1051,7 @@ impl SplitAnalysisJob {
                 "split analysis maximum pieces must be within the supported limit",
             ));
         }
-        let data_start = u64::from(has_header);
+        let data_start = (config.header_offset_rows as u64).saturating_add(u64::from(has_header));
         if cell_edits
             .first_key_value()
             .is_some_and(|((row, _), _)| *row < data_start)
@@ -1193,8 +1220,8 @@ pub struct RowInsertion {
 }
 
 impl RowInsertion {
-    fn validate(self, has_header: bool) -> Result<(), QuarryError> {
-        if self.position < u64::from(has_header)
+    fn validate(self, data_start: u64) -> Result<(), QuarryError> {
+        if self.position < data_start
             || self.count == 0
             || self.width == 0
             || self.width > MAX_TRANSFORMATION_COLUMNS
@@ -1215,12 +1242,14 @@ impl RowInsertion {
 }
 
 struct SaveEdits {
+    preamble: BTreeMap<(u64, usize), Vec<u8>>,
     headers: BTreeMap<usize, Vec<u8>>,
     cells: BTreeMap<(u64, usize), Vec<u8>>,
     transformation: Option<ColumnTransformation>,
 }
 
 struct PreparedSaveEdits {
+    preamble: BTreeMap<(u64, usize), Vec<u8>>,
     headers: BTreeMap<usize, Vec<u8>>,
     cells: BTreeMap<(u64, usize), Vec<u8>>,
     transformation: Option<PreparedColumnTransformation>,
@@ -1240,6 +1269,18 @@ impl PreparedSaveEdits {
             .is_some_and(|insertion| insertion.width.saturating_add(1) > max_record_bytes)
         {
             return Err(record_too_large());
+        }
+        let mut preamble_row = None;
+        let mut preamble_row_bytes = 0_usize;
+        for ((row, _), value) in &self.preamble {
+            if preamble_row != Some(*row) {
+                preamble_row = Some(*row);
+                preamble_row_bytes = 0;
+            }
+            preamble_row_bytes = preamble_row_bytes.saturating_add(value.len());
+            if preamble_row_bytes > max_record_bytes {
+                return Err(record_too_large());
+            }
         }
         let mut header_clone_bytes = self
             .headers
@@ -1323,6 +1364,7 @@ impl SaveEdits {
     fn prepare(
         mut self,
         has_header: bool,
+        data_start: u64,
         replacement: Option<LiteralReplacement>,
         deleted_rows: Vec<RangeInclusive<u64>>,
     ) -> Result<PreparedSaveEdits, QuarryError> {
@@ -1331,10 +1373,11 @@ impl SaveEdits {
                 "replacement and column transformation cannot run together",
             ));
         }
-        validate_deleted_rows(&deleted_rows, u64::from(has_header))?;
+        validate_deleted_rows(&deleted_rows, data_start)?;
         self.cells
             .retain(|(row, _), _| !row_in_deleted_ranges(&deleted_rows, *row));
         Ok(PreparedSaveEdits {
+            preamble: self.preamble,
             headers: self.headers,
             cells: self.cells,
             transformation: self
@@ -1540,7 +1583,17 @@ impl SaveAsJob {
                 "header renames require a header row",
             ));
         }
-        let data_start = u64::from(has_header);
+        let header_offset = config.header_offset_rows as u64;
+        if edits
+            .preamble
+            .last_key_value()
+            .is_some_and(|((row, _), _)| *row >= header_offset)
+        {
+            return Err(QuarryError::InvalidOption(
+                "preamble edits must target preamble rows",
+            ));
+        }
+        let data_start = header_offset.saturating_add(u64::from(has_header));
         if edits
             .cells
             .first_key_value()
@@ -1551,10 +1604,10 @@ impl SaveAsJob {
             ));
         }
         let cleanup_noop = matches!(target, SaveTarget::CleanedWorkingCopy(..));
-        let mut edits = edits.prepare(has_header, replacement, deleted_rows)?;
+        let mut edits = edits.prepare(has_header, data_start, replacement, deleted_rows)?;
         edits.cleanup_noop = cleanup_noop;
         if let Some(insertion) = inserted_rows {
-            insertion.validate(has_header)?;
+            insertion.validate(data_start)?;
             if !edits.deleted_rows.is_empty()
                 || edits.replacement.is_some()
                 || edits.transformation.is_some()
@@ -1683,7 +1736,11 @@ impl SaveAsJob {
                 "header renames require a header row",
             ));
         }
-        let data_start = u64::from(has_header && !section_is_interior);
+        let data_start = if section_is_interior {
+            0
+        } else {
+            (config.header_offset_rows as u64).saturating_add(u64::from(has_header))
+        };
         if cell_edits
             .first_key_value()
             .is_some_and(|((row, _), _)| *row < data_start)
@@ -1923,6 +1980,7 @@ impl Session {
         ExportConfig {
             source_encoding: self.encoding,
             output_encoding: self.encoding,
+            header_offset_rows: self.dialect.header_offset_rows,
             ..DEFAULT_EXPORT_CONFIG
         }
     }
@@ -1931,6 +1989,22 @@ impl Session {
     pub fn start_save_as_utf8(
         &self,
         headers: BTreeMap<usize, Vec<u8>>,
+        cells: BTreeMap<(u64, usize), Vec<u8>>,
+        transformation: Option<ColumnTransformation>,
+        destination: impl AsRef<Path>,
+    ) -> Result<SaveAsJob, QuarryError> {
+        self.start_save_as_utf8_with_frozen_header_edits(
+            crate::FrozenHeaderEdits::from_headers(headers),
+            cells,
+            transformation,
+            destination,
+        )
+    }
+
+    /// Save a UTF-8 copy preserving frozen header band rows and their edits.
+    pub fn start_save_as_utf8_with_frozen_header_edits(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
         cells: BTreeMap<(u64, usize), Vec<u8>>,
         transformation: Option<ColumnTransformation>,
         destination: impl AsRef<Path>,
@@ -1953,7 +2027,7 @@ impl Session {
                 self.dialect.delimiter,
                 self.dialect.has_header,
                 meta.header_row.clone(),
-                headers,
+                frozen_headers.headers,
                 cells,
                 destination.as_ref().to_path_buf(),
                 ExportConfig {
@@ -1968,7 +2042,8 @@ impl Session {
             self.dialect.delimiter,
             self.dialect.has_header,
             SaveEdits {
-                headers,
+                preamble: frozen_headers.preamble,
+                headers: frozen_headers.headers,
                 cells,
                 transformation,
             },
@@ -2016,6 +2091,24 @@ impl Session {
         destination: impl AsRef<Path>,
         threads: Option<usize>,
     ) -> Result<FilterExportJob, QuarryError> {
+        self.start_filtered_export_with_frozen_header_edits(
+            query,
+            cells,
+            crate::FrozenHeaderEdits::from_headers(headers),
+            destination,
+            threads,
+        )
+    }
+
+    /// Exports matching working values alongside all frozen header band rows and their edits.
+    pub fn start_filtered_export_with_frozen_header_edits(
+        &self,
+        query: FilterQuery,
+        cells: FilterEdits,
+        frozen_headers: crate::FrozenHeaderEdits,
+        destination: impl AsRef<Path>,
+        threads: Option<usize>,
+    ) -> Result<FilterExportJob, QuarryError> {
         let requested_threads = crate::pool::resolve_worker_count(threads)?;
         self.check_uncompressed_destination(destination.as_ref())?;
         self.ensure_source_unchanged()?;
@@ -2033,7 +2126,11 @@ impl Session {
                 query,
                 destination.as_ref().to_path_buf(),
                 self.export_config(),
-                FilteredEdits { cells, headers },
+                FilteredEdits {
+                    cells,
+                    headers: frozen_headers.headers,
+                    preamble: frozen_headers.preamble,
+                },
                 self.source_stamp.clone(),
             )
             .map(|job| job.retaining(self.compressed.clone()));
@@ -2046,7 +2143,11 @@ impl Session {
             query,
             destination.as_ref().to_path_buf(),
             self.export_config(),
-            FilteredEdits { cells, headers },
+            FilteredEdits {
+                cells,
+                headers: frozen_headers.headers,
+                preamble: frozen_headers.preamble,
+            },
             Some(self.source_stamp.clone()),
             parallel::ExportParallelTuning::for_production(requested_threads),
         )
@@ -2111,9 +2212,39 @@ impl Session {
         )
     }
 
+    pub fn start_save_as_with_frozen_header_edits(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
+        cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
+        transformation: Option<ColumnTransformation>,
+        destination: impl AsRef<Path>,
+    ) -> Result<SaveAsJob, QuarryError> {
+        self.start_save_as_with_optional_transformation_and_frozen(
+            frozen_headers,
+            cell_edits,
+            transformation,
+            destination,
+        )
+    }
+
     fn start_save_as_with_optional_transformation(
         &self,
         header_renames: BTreeMap<usize, Vec<u8>>,
+        cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
+        transformation: Option<ColumnTransformation>,
+        destination: impl AsRef<Path>,
+    ) -> Result<SaveAsJob, QuarryError> {
+        self.start_save_as_with_optional_transformation_and_frozen(
+            crate::FrozenHeaderEdits::from_headers(header_renames),
+            cell_edits,
+            transformation,
+            destination,
+        )
+    }
+
+    fn start_save_as_with_optional_transformation_and_frozen(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
         cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
         transformation: Option<ColumnTransformation>,
         destination: impl AsRef<Path>,
@@ -2136,7 +2267,7 @@ impl Session {
                 self.dialect.delimiter,
                 self.dialect.has_header,
                 meta.header_row.clone(),
-                header_renames,
+                frozen_headers.headers,
                 cell_edits,
                 destination.as_ref().to_path_buf(),
                 self.export_config(),
@@ -2148,7 +2279,8 @@ impl Session {
             self.dialect.delimiter,
             self.dialect.has_header,
             SaveEdits {
-                headers: header_renames,
+                preamble: frozen_headers.preamble,
+                headers: frozen_headers.headers,
                 cells: cell_edits,
                 transformation,
             },
@@ -2168,6 +2300,21 @@ impl Session {
         transformation: ColumnTransformation,
         destination: impl AsRef<Path>,
     ) -> Result<SaveAsJob, QuarryError> {
+        self.start_create_working_copy_with_frozen_header_edits(
+            crate::FrozenHeaderEdits::from_headers(header_renames),
+            cell_edits,
+            transformation,
+            destination,
+        )
+    }
+
+    pub fn start_create_working_copy_with_frozen_header_edits(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
+        cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
+        transformation: ColumnTransformation,
+        destination: impl AsRef<Path>,
+    ) -> Result<SaveAsJob, QuarryError> {
         if self.is_section() {
             return Err(QuarryError::InvalidOption(
                 "Column schema changes are disabled on bounded section documents. Use Save Section As New to edit columns on a standalone copy.",
@@ -2179,7 +2326,8 @@ impl Session {
             self.dialect.delimiter,
             self.dialect.has_header,
             SaveEdits {
-                headers: header_renames,
+                preamble: frozen_headers.preamble,
+                headers: frozen_headers.headers,
                 cells: cell_edits,
                 transformation: Some(transformation),
             },
@@ -2199,6 +2347,21 @@ impl Session {
         insertion: RowInsertion,
         destination: impl AsRef<Path>,
     ) -> Result<SaveAsJob, QuarryError> {
+        self.start_create_working_copy_inserting_rows_with_frozen_header_edits(
+            crate::FrozenHeaderEdits::from_headers(header_renames),
+            cell_edits,
+            insertion,
+            destination,
+        )
+    }
+
+    pub fn start_create_working_copy_inserting_rows_with_frozen_header_edits(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
+        cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
+        insertion: RowInsertion,
+        destination: impl AsRef<Path>,
+    ) -> Result<SaveAsJob, QuarryError> {
         if let Some(meta) = &self.section {
             let (read_base, read_end) = self.active_byte_range();
             return crate::splice::start_section_working_copy_op(
@@ -2210,7 +2373,7 @@ impl Session {
                 read_end,
                 self.dialect.delimiter,
                 self.dialect.has_header,
-                header_renames,
+                frozen_headers.headers,
                 cell_edits,
                 crate::splice::SectionWorkingOp::InsertRows(insertion),
                 destination.as_ref().to_path_buf(),
@@ -2223,7 +2386,8 @@ impl Session {
             self.dialect.delimiter,
             self.dialect.has_header,
             SaveEdits {
-                headers: header_renames,
+                preamble: frozen_headers.preamble,
+                headers: frozen_headers.headers,
                 cells: cell_edits,
                 transformation: None,
             },
@@ -2245,6 +2409,21 @@ impl Session {
         deleted_rows: Vec<RangeInclusive<u64>>,
         destination: impl AsRef<Path>,
     ) -> Result<SaveAsJob, QuarryError> {
+        self.start_create_working_copy_deleting_rows_with_frozen_header_edits(
+            crate::FrozenHeaderEdits::from_headers(header_renames),
+            cell_edits,
+            deleted_rows,
+            destination,
+        )
+    }
+
+    pub fn start_create_working_copy_deleting_rows_with_frozen_header_edits(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
+        cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
+        deleted_rows: Vec<RangeInclusive<u64>>,
+        destination: impl AsRef<Path>,
+    ) -> Result<SaveAsJob, QuarryError> {
         if deleted_rows.is_empty() {
             return Err(QuarryError::InvalidOption(
                 "select at least one row to delete",
@@ -2261,7 +2440,7 @@ impl Session {
                 read_end,
                 self.dialect.delimiter,
                 self.dialect.has_header,
-                header_renames,
+                frozen_headers.headers,
                 cell_edits,
                 crate::splice::SectionWorkingOp::DeleteRows(deleted_rows),
                 destination.as_ref().to_path_buf(),
@@ -2274,7 +2453,8 @@ impl Session {
             self.dialect.delimiter,
             self.dialect.has_header,
             SaveEdits {
-                headers: header_renames,
+                preamble: frozen_headers.preamble,
+                headers: frozen_headers.headers,
                 cells: cell_edits,
                 transformation: None,
             },
@@ -2296,6 +2476,21 @@ impl Session {
         cleanup: ColumnCleanup,
         destination: impl AsRef<Path>,
     ) -> Result<CleanupJob, QuarryError> {
+        self.start_create_cleaned_working_copy_with_frozen_header_edits(
+            crate::FrozenHeaderEdits::from_headers(header_renames),
+            cell_edits,
+            cleanup,
+            destination,
+        )
+    }
+
+    pub fn start_create_cleaned_working_copy_with_frozen_header_edits(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
+        cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
+        cleanup: ColumnCleanup,
+        destination: impl AsRef<Path>,
+    ) -> Result<CleanupJob, QuarryError> {
         if self.is_section() {
             return Err(QuarryError::InvalidOption(
                 "Column cleanup is disabled on bounded section documents. Use Save Section As New to clean columns on a standalone copy.",
@@ -2308,7 +2503,8 @@ impl Session {
             self.dialect.delimiter,
             self.dialect.has_header,
             SaveEdits {
-                headers: header_renames,
+                preamble: frozen_headers.preamble,
+                headers: frozen_headers.headers,
                 cells: cell_edits,
                 transformation: Some(ColumnTransformation::Cleanup(cleanup)),
             },
@@ -2347,6 +2543,25 @@ impl Session {
         destination: impl AsRef<Path>,
         options: ReplaceAllOptions<'_>,
     ) -> Result<ReplaceAllJob, QuarryError> {
+        self.start_create_replaced_working_copy_with_frozen_header_edits(
+            crate::FrozenHeaderEdits::from_headers(header_renames),
+            cell_edits,
+            replacement,
+            destination,
+            options,
+        )
+    }
+
+    /// Replace all literal matches across data cells while preserving frozen header band rows
+    /// and their edits untouched by replacement.
+    pub fn start_create_replaced_working_copy_with_frozen_header_edits(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
+        cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
+        replacement: LiteralReplacement,
+        destination: impl AsRef<Path>,
+        options: ReplaceAllOptions<'_>,
+    ) -> Result<ReplaceAllJob, QuarryError> {
         if let Some(meta) = &self.section {
             let (read_base, read_end) = self.active_byte_range();
             return crate::splice::start_section_replace_all(
@@ -2358,7 +2573,7 @@ impl Session {
                 read_end,
                 self.dialect.delimiter,
                 self.dialect.has_header,
-                header_renames,
+                frozen_headers.headers,
                 cell_edits,
                 replacement,
                 destination.as_ref().to_path_buf(),
@@ -2381,7 +2596,8 @@ impl Session {
             self.dialect.delimiter,
             self.dialect.has_header,
             SaveEdits {
-                headers: header_renames,
+                preamble: frozen_headers.preamble,
+                headers: frozen_headers.headers,
                 cells: cell_edits,
                 transformation: None,
             },
@@ -2405,6 +2621,19 @@ impl Session {
     pub fn start_save_to_original(
         &self,
         header_renames: BTreeMap<usize, Vec<u8>>,
+        cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
+        original: &Session,
+    ) -> Result<SaveAsJob, QuarryError> {
+        self.start_save_to_original_with_frozen_header_edits(
+            crate::FrozenHeaderEdits::from_headers(header_renames),
+            cell_edits,
+            original,
+        )
+    }
+
+    pub fn start_save_to_original_with_frozen_header_edits(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
         cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
         original: &Session,
     ) -> Result<SaveAsJob, QuarryError> {
@@ -2455,7 +2684,7 @@ impl Session {
                 read_end,
                 self.dialect.delimiter,
                 self.dialect.has_header,
-                header_renames,
+                frozen_headers.headers,
                 cell_edits,
                 self.export_config(),
             );
@@ -2471,7 +2700,8 @@ impl Session {
             self.dialect.delimiter,
             self.dialect.has_header,
             SaveEdits {
-                headers: header_renames,
+                preamble: frozen_headers.preamble,
+                headers: frozen_headers.headers,
                 cells: cell_edits,
                 transformation: None,
             },
@@ -2518,9 +2748,35 @@ impl Session {
         )
     }
 
+    pub fn start_save_with_frozen_header_edits(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
+        cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
+        transformation: Option<ColumnTransformation>,
+    ) -> Result<SaveAsJob, QuarryError> {
+        self.start_save_with_optional_transformation_and_frozen(
+            frozen_headers,
+            cell_edits,
+            transformation,
+        )
+    }
+
     fn start_save_with_optional_transformation(
         &self,
         header_renames: BTreeMap<usize, Vec<u8>>,
+        cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
+        transformation: Option<ColumnTransformation>,
+    ) -> Result<SaveAsJob, QuarryError> {
+        self.start_save_with_optional_transformation_and_frozen(
+            crate::FrozenHeaderEdits::from_headers(header_renames),
+            cell_edits,
+            transformation,
+        )
+    }
+
+    fn start_save_with_optional_transformation_and_frozen(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
         cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
         transformation: Option<ColumnTransformation>,
     ) -> Result<SaveAsJob, QuarryError> {
@@ -2551,7 +2807,7 @@ impl Session {
                 read_end,
                 self.dialect.delimiter,
                 self.dialect.has_header,
-                header_renames,
+                frozen_headers.headers,
                 cell_edits,
                 self.export_config(),
             );
@@ -2562,7 +2818,8 @@ impl Session {
             self.dialect.delimiter,
             self.dialect.has_header,
             SaveEdits {
-                headers: header_renames,
+                preamble: frozen_headers.preamble,
+                headers: frozen_headers.headers,
                 cells: cell_edits,
                 transformation,
             },
@@ -3861,7 +4118,11 @@ fn run_section_filtered_export(
     let scan_outcome = (|| -> Result<ScanOutcome, QuarryError> {
         let matchers = compile_matchers(query)?;
         let groups = predicate_groups(query);
-        let data_start = u64::from(has_header && !section_is_interior);
+        let data_start = if section_is_interior {
+            0
+        } else {
+            (config.header_offset_rows as u64).saturating_add(u64::from(has_header))
+        };
         let mut rows_written = 0u64;
         let mut bytes_written = 0u64;
 
@@ -3959,6 +4220,11 @@ fn run_section_filtered_export(
                                 local_row,
                                 !section_is_interior && local_row == 0,
                                 data_start,
+                                if section_is_interior {
+                                    0
+                                } else {
+                                    config.header_offset_rows
+                                },
                                 delimiter,
                                 query,
                                 edits,
@@ -4015,6 +4281,11 @@ fn run_section_filtered_export(
                     local_row,
                     !section_is_interior && local_row == 0,
                     data_start,
+                    if section_is_interior {
+                        0
+                    } else {
+                        config.header_offset_rows
+                    },
                     delimiter,
                     query,
                     edits,
@@ -4115,7 +4386,8 @@ fn run_save_as(
         0
     };
     if let Some(insertion) = edits.inserted_rows {
-        if insertion.position > records || (has_header && records == 0) {
+        let min_rows = (config.header_offset_rows as u64).saturating_add(u64::from(has_header));
+        if insertion.position > records || (has_header && records < min_rows) {
             return Err(QuarryError::InvalidOption(
                 "row insertion position is outside the source data",
             ));
@@ -4134,6 +4406,9 @@ fn run_save_as(
     } else {
         0
     };
+    let preamble_extra: u64 = edits.preamble.values().fold(0_u64, |sum, v| {
+        sum.saturating_add((v.len() as u64).saturating_mul(2).saturating_add(4))
+    });
     let raw_bound = estimate_edited_output_bytes(
         shared.total_bytes,
         serialized_records,
@@ -4145,6 +4420,7 @@ fn run_save_as(
             .map(|value| &value.transformation),
         edits.replacement.as_ref(),
     )
+    .saturating_add(preamble_extra)
     .saturating_add(
         edits
             .inserted_rows
@@ -4221,6 +4497,8 @@ fn run_save_as(
             shared,
         )
     } else if edits.cells.is_empty()
+        && edits.preamble.is_empty()
+        && config.header_offset_rows == 0
         && edits.transformation.is_none()
         && edits.replacement.is_none()
         && edits.deleted_rows.is_empty()
@@ -4456,6 +4734,7 @@ impl EncodedSaveState<'_> {
             row,
             self.delimiter,
             self.has_header,
+            self.config.header_offset_rows,
             self.edits,
             self.replacement_matcher,
             self.config.max_record_bytes,
@@ -4490,10 +4769,16 @@ impl EncodedSaveState<'_> {
     fn finish(&mut self) -> Result<bool, QuarryError> {
         if self
             .edits
-            .cells
+            .preamble
             .keys()
             .next_back()
             .is_some_and(|(row, _)| *row >= self.row)
+            || self
+                .edits
+                .cells
+                .keys()
+                .next_back()
+                .is_some_and(|(row, _)| *row >= self.row)
             || self
                 .edits
                 .deleted_rows
@@ -4516,7 +4801,7 @@ impl EncodedSaveState<'_> {
                 return Ok(false);
             }
         }
-        if self.row == 0 && self.has_header {
+        if self.has_header && self.row <= self.config.header_offset_rows as u64 {
             return Err(QuarryError::InvalidOption(
                 "source does not contain a header row",
             ));
@@ -4681,7 +4966,7 @@ fn run_split_analysis(
     let mut row_number = 0_u64;
     let mut rows_scanned = 0_u64;
     let mut observed_max_pieces = 1_usize;
-    let data_start = u64::from(has_header);
+    let data_start = (config.header_offset_rows as u64).saturating_add(u64::from(has_header));
     let finder = Finder::new(separator);
 
     loop {
@@ -4726,7 +5011,7 @@ fn run_split_analysis(
                 return Err(error);
             }
             finish_result?;
-            if has_header && row_number == 0 {
+            if has_header && row_number <= config.header_offset_rows as u64 {
                 return Err(QuarryError::InvalidOption(
                     "source does not contain a header row",
                 ));
@@ -5025,7 +5310,14 @@ fn copy_with_inserted_rows(
                 previous_source_byte = source_tail;
                 source_tail = Some(*byte);
             }
-            let rewrite = row_number == 0 && !edits.headers.is_empty()
+            let header_offset = config.header_offset_rows as u64;
+            let rewrite = (has_header && row_number == header_offset && !edits.headers.is_empty())
+                || (row_number < header_offset
+                    && edits
+                        .preamble
+                        .range((row_number, 0)..=(row_number, usize::MAX))
+                        .next()
+                        .is_some())
                 || edits
                     .cells
                     .range((row_number, 0)..=(row_number, usize::MAX))
@@ -5050,6 +5342,7 @@ fn copy_with_inserted_rows(
                         row_number,
                         delimiter,
                         has_header,
+                        config.header_offset_rows,
                         edits,
                         None,
                         config.max_record_bytes,
@@ -5142,6 +5435,15 @@ fn copy_with_inserted_rows(
     }
     // Handle insertion at the end, separating any unterminated final source record.
     if edits
+        .preamble
+        .last_key_value()
+        .is_some_and(|((row, _), _)| *row >= row_number)
+    {
+        return Err(QuarryError::InvalidOption(
+            "preamble edit row is out of range",
+        ));
+    }
+    if edits
         .cells
         .last_key_value()
         .is_some_and(|((row, _), _)| *row >= row_number)
@@ -5217,9 +5519,12 @@ fn copy_with_rewritten_records(
     let mut row_number = 0_u64;
     let mut bytes_written = 0_u64;
     let mut replacements = 0_u64;
+    let header_offset = config.header_offset_rows as u64;
+    let data_start = header_offset.saturating_add(u64::from(has_header));
     let mut next_cell_edit_row = edits.cells.first_key_value().map(|((row, _), _)| *row);
     let mut deleted_range_index = 0_usize;
-    let guard_first_retained_record = !has_header && row_in_deleted_ranges(&edits.deleted_rows, 0);
+    let guard_first_retained_record =
+        data_start == 0 && row_in_deleted_ranges(&edits.deleted_rows, 0);
     let source_had_bom = if guard_first_retained_record {
         source_starts_with_utf8_bom(source)?
     } else {
@@ -5227,6 +5532,15 @@ fn copy_with_rewritten_records(
     };
     let mut first_retained_record_pending = guard_first_retained_record;
     let rewrites_every_record = edits.transformation.is_some() || edits.replacement.is_some();
+    let row_has_frozen_edit = |row: u64| -> bool {
+        (has_header && row == header_offset && !edits.headers.is_empty())
+            || (row < header_offset
+                && edits
+                    .preamble
+                    .range((row, 0)..=(row, usize::MAX))
+                    .next()
+                    .is_some())
+    };
 
     loop {
         if shared.cancel_requested.load(Ordering::Acquire) {
@@ -5243,7 +5557,7 @@ fn copy_with_rewritten_records(
                     // The scanner still validates the record boundary, but selected rows
                     // never enter the output or the bounded rewrite buffer.
                 } else if rewrites_every_record
-                    || row_number == 0 && !edits.headers.is_empty()
+                    || row_has_frozen_edit(row_number)
                     || next_cell_edit_row == Some(row_number)
                 {
                     let has_cell_edits = next_cell_edit_row == Some(row_number);
@@ -5258,6 +5572,7 @@ fn copy_with_rewritten_records(
                         row_number,
                         delimiter,
                         has_header,
+                        config.header_offset_rows,
                         edits,
                         replacement_matcher.as_ref(),
                         config.max_record_bytes,
@@ -5311,9 +5626,18 @@ fn copy_with_rewritten_records(
                 return Err(error);
             }
             finish_result?;
-            if has_header && rewrites_every_record && row_number == 0 {
+            if has_header && rewrites_every_record && row_number <= header_offset {
                 return Err(QuarryError::InvalidOption(
                     "source does not contain a header row",
+                ));
+            }
+            if edits
+                .preamble
+                .last_key_value()
+                .is_some_and(|((row, _), _)| *row >= row_number)
+            {
+                return Err(QuarryError::InvalidOption(
+                    "preamble edit row is out of range",
                 ));
             }
             if next_cell_edit_row.is_some() {
@@ -5350,7 +5674,7 @@ fn copy_with_rewritten_records(
                     let has_cell_edits = next_cell_edit_row == Some(row_number);
                     if deleted_row(&edits.deleted_rows, &mut deleted_range_index, row_number) {
                     } else if rewrites_every_record
-                        || row_number == 0 && !edits.headers.is_empty()
+                        || row_has_frozen_edit(row_number)
                         || has_cell_edits
                     {
                         let slice = &chunk[segment_start..local_end];
@@ -5371,6 +5695,7 @@ fn copy_with_rewritten_records(
                             row_number,
                             delimiter,
                             has_header,
+                            config.header_offset_rows,
                             edits,
                             replacement_matcher.as_ref(),
                             config.max_record_bytes,
@@ -5444,7 +5769,7 @@ fn copy_with_rewritten_records(
         let trailing = &chunk[segment_start..read];
         if deleted_row(&edits.deleted_rows, &mut deleted_range_index, row_number) {
         } else if rewrites_every_record
-            || row_number == 0 && !edits.headers.is_empty()
+            || row_has_frozen_edit(row_number)
             || next_cell_edit_row == Some(row_number)
         {
             record.extend_from_slice(trailing);
@@ -5511,6 +5836,7 @@ fn write_saved_record(
     row_number: u64,
     delimiter: u8,
     has_header: bool,
+    header_offset_rows: usize,
     edits: &PreparedSaveEdits,
     replacement_matcher: Option<&(ByteMatcher, bool)>,
     max_record_bytes: usize,
@@ -5520,6 +5846,40 @@ fn write_saved_record(
             limit: max_record_bytes,
         });
     }
+    let header_offset = header_offset_rows as u64;
+    let is_preamble = row_number < header_offset;
+    let is_header = has_header && row_number == header_offset;
+    let data_start = header_offset.saturating_add(u64::from(has_header));
+
+    // Leading preamble rows are part of the frozen header band: excluded from cleanup,
+    // column transformations, and replace-all; apply only explicit preamble edits.
+    if is_preamble {
+        let has_preamble_edits = edits
+            .preamble
+            .range((row_number, 0)..=(row_number, usize::MAX))
+            .next()
+            .is_some();
+        let bytes_written = if has_preamble_edits {
+            write_rewritten_preamble_record(
+                output,
+                record,
+                row_number,
+                delimiter,
+                &edits.preamble,
+                max_record_bytes,
+            )?
+        } else {
+            output.write_all(record)?;
+            record.len() as u64
+        };
+        return Ok(SaveCopySummary {
+            bytes_written,
+            replacements: 0,
+            output_index: None,
+            effective_workers: 1,
+        });
+    }
+
     if let Some(cleanup) = edits.transformation.as_ref().and_then(|t| {
         if let ColumnTransformation::Cleanup(cleanup) = &t.transformation {
             Some(cleanup)
@@ -5527,12 +5887,19 @@ fn write_saved_record(
             None
         }
     }) {
-        if has_header && row_number == 0 {
+        if is_header {
             let bytes_written = if edits.headers.is_empty() {
                 output.write_all(record)?;
                 record.len() as u64
             } else {
-                write_rewritten_header(output, record, delimiter, &edits.headers, max_record_bytes)?
+                write_rewritten_header(
+                    output,
+                    record,
+                    row_number,
+                    delimiter,
+                    &edits.headers,
+                    max_record_bytes,
+                )?
             };
             return Ok(SaveCopySummary {
                 bytes_written,
@@ -5545,10 +5912,10 @@ fn write_saved_record(
             output,
             record,
             row_number,
+            data_start,
             delimiter,
             &edits.cells,
             cleanup,
-            has_header,
             max_record_bytes,
         );
     }
@@ -5558,7 +5925,7 @@ fn write_saved_record(
             record,
             row_number,
             delimiter,
-            has_header && row_number == 0,
+            is_header,
             edits,
             max_record_bytes,
         )
@@ -5570,12 +5937,19 @@ fn write_saved_record(
         });
     }
     if let Some(replacement) = &edits.replacement {
-        if has_header && row_number == 0 {
+        if is_header {
             let bytes_written = if edits.headers.is_empty() {
                 output.write_all(record)?;
                 record.len() as u64
             } else {
-                write_rewritten_header(output, record, delimiter, &edits.headers, max_record_bytes)?
+                write_rewritten_header(
+                    output,
+                    record,
+                    row_number,
+                    delimiter,
+                    &edits.headers,
+                    max_record_bytes,
+                )?
             };
             return Ok(SaveCopySummary {
                 bytes_written,
@@ -5598,14 +5972,21 @@ fn write_saved_record(
             max_record_bytes,
         );
     }
-    if row_number == 0 && !edits.headers.is_empty() {
-        return write_rewritten_header(output, record, delimiter, &edits.headers, max_record_bytes)
-            .map(|bytes_written| SaveCopySummary {
-                bytes_written,
-                replacements: 0,
-                output_index: None,
-                effective_workers: 1,
-            });
+    if is_header && !edits.headers.is_empty() {
+        return write_rewritten_header(
+            output,
+            record,
+            row_number,
+            delimiter,
+            &edits.headers,
+            max_record_bytes,
+        )
+        .map(|bytes_written| SaveCopySummary {
+            bytes_written,
+            replacements: 0,
+            output_index: None,
+            effective_workers: 1,
+        });
     }
     let has_cell_edits = edits
         .cells
@@ -5642,10 +6023,10 @@ fn write_cleaned_data_record(
     output: &mut ExportTarget,
     record: &[u8],
     row_number: u64,
+    data_start: u64,
     delimiter: u8,
     cell_edits: &BTreeMap<(u64, usize), Vec<u8>>,
     cleanup: &ColumnCleanup,
-    has_header: bool,
     max_record_bytes: usize,
 ) -> Result<SaveCopySummary, QuarryError> {
     let original = record;
@@ -5677,7 +6058,7 @@ fn write_cleaned_data_record(
     }
     let changes = cleanup.apply_to_fields_validated(
         &mut fields,
-        row_number + u64::from(!has_header),
+        row_number.saturating_sub(data_start).saturating_add(1),
         max_record_bytes,
     )?;
     if changes == 0 && !has_edits {
@@ -6310,6 +6691,7 @@ fn copy_with_rewritten_header(
                 bytes_written = write_rewritten_header(
                     output,
                     &header,
+                    0,
                     delimiter,
                     header_renames,
                     config.max_record_bytes,
@@ -6357,6 +6739,7 @@ fn copy_with_rewritten_header(
                 bytes_written = write_rewritten_header(
                     output,
                     &header,
+                    0,
                     delimiter,
                     header_renames,
                     config.max_record_bytes,
@@ -6376,6 +6759,7 @@ fn copy_with_rewritten_header(
 fn write_rewritten_header(
     output: &mut ExportTarget,
     record: &[u8],
+    row_number: u64,
     delimiter: u8,
     header_renames: &BTreeMap<usize, Vec<u8>>,
     max_record_bytes: usize,
@@ -6386,7 +6770,36 @@ fn write_rewritten_header(
         delimiter,
         header_renames.last_key_value().map(|(column, _)| *column),
         |column| header_renames.get(&column).map(Vec::as_slice),
-        None,
+        if row_number == 0 {
+            None
+        } else {
+            Some(row_number)
+        },
+        false,
+        max_record_bytes,
+    )
+}
+
+fn write_rewritten_preamble_record(
+    output: &mut ExportTarget,
+    record: &[u8],
+    row_number: u64,
+    delimiter: u8,
+    preamble_edits: &BTreeMap<(u64, usize), Vec<u8>>,
+    max_record_bytes: usize,
+) -> Result<u64, QuarryError> {
+    let last_column = preamble_edits
+        .range((row_number, 0)..=(row_number, usize::MAX))
+        .next_back()
+        .map(|((_, column), _)| *column);
+    write_rewritten_record(
+        output,
+        record,
+        delimiter,
+        last_column,
+        |column| preamble_edits.get(&(row_number, column)).map(Vec::as_slice),
+        Some(row_number),
+        false,
         max_record_bytes,
     )
 }
@@ -6410,10 +6823,12 @@ fn write_rewritten_data_record(
         last_column,
         |column| cell_edits.get(&(row_number, column)).map(Vec::as_slice),
         Some(row_number),
+        true,
         max_record_bytes,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_rewritten_record<'a>(
     output: &mut ExportTarget,
     record: &[u8],
@@ -6421,6 +6836,7 @@ fn write_rewritten_record<'a>(
     last_replacement_column: Option<usize>,
     replacement: impl Fn(usize) -> Option<&'a [u8]>,
     data_row: Option<u64>,
+    is_data_cell_edit: bool,
     max_record_bytes: usize,
 ) -> Result<u64, QuarryError> {
     let (prefix, record) = if data_row.is_none_or(|row| row == 0) {
@@ -6432,7 +6848,7 @@ fn write_rewritten_record<'a>(
     };
     let fields = parse_record(record, delimiter)?;
     if last_replacement_column.is_some_and(|column| column >= fields.len()) {
-        return Err(QuarryError::InvalidOption(if data_row.is_some() {
+        return Err(QuarryError::InvalidOption(if is_data_cell_edit {
             "cell edit column is out of range"
         } else {
             "header rename column is out of range"
@@ -6574,6 +6990,7 @@ fn scan_export(
                     row_number,
                     row_number == 0,
                     data_start,
+                    config.header_offset_rows,
                     delimiter,
                     query,
                     edits,
@@ -6603,6 +7020,16 @@ fn scan_export(
                 return Err(error);
             }
             finish_result?;
+            if edits
+                .preamble
+                .keys()
+                .next_back()
+                .is_some_and(|(row, _)| *row >= rows_scanned)
+            {
+                return Err(QuarryError::InvalidOption(
+                    "preamble edit points beyond the source rows",
+                ));
+            }
             if edits
                 .cells
                 .keys()
@@ -6646,6 +7073,7 @@ fn scan_export(
                         row_number,
                         row_number == 0,
                         data_start,
+                        config.header_offset_rows,
                         delimiter,
                         query,
                         edits,
@@ -6697,6 +7125,7 @@ fn process_record(
     row_number: u64,
     record_at_file_start: bool,
     data_start: u64,
+    header_offset_rows: usize,
     delimiter: u8,
     query: &FilterQuery,
     edits: &FilteredEdits,
@@ -6740,12 +7169,38 @@ fn process_record(
         if guard_first {
             output.begin_first_record_bom_guard(source_had_bom);
         }
-        let written = if row_number < data_start && !edits.headers.is_empty() {
-            write_rewritten_header(output, record, delimiter, &edits.headers, max_record_bytes)?
-        } else if let Some((&(_, last_column), _)) = edits
-            .cells
-            .range((row_number, 0)..=(row_number, usize::MAX))
-            .next_back()
+        let header_offset = header_offset_rows as u64;
+        let is_header_row = data_start > header_offset && row_number == header_offset;
+        let is_preamble_row = row_number < header_offset;
+        let written = if is_header_row && !edits.headers.is_empty() {
+            write_rewritten_header(
+                output,
+                record,
+                row_number,
+                delimiter,
+                &edits.headers,
+                max_record_bytes,
+            )?
+        } else if is_preamble_row
+            && edits
+                .preamble
+                .range((row_number, 0)..=(row_number, usize::MAX))
+                .next()
+                .is_some()
+        {
+            write_rewritten_preamble_record(
+                output,
+                record,
+                row_number,
+                delimiter,
+                &edits.preamble,
+                max_record_bytes,
+            )?
+        } else if row_number >= data_start
+            && let Some((&(_, last_column), _)) = edits
+                .cells
+                .range((row_number, 0)..=(row_number, usize::MAX))
+                .next_back()
         {
             write_rewritten_record(
                 output,
@@ -6763,6 +7218,7 @@ fn process_record(
                 } else {
                     row_number.max(1)
                 }),
+                true,
                 max_record_bytes,
             )?
         } else {
@@ -7350,6 +7806,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -7362,6 +7819,7 @@ mod tests {
                 max_record_bytes: 64,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -7399,6 +7857,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::from([((1, 0), b"\xEF\xBB\xBFedited".to_vec())]),
                 transformation: None,
@@ -7411,6 +7870,7 @@ mod tests {
                 max_record_bytes: 64,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -7444,6 +7904,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -7456,6 +7917,7 @@ mod tests {
                 max_record_bytes: 64,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -7485,6 +7947,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -7497,6 +7960,7 @@ mod tests {
                 max_record_bytes: 16,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -7524,6 +7988,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -7536,6 +8001,7 @@ mod tests {
                 max_record_bytes: 16,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -7564,6 +8030,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -7576,6 +8043,7 @@ mod tests {
                 max_record_bytes: 16,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -7642,6 +8110,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::from([((0, 1), vec![b'x'; 9])]),
                 transformation: Some(ColumnTransformation::Arrange {
@@ -7655,6 +8124,7 @@ mod tests {
                 max_record_bytes: 3,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -7745,6 +8215,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -7760,6 +8231,7 @@ mod tests {
                 max_record_bytes: 12,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -7789,6 +8261,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -7804,6 +8277,7 @@ mod tests {
                 max_record_bytes: crate::DEFAULT_MAX_RECORD_BYTES,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -7912,6 +8386,7 @@ mod tests {
                 max_record_bytes: crate::DEFAULT_MAX_RECORD_BYTES,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -8122,6 +8597,7 @@ mod tests {
             b',',
             true,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -8136,6 +8612,7 @@ mod tests {
                 max_record_bytes: crate::DEFAULT_MAX_RECORD_BYTES,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -8170,6 +8647,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: Some(ColumnTransformation::Split {
@@ -8185,6 +8663,7 @@ mod tests {
                 max_record_bytes: crate::DEFAULT_MAX_RECORD_BYTES,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -8329,6 +8808,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: Some(ColumnTransformation::Join {
@@ -8343,6 +8823,7 @@ mod tests {
                 max_record_bytes: 8,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -8368,6 +8849,7 @@ mod tests {
             (
                 "header edit",
                 SaveEdits {
+                    preamble: BTreeMap::new(),
                     headers: BTreeMap::from([(0, vec![b'h'; 9])]),
                     cells: BTreeMap::new(),
                     transformation: None,
@@ -8376,6 +8858,7 @@ mod tests {
             (
                 "header edit aggregate",
                 SaveEdits {
+                    preamble: BTreeMap::new(),
                     headers: BTreeMap::from([(0, vec![b'h'; 5]), (1, vec![b'i'; 4])]),
                     cells: BTreeMap::new(),
                     transformation: None,
@@ -8384,6 +8867,7 @@ mod tests {
             (
                 "cell edit",
                 SaveEdits {
+                    preamble: BTreeMap::new(),
                     headers: BTreeMap::new(),
                     cells: BTreeMap::from([((1, 0), vec![b'c'; 9])]),
                     transformation: None,
@@ -8392,6 +8876,7 @@ mod tests {
             (
                 "cell edit aggregate",
                 SaveEdits {
+                    preamble: BTreeMap::new(),
                     headers: BTreeMap::new(),
                     cells: BTreeMap::from([((1, 0), vec![b'c'; 5]), ((1, 1), vec![b'd'; 4])]),
                     transformation: None,
@@ -8400,6 +8885,7 @@ mod tests {
             (
                 "split output-header aggregate",
                 SaveEdits {
+                    preamble: BTreeMap::new(),
                     headers: BTreeMap::new(),
                     cells: BTreeMap::new(),
                     transformation: Some(ColumnTransformation::Split {
@@ -8413,6 +8899,7 @@ mod tests {
             (
                 "join separator",
                 SaveEdits {
+                    preamble: BTreeMap::new(),
                     headers: BTreeMap::new(),
                     cells: BTreeMap::new(),
                     transformation: Some(ColumnTransformation::Join {
@@ -8425,6 +8912,7 @@ mod tests {
             (
                 "join output header",
                 SaveEdits {
+                    preamble: BTreeMap::new(),
                     headers: BTreeMap::new(),
                     cells: BTreeMap::new(),
                     transformation: Some(ColumnTransformation::Join {
@@ -8449,6 +8937,7 @@ mod tests {
                     max_record_bytes: 8,
                     source_encoding: crate::Encoding::Utf8,
                     output_encoding: crate::Encoding::Utf8,
+                    header_offset_rows: 0,
                 },
             );
             assert!(
@@ -8477,6 +8966,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::from([((0, 0), b"cccc".to_vec()), ((0, 1), b"dddd".to_vec())]),
                 transformation: Some(ColumnTransformation::Join {
@@ -8494,6 +8984,7 @@ mod tests {
                 max_record_bytes: 8,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -8513,6 +9004,7 @@ mod tests {
             b',',
             true,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::from([(0, vec![b'i'; 9])]),
                 cells: BTreeMap::new(),
                 transformation: Some(ColumnTransformation::Split {
@@ -8528,6 +9020,7 @@ mod tests {
                 max_record_bytes: 8,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -8610,6 +9103,7 @@ mod tests {
             b';',
             true,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: renames,
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -8620,6 +9114,7 @@ mod tests {
                 max_record_bytes: crate::DEFAULT_MAX_RECORD_BYTES,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -8658,6 +9153,7 @@ mod tests {
             b';',
             true,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::from([(1, b"memo".to_vec())]),
                 cells: BTreeMap::from([
                     ((1, 0), b"1;changed".to_vec()),
@@ -8674,6 +9170,7 @@ mod tests {
                 max_record_bytes: crate::DEFAULT_MAX_RECORD_BYTES,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -8879,6 +9376,7 @@ mod tests {
             b',',
             true,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::from([((1, 1), b"too long".to_vec())]),
                 transformation: None,
@@ -8889,6 +9387,7 @@ mod tests {
                 max_record_bytes: 8,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -8917,6 +9416,7 @@ mod tests {
             b',',
             true,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::from([((2, 1), b"B".to_vec())]),
                 transformation: None,
@@ -8927,6 +9427,7 @@ mod tests {
                 max_record_bytes: 8,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -9581,6 +10082,7 @@ mod tests {
             b',',
             true,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::from([(0, b"a renamed header".to_vec())]),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -9591,6 +10093,7 @@ mod tests {
                 max_record_bytes: 8,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         );
         assert!(matches!(
@@ -9617,6 +10120,7 @@ mod tests {
             b',',
             true,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: Some(ColumnTransformation::Join {
@@ -9631,6 +10135,7 @@ mod tests {
                 max_record_bytes: crate::DEFAULT_MAX_RECORD_BYTES,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -9669,6 +10174,7 @@ mod tests {
             b',',
             true,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::from([(0, b"ID".to_vec())]),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -9679,6 +10185,7 @@ mod tests {
                 max_record_bytes: crate::DEFAULT_MAX_RECORD_BYTES,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -9889,6 +10396,7 @@ mod tests {
                     max_record_bytes: crate::DEFAULT_MAX_RECORD_BYTES,
                     source_encoding: crate::Encoding::Utf8,
                     output_encoding: crate::Encoding::Utf8,
+                    header_offset_rows: 0,
                 },
             )
             .unwrap();
@@ -9928,6 +10436,7 @@ mod tests {
                 max_record_bytes: 8,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -10003,6 +10512,7 @@ mod tests {
             b',',
             header,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers,
                 cells,
                 transformation: None,
@@ -10340,6 +10850,7 @@ mod tests {
             b',',
             false,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -10400,6 +10911,7 @@ mod tests {
                 b',',
                 false,
                 SaveEdits {
+                    preamble: BTreeMap::new(),
                     headers: BTreeMap::new(),
                     cells: BTreeMap::new(),
                     transformation: None,
@@ -10465,6 +10977,7 @@ mod tests {
                             b',',
                             false,
                             SaveEdits {
+                                preamble: BTreeMap::new(),
                                 headers: BTreeMap::new(),
                                 cells,
                                 transformation: None,
@@ -10482,6 +10995,7 @@ mod tests {
                                 max_record_bytes: 8,
                                 source_encoding: crate::Encoding::Utf8,
                                 output_encoding: crate::Encoding::Utf8,
+                                header_offset_rows: 0,
                             },
                         )
                         .unwrap()
@@ -10759,6 +11273,7 @@ mod tests {
             b',',
             true,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: Some(ColumnTransformation::Cleanup(cleanup)),
@@ -10769,6 +11284,7 @@ mod tests {
                 max_record_bytes: 32,
                 source_encoding: crate::Encoding::Utf8,
                 output_encoding: crate::Encoding::Utf8,
+                header_offset_rows: 0,
             },
         )
         .unwrap();
@@ -10809,6 +11325,7 @@ mod tests {
                 b',',
                 false,
                 SaveEdits {
+                    preamble: BTreeMap::new(),
                     headers: BTreeMap::new(),
                     cells: BTreeMap::new(),
                     transformation: Some(ColumnTransformation::Cleanup(ColumnCleanup {
@@ -10822,6 +11339,7 @@ mod tests {
                     max_record_bytes: 1024,
                     source_encoding: crate::Encoding::Utf8,
                     output_encoding: crate::Encoding::Utf8,
+                    header_offset_rows: 0,
                 },
             )
             .unwrap();
@@ -10869,6 +11387,7 @@ mod tests {
                     max_record_bytes: 6,
                     source_encoding: encoding,
                     output_encoding: encoding,
+                    header_offset_rows: 0,
                 },
             )
             .unwrap();
@@ -11422,6 +11941,7 @@ mod tests {
                     session.dialect.delimiter,
                     session.dialect.has_header,
                     SaveEdits {
+                        preamble: BTreeMap::new(),
                         headers: header_renames.clone(),
                         cells: cell_edits.clone(),
                         transformation: None,
@@ -11542,6 +12062,7 @@ mod tests {
             session.dialect.delimiter,
             session.dialect.has_header,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -11609,6 +12130,7 @@ mod tests {
             session.dialect.delimiter,
             session.dialect.has_header,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -11698,6 +12220,7 @@ mod tests {
             large_session.dialect.delimiter,
             large_session.dialect.has_header,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,
@@ -11779,6 +12302,7 @@ mod tests {
             delim_session.dialect.delimiter,
             delim_session.dialect.has_header,
             SaveEdits {
+                preamble: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 cells: BTreeMap::new(),
                 transformation: None,

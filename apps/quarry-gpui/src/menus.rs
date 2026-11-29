@@ -62,6 +62,11 @@ gpui_kit::actions!(
         ToggleLiveWatch,
         ShowAllWhitespace,
         ToggleWordWrap,
+        ToggleSemanticTinting,
+        ToggleFocusMode,
+        PinSelectedColumn,
+        UnpinSelectedColumn,
+        UnpinAllColumns,
         ThemeSystem,
         ThemeLight,
         ThemeDark,
@@ -143,6 +148,8 @@ pub fn bind_shortcuts(cx: &mut App) {
             ToggleLiveWatch,
             Some("QuarryWindow && !Input"),
         ),
+        KeyBinding::new("cmd-shift-enter", ToggleFocusMode, Some(QUARRY_KEY_CONTEXT)),
+        KeyBinding::new("f11", ToggleFocusMode, Some(QUARRY_KEY_CONTEXT)),
         KeyBinding::new("cmd-shift-]", NextTab, Some(QUARRY_KEY_CONTEXT)),
         KeyBinding::new("cmd-shift-[", PreviousTab, Some(QUARRY_KEY_CONTEXT)),
     ];
@@ -179,13 +186,32 @@ pub fn bind_shortcuts(cx: &mut App) {
             ToggleLiveWatch,
             Some("QuarryWindow && !Input"),
         ),
+        KeyBinding::new(
+            "ctrl-shift-enter",
+            ToggleFocusMode,
+            Some(QUARRY_KEY_CONTEXT),
+        ),
+        KeyBinding::new("f11", ToggleFocusMode, Some(QUARRY_KEY_CONTEXT)),
         KeyBinding::new("ctrl-tab", NextTab, Some(QUARRY_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(QUARRY_KEY_CONTEXT)),
     ];
     cx.bind_keys(bindings);
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MenuCheckState {
+    pub focus_mode: bool,
+    pub semantic_tinting: bool,
+    pub show_all_whitespace: bool,
+    pub word_wrap: bool,
+    pub vim_motions: bool,
+}
+
 pub fn build_app_menus() -> Vec<Menu> {
+    build_app_menus_with_state(MenuCheckState::default())
+}
+
+pub fn build_app_menus_with_state(state: MenuCheckState) -> Vec<Menu> {
     vec![
         Menu {
             name: "Quarry".into(),
@@ -296,9 +322,17 @@ pub fn build_app_menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Command Palette…", OpenCommandPalette),
                 MenuItem::separator(),
-                MenuItem::action("Show All Whitespace", ShowAllWhitespace),
-                MenuItem::action("Word Wrap", ToggleWordWrap),
-                MenuItem::action("Vim Motions", ToggleVimMotions),
+                MenuItem::action("Focus Mode", ToggleFocusMode).checked(state.focus_mode),
+                MenuItem::action("Semantic Value Tinting", ToggleSemanticTinting)
+                    .checked(state.semantic_tinting),
+                MenuItem::action("Show All Whitespace", ShowAllWhitespace)
+                    .checked(state.show_all_whitespace),
+                MenuItem::action("Word Wrap", ToggleWordWrap).checked(state.word_wrap),
+                MenuItem::action("Vim Motions", ToggleVimMotions).checked(state.vim_motions),
+                MenuItem::separator(),
+                MenuItem::action("Pin Selected Column Left", PinSelectedColumn),
+                MenuItem::action("Unpin Selected Column", UnpinSelectedColumn),
+                MenuItem::action("Unpin All Columns", UnpinAllColumns),
                 MenuItem::separator(),
                 MenuItem::submenu(Menu {
                     name: "Theme".into(),
@@ -333,7 +367,14 @@ pub fn build_app_menus() -> Vec<Menu> {
 }
 
 pub fn install_menus(cx: &mut App) {
-    cx.set_menus(build_app_menus());
-    let owned = build_app_menus().into_iter().map(Menu::owned).collect();
+    sync_menus(MenuCheckState::default(), cx);
+}
+
+pub fn sync_menus(state: MenuCheckState, cx: &mut App) {
+    cx.set_menus(build_app_menus_with_state(state));
+    let owned = build_app_menus_with_state(state)
+        .into_iter()
+        .map(Menu::owned)
+        .collect();
     gpui_kit::base::GlobalState::global_mut(cx).set_app_menus(owned);
 }

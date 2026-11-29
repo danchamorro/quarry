@@ -85,7 +85,19 @@ pub fn owned_edit_snapshot_bytes() -> usize {
 pub struct MaterializationPreparation {
     pub undo: WorkingCopySnapshot,
     pub destination: PathBuf,
-    pub renames: BTreeMap<usize, Vec<u8>>,
+    pub frozen_headers: quarry_core::FrozenHeaderEdits,
+}
+
+/// How a completed structural working-copy materialization transforms `ColumnView` (order,
+/// hidden, and left-pinned columns).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColumnTransformKind {
+    /// Column indices are unchanged (Sort, Duplicates, Replace All, Cleanup, Insert/Delete Rows).
+    Preserve,
+    /// Columns were rearranged or deleted via `ColumnTransformation::Arrange`.
+    Arrange(Vec<usize>),
+    /// Column schema changed (Split, Combine, Insert Columns); reset view metadata.
+    Reset,
 }
 
 pub enum StructuralJob {
@@ -116,6 +128,7 @@ pub enum StructuralJob {
         destination: PathBuf,
         selected_columns: BTreeSet<usize>,
         undo: WorkingCopySnapshot,
+        column_transform: ColumnTransformKind,
     },
     Replacing {
         job: ReplaceAllJob,
@@ -153,6 +166,7 @@ pub struct MaterializedWorkingCopy {
     pub selected_columns: BTreeSet<usize>,
     pub notice: String,
     pub bookmark_transform: BookmarkTransform,
+    pub column_transform: ColumnTransformKind,
 }
 
 pub struct StructuralProgressDisplay {
@@ -376,6 +390,7 @@ pub struct Document {
     pub selected_columns: BTreeSet<usize>,
     pub column_selection_anchor: Option<usize>,
     pub headers: Vec<String>,
+    pub preamble_edits: SharedCellEdits,
     pub header_renames: Arc<BTreeMap<usize, Arc<String>>>,
     pub header_revision: u64,
     pub header_edit: Option<HeaderEdit>,
@@ -567,7 +582,7 @@ impl Document {
     /// Builds the view over a shared session (used when waking dormant dirty or compressed tabs).
     pub fn from_arc_session(session: Arc<Session>, path: &Path) -> Self {
         let buffer_rows = BOOTSTRAP_ROWS + 2 * OVERSCAN_ROWS;
-        let data_start = u64::from(session.dialect.has_header && !session.section_is_interior());
+        let data_start = session.data_start_row();
         let header_cols = session
             .section_header_row()
             .map_or(0, |row| row.fields.len());
@@ -693,6 +708,7 @@ impl Document {
             selected_columns: BTreeSet::new(),
             column_selection_anchor: None,
             headers,
+            preamble_edits: Arc::default(),
             header_renames: Arc::default(),
             header_revision: 0,
             header_edit: None,
@@ -722,6 +738,7 @@ impl Document {
             } else {
                 HeaderMode::NoHeader
             },
+            header_offset_rows: self.session.dialect.header_offset_rows,
             ..OpenOptions::default()
         }
     }
@@ -899,14 +916,16 @@ impl Document {
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
-        let job = match self.session.start_create_working_copy_inserting_rows(
-            renames,
-            self.owned_cell_edits(),
-            insertion,
-            &destination,
-        ) {
+        let job = match self
+            .session
+            .start_create_working_copy_inserting_rows_with_frozen_header_edits(
+                frozen_headers,
+                self.owned_cell_edits(),
+                insertion,
+                &destination,
+            ) {
             Ok(job) => job,
             Err(QuarryError::SourceChanged) => {
                 self.cleanup_empty_working_copy();
@@ -1093,15 +1112,17 @@ impl Document {
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
         let deleted_ranges = rows.clone();
-        let job = match self.session.start_create_working_copy_deleting_rows(
-            renames,
-            self.owned_cell_edits(),
-            rows,
-            &destination,
-        ) {
+        let job = match self
+            .session
+            .start_create_working_copy_deleting_rows_with_frozen_header_edits(
+                frozen_headers,
+                self.owned_cell_edits(),
+                rows,
+                &destination,
+            ) {
             Ok(job) => job,
             Err(QuarryError::SourceChanged) => {
                 self.cleanup_empty_working_copy();
@@ -1209,20 +1230,22 @@ impl Document {
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
-        let job = match self.session.start_create_sorted_working_copy_with_options(
-            renames,
-            self.owned_cell_edits(),
-            plan.clone(),
-            &destination,
-            quarry_core::SortOptions {
-                temporary_directory: Some(&self.working_directory),
-                source_index: self.index.as_ref(),
-                threads: None,
-                memory_budget_bytes: None,
-            },
-        ) {
+        let job = match self
+            .session
+            .start_create_sorted_working_copy_with_frozen_header_edits(
+                frozen_headers,
+                self.owned_cell_edits(),
+                plan.clone(),
+                &destination,
+                quarry_core::SortOptions {
+                    temporary_directory: Some(&self.working_directory),
+                    source_index: self.index.as_ref(),
+                    threads: None,
+                    memory_budget_bytes: None,
+                },
+            ) {
             Ok(job) => job,
             Err(QuarryError::SourceChanged) => {
                 self.cleanup_empty_working_copy();
@@ -1293,10 +1316,10 @@ impl Document {
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
-        let job = match self.session.start_find_duplicates_with_options(
-            renames,
+        let job = match self.session.start_find_duplicates_with_frozen_header_edits(
+            frozen_headers,
             self.owned_cell_edits(),
             DuplicateSpec {
                 target,
@@ -1492,12 +1515,14 @@ impl Document {
         let undo = WorkingCopySnapshot {
             path: self.session.path().to_path_buf(),
             overlay: StructuralOverlay {
+                preamble_edits: self.preamble_edits.as_ref().clone(),
                 header_renames: self.header_renames.as_ref().clone(),
                 cell_edits: self.cell_edits.as_ref().clone(),
             },
             edit_history: self.edit_history.clone(),
             source_generation: self.source_generation,
             bookmarks: self.bookmarks.clone(),
+            columns: Some(self.columns.clone()),
         };
         let state = self
             .working_copy
@@ -1508,15 +1533,11 @@ impl Document {
             .map_err(AppMessage::error)?;
         state.prune_directories(self.session.path());
         let destination = state.next_path().map_err(AppMessage::error)?;
-        let renames = self
-            .header_renames
-            .iter()
-            .map(|(column, name)| (*column, name.as_bytes().to_vec()))
-            .collect();
+        let frozen_headers = self.frozen_header_edits();
         Ok(MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         })
     }
 
@@ -1525,17 +1546,28 @@ impl Document {
         transformation: ColumnTransformation,
         selected_columns: BTreeSet<usize>,
     ) -> Result<(), AppMessage> {
+        let column_transform = match &transformation {
+            ColumnTransformation::Arrange { output_columns, .. } => {
+                ColumnTransformKind::Arrange(output_columns.clone())
+            }
+            ColumnTransformation::Cleanup(_) => ColumnTransformKind::Preserve,
+            ColumnTransformation::Split { .. }
+            | ColumnTransformation::Join { .. }
+            | ColumnTransformation::Insert { .. } => ColumnTransformKind::Reset,
+        };
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
-        let job = match self.session.start_create_working_copy(
-            renames,
-            self.owned_cell_edits(),
-            transformation,
-            destination.clone(),
-        ) {
+        let job = match self
+            .session
+            .start_create_working_copy_with_frozen_header_edits(
+                frozen_headers,
+                self.owned_cell_edits(),
+                transformation,
+                destination.clone(),
+            ) {
             Ok(job) => job,
             Err(QuarryError::SourceChanged) => {
                 self.cleanup_empty_working_copy();
@@ -1563,6 +1595,7 @@ impl Document {
             destination,
             selected_columns,
             undo,
+            column_transform,
         });
         self.structural_status = Some("Applying column edit…".into());
         self.structural_cancel_requested = false;
@@ -1591,14 +1624,16 @@ impl Document {
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
-        let job = match self.session.start_create_cleaned_working_copy(
-            renames,
-            self.owned_cell_edits(),
-            cleanup,
-            destination.clone(),
-        ) {
+        let job = match self
+            .session
+            .start_create_cleaned_working_copy_with_frozen_header_edits(
+                frozen_headers,
+                self.owned_cell_edits(),
+                cleanup,
+                destination.clone(),
+            ) {
             Ok(job) => job,
             Err(error) => {
                 self.cleanup_empty_working_copy();
@@ -1650,12 +1685,12 @@ impl Document {
         let MaterializationPreparation {
             undo,
             destination,
-            renames,
+            frozen_headers,
         } = self.prepare_materialization()?;
         let job = match self
             .session
-            .start_create_replaced_working_copy_with_options(
-                renames,
+            .start_create_replaced_working_copy_with_frozen_header_edits(
+                frozen_headers,
                 self.owned_cell_edits(),
                 LiteralReplacement {
                     needle: query.to_vec(),
@@ -1879,6 +1914,7 @@ impl Document {
                         if summary.changed_cells == 1 { "" } else { "s" }
                     ),
                     bookmark_transform: BookmarkTransform::PreserveSameRows,
+                    column_transform: ColumnTransformKind::Preserve,
                 })),
                 Ok(outcome @ (CleanupOutcome::Unchanged | CleanupOutcome::Cancelled)) => {
                     self.remove_working_file(&destination);
@@ -1908,6 +1944,7 @@ impl Document {
                 destination,
                 selected_columns,
                 undo,
+                column_transform,
             } => match job.wait() {
                 Ok(SaveAsOutcome::Complete(summary)) => Ok(Some(MaterializedWorkingCopy {
                     path: summary.destination,
@@ -1916,6 +1953,7 @@ impl Document {
                     selected_columns,
                     notice: "Column edit applied. Save to keep it, or discard changes.".into(),
                     bookmark_transform: BookmarkTransform::PreserveSameRows,
+                    column_transform,
                 })),
                 Ok(SaveAsOutcome::Cancelled) => {
                     self.remove_working_file(&destination);
@@ -1957,6 +1995,7 @@ impl Document {
                         before_row: position,
                         count,
                     },
+                    column_transform: ColumnTransformKind::Preserve,
                 })),
                 Ok(SaveAsOutcome::Cancelled) => {
                     self.remove_working_file(&destination);
@@ -1995,6 +2034,7 @@ impl Document {
                         if count == 1 { "" } else { "s" }
                     ),
                     bookmark_transform: BookmarkTransform::ShiftDeleteRows { deleted_ranges },
+                    column_transform: ColumnTransformKind::Preserve,
                 })),
                 Ok(SaveAsOutcome::Cancelled) => {
                     self.remove_working_file(&destination);
@@ -2034,6 +2074,7 @@ impl Document {
                             if count == 1 { "" } else { "s" }
                         ),
                         bookmark_transform: BookmarkTransform::PreserveSameRows,
+                        column_transform: ColumnTransformKind::Preserve,
                     }))
                 }
                 Ok(ReplaceAllOutcome::NoMatch) => {
@@ -2094,6 +2135,7 @@ impl Document {
                         selected_columns,
                         notice: format!("{operation} Save to keep it, or discard changes."),
                         bookmark_transform: BookmarkTransform::ClearRowOrderChanged,
+                        column_transform: ColumnTransformKind::Preserve,
                     }))
                 }
                 Ok(SortOutcome::Cancelled) => {
@@ -3968,14 +4010,12 @@ impl Document {
 
         let job = self
             .session
-            .start_filtered_export_with_edits(
+            .start_filtered_export_with_frozen_header_edits(
                 query,
                 Arc::new(self.cell_edits.as_ref().clone()),
-                self.header_renames
-                    .iter()
-                    .map(|(&column, name)| (column, name.as_bytes().to_vec()))
-                    .collect(),
+                self.frozen_header_edits(),
                 destination,
+                None,
             )
             .map_err(|error| {
                 if matches!(error, QuarryError::SourceChanged) {
@@ -4818,43 +4858,36 @@ impl Document {
         {
             return Err(AppMessage::warning("Make a change before saving."));
         }
-        let renames = self
-            .header_renames
-            .iter()
-            .map(|(column, name)| (*column, name.as_bytes().to_vec()))
-            .collect();
+        let frozen_headers = self.frozen_header_edits();
         let saving_in_place = destination.is_none();
         let save_as_transformation = self.save_as_transformation();
         let result = match destination {
-            Some(destination) if utf8 => self.session.start_save_as_utf8(
-                renames,
+            Some(destination) if utf8 => self.session.start_save_as_utf8_with_frozen_header_edits(
+                frozen_headers,
                 self.owned_cell_edits(),
                 save_as_transformation,
                 destination,
             ),
-            Some(destination) => match save_as_transformation {
-                Some(transformation) => self.session.start_save_as_with_transformation(
-                    renames,
-                    self.owned_cell_edits(),
-                    transformation,
-                    destination,
-                ),
-                None => self.session.start_save_as_with_edits(
-                    renames,
-                    self.owned_cell_edits(),
-                    destination,
-                ),
-            },
-            None if self.has_structural_edits() => self.session.start_save_to_original(
-                renames,
+            Some(destination) => self.session.start_save_as_with_frozen_header_edits(
+                frozen_headers,
                 self.owned_cell_edits(),
-                self.original_session
-                    .as_ref()
-                    .expect("a structural working copy retains the original source guard"),
+                save_as_transformation,
+                destination,
             ),
-            None => self
+            None if self.has_structural_edits() => self
                 .session
-                .start_save_with_edits(renames, self.owned_cell_edits()),
+                .start_save_to_original_with_frozen_header_edits(
+                    frozen_headers,
+                    self.owned_cell_edits(),
+                    self.original_session
+                        .as_ref()
+                        .expect("a structural working copy retains the original source guard"),
+                ),
+            None => self.session.start_save_with_frozen_header_edits(
+                frozen_headers,
+                self.owned_cell_edits(),
+                None,
+            ),
         };
         let job = match result {
             Ok(job) => job,
@@ -5161,6 +5194,163 @@ impl Document {
         self.clear_hidden_selection();
     }
 
+    /// Pin or unpin `column` (keyed by source column). Non-dirty view metadata.
+    pub fn set_column_pinned(&mut self, column: usize, pinned: bool) -> Result<bool, String> {
+        self.commit_edits();
+        self.validate_column(column)?;
+        let changed = self.columns.set_pinned(column, pinned)?;
+        if changed {
+            self.bump_view_revision();
+            self.refresh_column_headers();
+        }
+        Ok(changed)
+    }
+
+    /// Unpin every currently pinned column. Non-dirty view metadata.
+    pub fn unpin_all_columns(&mut self) -> bool {
+        self.commit_edits();
+        if self.columns.unpin_all() {
+            self.bump_view_revision();
+            self.refresh_column_headers();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the sole selected column or the active cursor/selection column for single-column
+    /// view actions such as Pin / Unpin.
+    pub fn active_or_selected_column(&self) -> Option<usize> {
+        if self.selected_columns.len() == 1 {
+            return self.selected_columns.iter().next().copied();
+        }
+        if let Some(active) = self.cursor.active() {
+            return Some(active.column);
+        }
+        match self.selection {
+            Some(GridSelection::Cell { column, .. }) => Some(column),
+            _ => None,
+        }
+    }
+
+    /// Monotonic generation token for viewport-only semantic tinting cache invalidation.
+    pub fn semantic_generation(&self) -> u64 {
+        let mut h = self.instance_id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^= self.source_generation.rotate_left(13);
+        h ^= self.edit_revision.rotate_left(29);
+        h ^= self.header_revision.rotate_left(41);
+        h
+    }
+
+    /// Builds owned [`quarry_core::FrozenHeaderEdits`] (preamble + column header edits) for
+    /// Save, Export, Sort, Duplicates, Replace All, and structural working-copy jobs.
+    pub fn frozen_header_edits(&self) -> quarry_core::FrozenHeaderEdits {
+        quarry_core::FrozenHeaderEdits {
+            preamble: self
+                .preamble_edits
+                .iter()
+                .map(|(&key, value)| (key, value.as_ref().clone()))
+                .collect(),
+            headers: self
+                .header_renames
+                .iter()
+                .map(|(&column, name)| (column, name.as_bytes().to_vec()))
+                .collect(),
+        }
+    }
+
+    /// Number of leading preamble rows before the column header row (`0..=16`).
+    pub fn preamble_row_count(&self) -> usize {
+        self.session.preamble_rows().len()
+    }
+
+    /// Total frozen header band rows (`header_offset_rows + has_header`, `0..=16`).
+    pub fn frozen_header_row_count(&self) -> usize {
+        self.session.frozen_header_row_count()
+    }
+
+    /// Returns the effective bytes of a leading preamble cell (`row < preamble_row_count()`).
+    pub fn preamble_cell_bytes(&self, row: u64, column: usize) -> Option<&[u8]> {
+        if let Some(edited) = self.preamble_edits.get(&(row, column)) {
+            return Some(edited.as_slice());
+        }
+        let row_idx = usize::try_from(row).ok()?;
+        self.session
+            .preamble_rows()
+            .get(row_idx)?
+            .fields
+            .get(column)
+            .map(Vec::as_slice)
+    }
+
+    /// Returns true when the preamble cell at `(row, column)` can be edited as a header edit.
+    pub fn preamble_cell_is_editable(&self, row: u64, column: usize) -> bool {
+        !self.is_compressed()
+            && !self.is_section()
+            && !self.is_live_watching()
+            && !self.join_reserved()
+            && self.save_job.is_none()
+            && self.export_job.is_none()
+            && self.search_job.is_none()
+            && self.structural_job.is_none()
+            && usize::try_from(row)
+                .ok()
+                .and_then(|r| self.session.preamble_rows().get(r))
+                .and_then(|r| r.fields.get(column))
+                .is_some_and(|bytes| std::str::from_utf8(bytes).is_ok())
+    }
+
+    /// Edits a cell inside the frozen preamble band (`0..header_offset_rows`). Counts as a
+    /// header edit: bumps `header_revision`, participates in Undo/Redo, marks the document dirty,
+    /// and persists on Save/Export/Sort/Dedup/Replace.
+    pub fn edit_preamble_cell(
+        &mut self,
+        row: u64,
+        column: usize,
+        value: String,
+    ) -> Result<(), String> {
+        if let Some(reason) = self.compressed_read_only_reason() {
+            return Err(reason.into());
+        }
+        if self.is_live_watching() {
+            return Err(LIVE_WATCH_READ_ONLY_REASON.into());
+        }
+        if self.is_section() {
+            return Err(
+                "Frozen header edits are disabled on section documents. Use Save Section As New to edit on a standalone copy.".into(),
+            );
+        }
+        if self.join_reserved() {
+            return Err(JOIN_INPUT_RESERVED.into());
+        }
+        if self.save_job.is_some() {
+            return Err("Wait for the save to finish before editing frozen headers.".into());
+        }
+        if self.export_job.is_some() {
+            return Err(
+                "Wait for the filtered export to finish before editing frozen headers.".into(),
+            );
+        }
+        if self.search_job.is_some() {
+            return Err("Wait for the search to finish before editing frozen headers.".into());
+        }
+        if !self.preamble_cell_is_editable(row, column) {
+            return Err("Only UTF-8 cells in the frozen header band can be edited.".into());
+        }
+        let row_idx = usize::try_from(row).expect("editable preamble row fits usize");
+        let source = self.session.preamble_rows()[row_idx].fields[column].as_slice();
+        let next = (value.as_bytes() != source).then(|| value.into_bytes());
+        if self
+            .preamble_edits
+            .get(&(row, column))
+            .map(|v| v.as_slice())
+            != next.as_deref()
+        {
+            self.record_value_edit(EditTarget::PreambleCell(row, column), next);
+        }
+        Ok(())
+    }
+
     pub fn known_width(&self) -> usize {
         self.total_columns.max(self.progress.columns_found)
     }
@@ -5248,7 +5438,7 @@ impl Document {
         let mut fields = self
             .live_watch_header_row
             .as_ref()
-            .or_else(|| self.session.first_rows.first())
+            .or_else(|| self.session.header_row())
             .map(|row| row.fields.clone())
             .unwrap_or_default();
         for (column, name) in self.header_renames.iter() {
@@ -5277,13 +5467,7 @@ impl Document {
     }
 
     pub fn source_header_name(&self, column: usize) -> Option<&str> {
-        if !self.session.dialect.has_header {
-            return None;
-        }
-        let header_row = self
-            .session
-            .section_header_row()
-            .or_else(|| self.session.first_rows.first())?;
+        let header_row = self.session.header_row()?;
         let field = header_row.fields.get(column)?;
         std::str::from_utf8(field).ok()
     }
@@ -5474,6 +5658,10 @@ impl Document {
 
         let after = after.map(|value| value.into_boxed_slice().into_vec());
         let before = match target {
+            EditTarget::PreambleCell(row, column) => self
+                .preamble_edits
+                .get(&(row, column))
+                .map(|value| value.as_ref().clone()),
             EditTarget::Header(column) => self
                 .header_renames
                 .get(&column)
@@ -5502,6 +5690,14 @@ impl Document {
 
         self.whitespace.invalidate();
         match target {
+            EditTarget::PreambleCell(row, column) => {
+                if let Some(value) = value {
+                    Arc::make_mut(&mut self.preamble_edits).insert((row, column), Arc::new(value));
+                } else {
+                    Arc::make_mut(&mut self.preamble_edits).remove(&(row, column));
+                }
+                self.header_revision = self.header_revision.wrapping_add(1);
+            }
             EditTarget::Header(column) => {
                 if let Some(value) = value {
                     Arc::make_mut(&mut self.header_renames).insert(
@@ -5543,8 +5739,16 @@ impl Document {
         }
         self.header_edit = None;
         self.whitespace.invalidate();
+        let mut changed = false;
         if !self.header_renames.is_empty() {
             self.header_renames = Arc::default();
+            changed = true;
+        }
+        if !self.preamble_edits.is_empty() {
+            self.preamble_edits = Arc::default();
+            changed = true;
+        }
+        if changed {
             self.header_revision = self.header_revision.wrapping_add(1);
         }
         self.refresh_column_headers();
@@ -5591,19 +5795,20 @@ impl Document {
     }
 
     pub fn is_dirty(&self) -> bool {
-        let header_dirty = self.header_edit.as_ref().map_or_else(
-            || !self.header_renames.is_empty(),
-            |edit| {
-                self.header_renames
-                    .keys()
-                    .any(|column| *column != edit.column)
-                    || edit.draft.as_bytes()
-                        != self
-                            .source_header_name(edit.column)
-                            .expect("active header edit has source text")
-                            .as_bytes()
-            },
-        );
+        let header_dirty = !self.preamble_edits.is_empty()
+            || self.header_edit.as_ref().map_or_else(
+                || !self.header_renames.is_empty(),
+                |edit| {
+                    self.header_renames
+                        .keys()
+                        .any(|column| *column != edit.column)
+                        || edit.draft.as_bytes()
+                            != self
+                                .source_header_name(edit.column)
+                                .expect("active header edit has source text")
+                                .as_bytes()
+                },
+            );
         header_dirty || self.has_cell_edits() || self.has_structural_edits()
     }
 
@@ -5639,6 +5844,7 @@ impl Document {
                 .working_copy
                 .as_ref()
                 .is_some_and(|state| state.undo.is_some())
+            && self.preamble_edits.is_empty()
             && self.header_renames.is_empty()
             && !self.has_cell_edits()
             && self.header_edit.is_none()
@@ -6374,8 +6580,7 @@ impl Document {
             return Some(name.as_bytes());
         }
         self.session
-            .section_header_row()
-            .or_else(|| self.session.first_rows.first())?
+            .header_row()?
             .fields
             .get(column)
             .map(|value| value.as_slice())
@@ -6715,8 +6920,7 @@ impl Document {
         let Some(raw_bytes) = self
             .live_watch_header_row
             .as_ref()
-            .or_else(|| self.session.section_header_row())
-            .or_else(|| self.session.first_rows.first())
+            .or_else(|| self.session.header_row())
             .and_then(|row| row.fields.get(source_col))
         else {
             return Ok(None);
@@ -8919,8 +9123,8 @@ mod tests {
             .to_owned();
         let job = document
             .session
-            .start_create_working_copy(
-                preparation.renames,
+            .start_create_working_copy_with_frozen_header_edits(
+                preparation.frozen_headers,
                 document.owned_cell_edits(),
                 quarry_core::ColumnTransformation::Arrange {
                     source_width: 2,
@@ -9245,6 +9449,78 @@ mod tests {
             assert_eq!(doc.filtered_rows[0].fields[0], b"TX");
         }
 
+        doc.shutdown();
+    }
+
+    #[test]
+    fn frozen_header_band_preamble_edit_counts_as_header_edit_undo_redo_and_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preamble.csv");
+        std::fs::write(
+            &path,
+            "Report,Q3,USD\nGenerated,2026-11-28,Internal\nid,name,amount\n1,Alice,100\n2,Bob,200\n",
+        )
+        .unwrap();
+
+        let mut doc = Document::prepare_with_encoding(
+            &path,
+            OpenOptions {
+                delimiter: Some(b','),
+                header_mode: HeaderMode::FirstRow,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(doc.preamble_row_count(), 2);
+        assert_eq!(doc.frozen_header_row_count(), 3);
+        assert_eq!(doc.data_start, 3);
+        assert_eq!(doc.headers, vec!["id", "name", "amount"]);
+        assert!(!doc.is_dirty());
+        let rev0 = doc.header_revision;
+
+        // Pinning a column is non-dirty metadata.
+        assert_eq!(doc.set_column_pinned(2, true), Ok(true));
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.columns.pinned, vec![2]);
+        assert_eq!(doc.columns.visible, vec![2, 0, 1]);
+
+        // Editing a preamble cell counts as a header edit: bumps header_revision, dirty, Undo/Redo.
+        doc.edit_preamble_cell(0, 1, "Q4".into()).unwrap();
+        assert!(doc.is_dirty());
+        assert_eq!(doc.header_revision, rev0 + 1);
+        assert_eq!(doc.preamble_cell_bytes(0, 1), Some(&b"Q4"[..]));
+
+        // Undo & Redo via edit_history + set_edit_value (identical to WorkbenchScheduler::undo_or_redo).
+        let undone = doc.edit_history.undo.pop_back().unwrap();
+        doc.set_edit_value(undone.target, undone.before.clone());
+        doc.edit_history.redo.push(undone);
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.header_revision, rev0 + 2);
+        assert_eq!(doc.preamble_cell_bytes(0, 1), Some(&b"Q3"[..]));
+
+        let redone = doc.edit_history.redo.pop().unwrap();
+        doc.set_edit_value(redone.target, redone.after.clone());
+        doc.edit_history.undo.push_back(redone);
+        assert!(doc.is_dirty());
+        assert_eq!(doc.header_revision, rev0 + 3);
+        assert_eq!(doc.preamble_cell_bytes(0, 1), Some(&b"Q4"[..]));
+
+        // Save As persists both preamble edit and header rename.
+        doc.rename_header(2, "total".into()).unwrap();
+        let out = dir.path().join("saved.csv");
+        doc.start_save_as(out.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while doc.save_job.is_some() {
+            assert!(Instant::now() < deadline);
+            doc.poll_save().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "Report,Q4,USD\nGenerated,2026-11-28,Internal\nid,name,total\n1,Alice,100\n2,Bob,200\n"
+        );
         doc.shutdown();
     }
 }

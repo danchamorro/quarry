@@ -929,3 +929,34 @@ reach an operation reporter. Their local byte offsets are not presented as
 original-file positions. Errors from native stream framing retain their known
 absolute source offsets. Recovery treats an edit outside the source record shape
 as blocking, including edits aimed at a nonexistent record.
+
+## Pinned columns, frozen header band, semantic tinting, and Focus Mode
+
+- **Pinned columns (`0..=8`):** Stored as non-dirty `ColumnView` metadata keyed
+  by physical source column. `ColumnView::refresh()` orders pinned columns first
+  in `visible`, auto-unpins any column that is hidden, and remaps pins across
+  structural column arrangements (**Move Selected Columns** and **Delete Selected
+  Columns**) identically to visibility and order. The grid enforces a 64-column
+  frame paint budget (`P` pinned + at most `64 - P` scrolling columns) and
+  centers wide horizontal jumps across scrolling columns only.
+- **Frozen header band (`0..=16`):** Tied directly to `OpenOptions.header_offset_rows`
+  plus the optional column header row (`header_offset_rows + has_header <= 16`).
+  Preamble rows (`0..header_offset_rows`) are parsed at open time, rendered in a
+  horizontally synchronized frozen band above the `DataTable`, and excluded from
+  sort, filter, duplicate detection, search, replace, and data-row edits (no
+  unbounded arbitrary data-row freezing). Editing a preamble cell increments
+  `header_revision`, participates in Undo/Redo and dirty tracking, and persists
+  atomically through Save and Export alongside column header renames.
+- **Semantic value tinting:** Opt-in persisted View toggle (off by default).
+  Classification runs strictly on visible viewport cells, is bounded to at most
+  64 raw bytes per cell, reuses `quarry_core::classify_date_time`, and caches
+  results by `(row, column, generation)`. Tinting modifies foreground text color
+  only (using non-amber WCAG AA tokens verified `>= 4.5:1` on `canvas`, `zebra`,
+  and `selection` across Light, Dark, and Omarchy), never altering cell alignment
+  or layout. Accessible cell labels distinguish absent/ragged fields, empty
+  strings, and literal `NULL` strings.
+- **Focus Mode:** Window-local toggle (**View → Focus Mode**, checked menu item,
+  `Cmd+Shift+Enter` / `Ctrl+Shift+Enter` / `F11`) that hides non-grid chrome and
+  compacts the column header row to `26 px`, devoting `>= 95%` of drawable
+  content height to data rows even at the minimum `860 × 540` window size while
+  providing a zero-layout-height keyboard-focusable **Exit Focus** control.

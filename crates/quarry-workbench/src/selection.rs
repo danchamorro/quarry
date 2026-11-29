@@ -1,7 +1,13 @@
 //! Frontend-neutral grid selection, row selection, column view, and cursor state.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::RangeInclusive;
+
+/// Maximum number of left-pinned columns supported simultaneously.
+pub const MAX_PINNED_COLUMNS: usize = 8;
+
+/// Maximum total columns painted in a single viewport frame (pinned + scrolling).
+pub const MAX_VISIBLE_COLUMNS_BUDGET: usize = 64;
 
 /// Frontend-agnostic modifier flags for row and column selection gestures.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -284,6 +290,9 @@ impl RowSelection {
 pub struct ColumnView {
     pub order: Vec<usize>,
     pub hidden: Vec<bool>,
+    /// Left-pinned source column indices in pin order (`0..=MAX_PINNED_COLUMNS`).
+    /// Non-dirty view metadata keyed by source column.
+    pub pinned: Vec<usize>,
     pub shown: usize,
     pub start: usize,
     pub visible: Vec<usize>,
@@ -294,6 +303,7 @@ impl ColumnView {
         let mut view = Self {
             order: (0..total_columns).collect(),
             hidden: vec![false; total_columns],
+            pinned: Vec::new(),
             shown: total_columns,
             start: 0,
             visible: Vec::new(),
@@ -304,6 +314,110 @@ impl ColumnView {
 
     pub fn shown_count(&self) -> usize {
         self.shown
+    }
+
+    pub fn pinned_count(&self) -> usize {
+        self.pinned.len()
+    }
+
+    pub fn is_pinned(&self, column: usize) -> bool {
+        self.pinned.contains(&column)
+    }
+
+    /// Remaining scrolling column paint budget (`MAX_VISIBLE_COLUMNS_BUDGET - pinned_count`).
+    pub fn scrolling_paint_budget(&self) -> usize {
+        MAX_VISIBLE_COLUMNS_BUDGET.saturating_sub(self.pinned.len())
+    }
+
+    /// Pin or unpin `column` (keyed by source column). Pinning a hidden column unhides it first;
+    /// pinning more than [`MAX_PINNED_COLUMNS`] returns an error.
+    pub fn set_pinned(&mut self, column: usize, pinned: bool) -> Result<bool, String> {
+        if column >= self.hidden.len() {
+            return Err("That column is outside this file.".into());
+        }
+        if pinned {
+            if self.pinned.contains(&column) {
+                return Ok(false);
+            }
+            if self.pinned.len() >= MAX_PINNED_COLUMNS {
+                return Err(format!(
+                    "You can pin at most {MAX_PINNED_COLUMNS} columns. Unpin a column first."
+                ));
+            }
+            if self.hidden[column] {
+                self.hidden[column] = false;
+                self.shown = self.shown.saturating_add(1);
+            }
+            self.pinned.push(column);
+            self.refresh();
+            Ok(true)
+        } else {
+            let before = self.pinned.len();
+            self.pinned.retain(|&col| col != column);
+            if self.pinned.len() != before {
+                self.refresh();
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+    }
+
+    /// Unpins every currently pinned column. Returns `true` if any column was unpinned.
+    pub fn unpin_all(&mut self) -> bool {
+        if self.pinned.is_empty() {
+            return false;
+        }
+        self.pinned.clear();
+        self.refresh();
+        true
+    }
+
+    /// Remaps `order`, `hidden`, and `pinned` after a physical Move/Delete Selected Columns
+    /// arrangement where `output_columns[new_idx] == old_source_col`.
+    pub fn remap_after_arrangement(&mut self, output_columns: &[usize]) {
+        let old_to_new: HashMap<usize, usize> = output_columns
+            .iter()
+            .enumerate()
+            .map(|(new_idx, &old_col)| (old_col, new_idx))
+            .collect();
+        let new_len = output_columns.len();
+        let mut new_hidden = vec![false; new_len];
+        for (&old_col, &new_idx) in &old_to_new {
+            if let Some(&was_hidden) = self.hidden.get(old_col) {
+                new_hidden[new_idx] = was_hidden;
+            }
+        }
+        let mut new_order = Vec::with_capacity(new_len);
+        let mut seen = vec![false; new_len];
+        for &old_col in &self.order {
+            if let Some(&new_idx) = old_to_new.get(&old_col)
+                && !seen[new_idx]
+            {
+                seen[new_idx] = true;
+                new_order.push(new_idx);
+            }
+        }
+        for (new_idx, was_seen) in seen.iter().enumerate() {
+            if !was_seen {
+                new_order.push(new_idx);
+            }
+        }
+        let mut new_pinned = Vec::with_capacity(self.pinned.len().min(MAX_PINNED_COLUMNS));
+        for &old_col in &self.pinned {
+            if let Some(&new_idx) = old_to_new.get(&old_col)
+                && !new_hidden[new_idx]
+                && !new_pinned.contains(&new_idx)
+                && new_pinned.len() < MAX_PINNED_COLUMNS
+            {
+                new_pinned.push(new_idx);
+            }
+        }
+        self.order = new_order;
+        self.hidden = new_hidden;
+        self.pinned = new_pinned;
+        self.shown = self.hidden.iter().filter(|&&h| !h).count();
+        self.refresh();
     }
 
     pub fn extend_to(&mut self, total_columns: usize) {
@@ -342,6 +456,10 @@ impl ColumnView {
             };
         }
         *hidden = !shown;
+        if !shown {
+            // Hiding a pinned column automatically unpins it.
+            self.pinned.retain(|&col| col != column);
+        }
         self.refresh();
         true
     }
@@ -366,19 +484,30 @@ impl ColumnView {
             *source = column;
         }
         self.hidden.fill(false);
+        self.pinned.clear();
         self.shown = self.hidden.len();
         self.refresh();
     }
 
     pub fn refresh(&mut self) {
         self.start = 0;
-        // Render every shown column; add horizontal virtualization if very-wide files become measurably slow.
-        self.visible = self
-            .order
-            .iter()
-            .copied()
-            .filter(|source| !self.hidden[*source])
-            .collect();
+        let len = self.hidden.len();
+        self.pinned.retain(|&col| col < len && !self.hidden[col]);
+        if self.pinned.len() > MAX_PINNED_COLUMNS {
+            self.pinned.truncate(MAX_PINNED_COLUMNS);
+        }
+        // Pinned columns always lead display order (`0..pinned.len()`), followed by unpinned shown
+        // columns in `order`.
+        let mut visible = Vec::with_capacity(self.shown);
+        for &col in &self.pinned {
+            visible.push(col);
+        }
+        for &source in &self.order {
+            if !self.hidden[source] && !self.pinned.contains(&source) {
+                visible.push(source);
+            }
+        }
+        self.visible = visible;
     }
 }
 
@@ -415,12 +544,7 @@ pub fn select_column(
     modifiers: SelectionModifiers,
 ) {
     if modifiers.shift {
-        let shown_columns = columns
-            .order
-            .iter()
-            .copied()
-            .filter(|shown| !columns.hidden[*shown])
-            .collect::<Vec<_>>();
+        let shown_columns = &columns.visible;
         let anchor_column = (*anchor)
             .filter(|anchor| shown_columns.contains(anchor))
             .or_else(|| {
@@ -490,6 +614,48 @@ mod tests {
         assert_eq!(columns.shown_count(), 100);
         assert_eq!(columns.visible[0], 0);
         assert_eq!(columns.visible[99], 99);
+    }
+
+    #[test]
+    fn column_view_pinning_enforces_limit_auto_unpins_on_hide_and_remaps_on_arrange() {
+        let mut columns = ColumnView::new(100);
+        assert_eq!(columns.pinned_count(), 0);
+        assert_eq!(columns.scrolling_paint_budget(), MAX_VISIBLE_COLUMNS_BUDGET);
+
+        // Pin 8 columns (non-contiguous order preserved).
+        for col in [10, 3, 75, 0, 2, 5, 8, 12] {
+            assert_eq!(columns.set_pinned(col, true), Ok(true));
+        }
+        assert_eq!(columns.pinned_count(), 8);
+        assert_eq!(
+            columns.scrolling_paint_budget(),
+            MAX_VISIBLE_COLUMNS_BUDGET - 8
+        );
+        assert_eq!(&columns.visible[..8], &[10, 3, 75, 0, 2, 5, 8, 12]);
+
+        // 9th pin is rejected.
+        assert!(columns.set_pinned(20, true).is_err());
+
+        // Hiding a pinned column automatically unpins it.
+        assert!(columns.set_shown(75, false));
+        assert!(!columns.is_pinned(75));
+        assert_eq!(columns.pinned_count(), 7);
+        assert!(!columns.visible.contains(&75));
+
+        // Unpin all clears pins and restores natural order.
+        assert!(columns.unpin_all());
+        assert_eq!(columns.pinned_count(), 0);
+
+        // Remap after Move/Delete Selected Columns.
+        let mut small = ColumnView::new(5);
+        assert_eq!(small.set_pinned(4, true), Ok(true));
+        assert_eq!(small.set_pinned(1, true), Ok(true));
+        // Delete col 1, move col 4 to index 0 -> output_columns = [4, 0, 2, 3].
+        small.remap_after_arrangement(&[4, 0, 2, 3]);
+        // Old col 4 is now source col 0 (still pinned); old col 1 was deleted (dropped).
+        assert_eq!(small.pinned, vec![0]);
+        assert_eq!(small.visible[0], 0);
+        assert_eq!(small.shown_count(), 4);
     }
 
     #[test]

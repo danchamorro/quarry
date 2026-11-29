@@ -8230,3 +8230,435 @@ fn shift_click_pointer_route_preserves_range_and_column_click_cancels_pending_ra
         "background Smart Copy must not overwrite newer clipboard content written by another app"
     );
 }
+
+#[gpui_kit::test]
+async fn pinned_columns_cap_unpin_on_hide_structural_remap_and_jump_across_col_64(
+    cx: &mut TestAppContext,
+) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("wide80.csv");
+    let mut csv = String::new();
+    for c in 0..80 {
+        if c > 0 {
+            csv.push(',');
+        }
+        csv.push_str(&format!("col_{c}"));
+    }
+    csv.push('\n');
+    for r in 0..5 {
+        for c in 0..80 {
+            if c > 0 {
+                csv.push(',');
+            }
+            csv.push_str(&format!("r{r}_c{c}"));
+        }
+        csv.push('\n');
+    }
+    std::fs::write(&path, csv).unwrap();
+
+    let controller = init_test_workbench(cx, dir.path());
+    let (win, view) = open_test_window(cx, &controller);
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![path.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.headers.len() == 80)
+    });
+
+    // 1. Pin up to 8 columns (non-dirty); 9th pin must be rejected cleanly.
+    cx.update_window(win.into(), |_, window, cx| {
+        for col in [2usize, 0, 5, 10, 12, 15, 20, 25] {
+            view.update(cx, |q, cx| q.set_column_pinned(col, true, cx));
+        }
+        let snap = view.read(cx).snapshot(cx).unwrap();
+        assert_eq!(snap.pinned_columns, vec![2, 0, 5, 10, 12, 15, 20, 25]);
+        assert!(
+            !snap.dirty,
+            "pinning columns must remain non-dirty metadata"
+        );
+        assert_eq!(&snap.shown_columns[..8], &[2, 0, 5, 10, 12, 15, 20, 25]);
+
+        let ninth = controller.update(cx, |c, cx| c.set_column_pinned_active(win_id, 30, true, cx));
+        assert!(ninth.is_err(), "pinning a 9th column must fail cleanly");
+        window.render_frame(cx);
+
+        // Verify 64-column total paint budget: P + painted_scrolling_columns <= 64.
+        let table = view.read(cx).table.read(cx);
+        let painted_scroll = table.delegate().painted_scrolling_columns(cx);
+        assert!(
+            8 + painted_scroll.len() <= quarry_workbench::MAX_VISIBLE_COLUMNS_BUDGET,
+            "pinned (8) + scrolling ({}) must stay within 64-column budget",
+            painted_scroll.len()
+        );
+    })
+    .unwrap();
+
+    // 2. Jump across column 64 (`col_69`, 1-based `#70`) with 8 pins active.
+    cx.update_window(win.into(), |_, window, cx| {
+        let doc_id = controller
+            .read(cx)
+            .scheduler()
+            .active_document(win_id)
+            .unwrap();
+        view.update(cx, |q, cx| {
+            q.jump_to_column_from_palette(win_id, doc_id, 69, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let snap = view.read(cx).snapshot(cx).unwrap();
+        let table = view.read(cx).table.read(cx);
+        let expected_table_col = snap.shown_columns.iter().position(|&c| c == 69).unwrap() + 1;
+        assert_eq!(table.selected_cell(), Some((0, expected_table_col)));
+        let vp_w = table.horizontal_scroll_handle.bounds().size.width;
+        let expected_x = table
+            .delegate()
+            .horizontal_center_offset_for_col(expected_table_col, vp_w, cx)
+            .expect("unpinned column #70 must produce horizontal center offset");
+        assert!(f32::from(expected_x) < 0.0);
+        assert!(
+            (f32::from(table.horizontal_scroll_handle.offset().x) - f32::from(expected_x)).abs()
+                < 1.0
+        );
+        // Jumping to a pinned column does not need horizontal scrolling.
+        assert!(
+            table
+                .delegate()
+                .horizontal_center_offset_for_col(1, vp_w, cx)
+                .is_none()
+        );
+    })
+    .unwrap();
+
+    // 3. Hiding a pinned column auto-unpins it.
+    cx.update_window(win.into(), |_, window, cx| {
+        let snap = view.read(cx).snapshot(cx).unwrap();
+        let without_col_2: Vec<usize> = snap
+            .shown_columns
+            .into_iter()
+            .filter(|&col| col != 2)
+            .collect();
+        controller.update(cx, |c, cx| {
+            c.set_active_shown_columns(win_id, without_col_2, cx);
+        });
+        window.render_frame(cx);
+        let updated = view.read(cx).snapshot(cx).unwrap();
+        assert!(!updated.pinned_columns.contains(&2));
+        assert_eq!(updated.pinned_columns, vec![0, 5, 10, 12, 15, 20, 25]);
+    })
+    .unwrap();
+
+    // 4. Delete Selected Columns remaps surviving pinned columns identically to ColumnView.
+    cx.update_window(win.into(), |_, window, cx| {
+        // Delete column 0 (pinned) and column 1 (unpinned): remaining pins shift down by 2.
+        controller.update(cx, |c, cx| {
+            c.select_column_active(win_id, 0, false, false, cx);
+            c.select_column_active(win_id, 1, false, true, cx);
+            c.start_delete_selected_columns_active(win_id, cx).unwrap();
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| !s.structural_running && s.headers.len() == 78)
+    });
+    cx.update(|cx| {
+        let snap = view.read(cx).snapshot(cx).unwrap();
+        assert_eq!(
+            snap.pinned_columns,
+            vec![3, 8, 10, 13, 18, 23],
+            "surviving pinned columns must remap across Delete Selected Columns"
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn frozen_header_band_excludes_sort_filter_and_persists_header_edit_with_undo_redo(
+    cx: &mut TestAppContext,
+) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("preamble.csv");
+    std::fs::write(
+        &path,
+        "Report,Q4 Summary\nGenerated,2026-11-28\nid,amount\n3,300\n1,100\n2,200\n",
+    )
+    .unwrap();
+
+    let controller = init_test_workbench(cx, dir.path());
+    let (win, view) = open_test_window(cx, &controller);
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![path.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    header_offset_rows: 2,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| s.index_done)
+    });
+
+    let (doc_id, initial_header_rev) = cx.update(|cx| {
+        let snap = view.read(cx).snapshot(cx).unwrap();
+        assert_eq!(snap.header_offset_rows, 2);
+        assert_eq!(snap.preamble_row_count, 2);
+        assert_eq!(snap.frozen_header_row_count, 3);
+        assert_eq!(snap.headers, vec!["id", "amount"]);
+        assert_eq!(
+            snap.available_rows, 3,
+            "preamble rows must not appear as data rows"
+        );
+        (snap.document_id, snap.header_revision)
+    });
+
+    // Editing a frozen preamble cell counts as a header edit with Undo/Redo and Save persistence.
+    cx.update_window(win.into(), |_, window, cx| {
+        controller
+            .update(cx, |c, cx| {
+                c.edit_preamble_cell_active(win_id, doc_id, 0, 1, "Q4 Revised".into(), cx)
+            })
+            .unwrap();
+        window.render_frame(cx);
+        let snap = view.read(cx).snapshot(cx).unwrap();
+        assert!(snap.dirty);
+        assert!(snap.header_revision > initial_header_rev);
+
+        // Undo reverts the preamble edit and clears dirty.
+        view.update(cx, |q, cx| q.undo_action(&UndoEdit, window, cx));
+        window.render_frame(cx);
+        assert!(!view.read(cx).snapshot(cx).unwrap().dirty);
+
+        // Redo restores the preamble edit.
+        view.update(cx, |q, cx| q.redo_action(&RedoEdit, window, cx));
+        window.render_frame(cx);
+        assert!(view.read(cx).snapshot(cx).unwrap().dirty);
+
+        // Save persists the edited preamble row on disk.
+        view.update(cx, |q, cx| q.save_in_place(cx));
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| !s.saving && !s.dirty)
+    });
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        saved.starts_with("Report,Q4 Revised\nGenerated,2026-11-28\nid,amount\n"),
+        "saved file must preserve edited frozen header band: {saved}"
+    );
+}
+
+#[gpui_kit::test]
+async fn semantic_tinting_defaults_off_toggles_caches_and_preserves_distinct_a11y_labels(
+    cx: &mut TestAppContext,
+) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("semantic.csv");
+    std::fs::write(
+        &path,
+        "num,flag,ts,note\n42.5,true,2026-11-28T10:00:00Z,NULL\n-7,false,2026-11-28,\n100,yes,hello\n",
+    )
+    .unwrap();
+
+    let controller = init_test_workbench(cx, dir.path());
+    let (win, view) = open_test_window(cx, &controller);
+
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![path.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| s.index_done)
+    });
+
+    cx.update_window(win.into(), |_, window, cx| {
+        // Off by default; cache stays empty until toggled on.
+        assert!(!controller.read(cx).semantic_tinting_enabled());
+        assert!(!view.read(cx).menu_check_state_for_test(cx).semantic_tinting);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).table.read(cx).delegate().semantic_cache_len(),
+            0
+        );
+
+        // Distinct accessible descriptions for literal NULL vs empty vs missing/absent.
+        let delegate = view.read(cx).table.read(cx).delegate();
+        assert_eq!(
+            delegate.cell_label(0, 4, cx).as_deref(),
+            Some("note: NULL (literal NULL)")
+        );
+        assert_eq!(
+            delegate.cell_label(1, 4, cx).as_deref(),
+            Some("note: empty")
+        );
+        assert_eq!(
+            delegate.cell_label(2, 4, cx).as_deref(),
+            Some("note: Field is absent from this row.")
+        );
+
+        // Toggle semantic tinting on -> menu checkmark updates & cache populates on paint.
+        view.update(cx, |q, cx| {
+            q.toggle_semantic_tinting_action(&ToggleSemanticTinting, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(controller.read(cx).semantic_tinting_enabled());
+        assert!(view.read(cx).menu_check_state_for_test(cx).semantic_tinting);
+        assert!(
+            view.read(cx).table.read(cx).delegate().semantic_cache_len() > 0,
+            "semantic cache must populate for visible cells when enabled"
+        );
+        assert!(
+            quarry_workbench::theme::palette_meets_wcag_aa(&controller.read(cx).active_palette()),
+            "active palette semantic tokens must meet >= 4.5:1 WCAG AA contrast"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_checked_menu(
+    cx: &mut TestAppContext,
+) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("focus.csv");
+    let mut csv = String::from("id,name,score\n");
+    for i in 1..=50 {
+        csv.push_str(&format!("{i},item_{i},{}\n", i * 10));
+    }
+    std::fs::write(&path, csv).unwrap();
+
+    let controller = init_test_workbench(cx, dir.path());
+    let window_id = cx.update(|cx| controller.update(cx, |c, _| c.allocate_window()));
+    let mut view_slot = None;
+    let controller_clone = controller.clone();
+    let win = cx.open_window(size(px(860.), px(540.)), |window, cx| {
+        let quarry =
+            cx.new(|cx| QuarryWindow::new(window_id, controller_clone.clone(), window, cx));
+        view_slot = Some(quarry.clone());
+        Root::new(quarry, window, cx)
+    });
+    let view = view_slot.unwrap();
+    cx.update(|cx| {
+        controller.update(cx, |c, _| c.register_window_handle(window_id, win));
+    });
+
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![path.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| s.index_done)
+    });
+
+    cx.update_window(win.into(), |_, window, cx| {
+        assert!(!view.read(cx).is_focus_mode());
+        let normal_table_h = f32::from(window.find("quarry-table-area").bounds().size.height);
+
+        // Enter Focus Mode.
+        view.update(cx, |q, cx| {
+            q.toggle_focus_mode_action(&ToggleFocusMode, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(view.read(cx).is_focus_mode());
+        let menu_state = view.read(cx).menu_check_state_for_test(cx);
+        assert!(menu_state.focus_mode);
+
+        // Confirm checked View -> Focus Mode item in built application menus.
+        let built_menus = menus::build_app_menus_with_state(menu_state);
+        let view_menu = built_menus
+            .iter()
+            .find(|m| m.name.as_ref() == "View")
+            .expect("View menu");
+        let focus_checked = view_menu.items.iter().any(|item| {
+            matches!(
+                item,
+                gpui_kit::MenuItem::Action {
+                    name,
+                    checked: true,
+                    ..
+                } if name.as_ref() == "Focus Mode"
+            )
+        });
+        assert!(focus_checked, "View -> Focus Mode must be checked while active");
+
+        // Measure actual drawable content height ratio at minimum window size (860 x 540).
+        let drawable_h = f32::from(window.viewport_size().height);
+        let focus_table_h = f32::from(window.find("quarry-table-area").bounds().size.height);
+        let header_h = f32::from(window.find(("col-header", 1usize)).bounds().size.height);
+        assert!(
+            focus_table_h > normal_table_h,
+            "Focus Mode must expand grid height ({focus_table_h} > {normal_table_h})"
+        );
+        // Even counting the compact 26 px column header row as chrome, data rows occupy >= 95%.
+        let data_rows_h = (focus_table_h - header_h).max(0.0);
+        let ratio_excluding_header = data_rows_h / drawable_h;
+        assert!(
+            ratio_excluding_header >= 0.95,
+            "Focus Mode data rows ({data_rows_h:.1}px, header={header_h:.1}px) / drawable height ({drawable_h:.1}px) = {:.2}% must be >= 95%",
+            ratio_excluding_header * 100.0
+        );
+
+        // Exit Focus Mode via keyboard action.
+        view.update(cx, |q, cx| {
+            q.toggle_focus_mode_action(&ToggleFocusMode, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(!view.read(cx).is_focus_mode());
+        assert!(!view.read(cx).menu_check_state_for_test(cx).focus_mode);
+    })
+    .unwrap();
+}

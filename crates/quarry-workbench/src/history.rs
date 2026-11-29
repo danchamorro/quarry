@@ -111,6 +111,7 @@ impl WorkingCopyState {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StructuralOverlay {
+    pub preamble_edits: BTreeMap<(u64, usize), Arc<Vec<u8>>>,
     pub header_renames: BTreeMap<usize, Arc<String>>,
     pub cell_edits: BTreeMap<(u64, usize), Arc<Vec<u8>>>,
 }
@@ -122,10 +123,12 @@ pub struct WorkingCopySnapshot {
     pub edit_history: EditHistory,
     pub source_generation: u64,
     pub bookmarks: RowBookmarks,
+    pub columns: Option<crate::selection::ColumnView>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditTarget {
+    PreambleCell(u64, usize),
     Header(usize),
     Cell(u64, usize),
 }

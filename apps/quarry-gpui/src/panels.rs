@@ -22,6 +22,9 @@ use crate::workbench::{BookmarkListEntry, DocumentSnapshot};
 
 pub enum PanelEvent {
     Columns(Vec<usize>),
+    ResetColumns,
+    TogglePinColumn(usize, bool),
+    UnpinAllColumns,
     AutoFit,
     Filter(FilterQuery),
     ClearFilter,
@@ -77,6 +80,16 @@ const ENCODINGS: [&str; 6] = [
     "ISO-8859-1",
 ];
 
+fn header_offset_labels() -> Vec<String> {
+    (0..=quarry_core::MAX_FROZEN_HEADER_ROWS)
+        .map(|n| match n {
+            0 => "0 (none)".to_owned(),
+            1 => "1 preamble row".to_owned(),
+            _ => format!("{n} preamble rows"),
+        })
+        .collect()
+}
+
 struct Rule {
     id: usize,
     column: Entity<ChoiceState>,
@@ -100,6 +113,7 @@ pub struct Panels {
     headers: Vec<String>,
     order: Vec<usize>,
     shown: Vec<bool>,
+    pinned: Vec<usize>,
     matches: Vec<usize>,
     search: Entity<InputState>,
     rules: Vec<Rule>,
@@ -108,8 +122,9 @@ pub struct Panels {
     active: Option<Tool>,
     delimiter: Entity<ChoiceState>,
     header: Entity<ChoiceState>,
+    header_offset: Entity<ChoiceState>,
     encoding: Entity<ChoiceState>,
-    applied_format: (usize, usize, usize),
+    applied_format: (usize, usize, usize, usize),
     details: bool,
     detected: String,
     busy: bool,
@@ -183,6 +198,7 @@ impl Panels {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search columns"));
         let delimiter = select_state(DELIMITERS.map(str::to_owned), false, window, cx);
         let header = select_state(HEADERS.map(str::to_owned), false, window, cx);
+        let header_offset = select_state(header_offset_labels(), false, window, cx);
         let encoding = select_state(ENCODINGS.map(str::to_owned), false, window, cx);
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
@@ -202,6 +218,11 @@ impl Panels {
                 |_, _, _: &SelectEvent<SearchableVec<Choice>>, _, cx| cx.notify(),
             ),
             cx.subscribe_in(
+                &header_offset,
+                window,
+                |_, _, _: &SelectEvent<SearchableVec<Choice>>, _, cx| cx.notify(),
+            ),
+            cx.subscribe_in(
                 &encoding,
                 window,
                 |_, _, _: &SelectEvent<SearchableVec<Choice>>, _, cx| cx.notify(),
@@ -213,6 +234,7 @@ impl Panels {
             headers: vec![],
             order: vec![],
             shown: vec![],
+            pinned: vec![],
             matches: vec![],
             search,
             rules: vec![],
@@ -221,8 +243,9 @@ impl Panels {
             active: None,
             delimiter,
             header,
+            header_offset,
             encoding,
-            applied_format: (0, 0, 0),
+            applied_format: (0, 0, 0, 0),
             details: false,
             detected: String::new(),
             busy: false,
@@ -277,6 +300,7 @@ impl Panels {
             self.headers.clear();
             self.order.clear();
             self.shown.clear();
+            self.pinned.clear();
             self.matches.clear();
             self.rules.clear();
             self.last_synced_filter = None;
@@ -313,12 +337,26 @@ impl Panels {
         self.export_status = info.export_status.clone();
         self.bookmark_count = info.bookmark_count;
         self.bookmarks = info.bookmarks.clone();
+        self.pinned = info.pinned_columns.clone();
         self.speculative_section = info
             .section
             .as_ref()
             .is_some_and(|section| section.bounds.trust == quarry_core::BoundaryTrust::Speculative);
+        let offset_summary = if info.header_offset_rows > 0 {
+            format!(
+                " · {} preamble row{}",
+                info.header_offset_rows,
+                if info.header_offset_rows == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            )
+        } else {
+            String::new()
+        };
         self.detected = format!(
-            "Detected: {} · {} · {}",
+            "Detected: {} · {} · {}{}",
             match info.delimiter {
                 b',' => "Comma",
                 b'\t' => "Tab",
@@ -332,11 +370,14 @@ impl Panels {
                 "No header"
             },
             encoding_label(info.encoding),
+            offset_summary,
         );
         let applied = (
             delimiter_index(info.applied_delimiter),
             header_index(info.applied_header_mode),
             encoding_index(info.applied_encoding),
+            info.applied_header_offset_rows
+                .min(quarry_core::MAX_FROZEN_HEADER_ROWS),
         );
         if self.applied_format != applied {
             self.applied_format = applied;
@@ -536,6 +577,9 @@ impl Panels {
         });
         self.encoding.update(cx, |state, cx| {
             state.set_selected_value(&self.applied_format.2, window, cx)
+        });
+        self.header_offset.update(cx, |state, cx| {
+            state.set_selected_value(&self.applied_format.3, window, cx)
         });
     }
 
@@ -940,10 +984,22 @@ impl Panels {
         let panel = cx.entity();
         let height = (f32::from(window.viewport_size().height) - 250.).clamp(84., 336.);
         let shown_count = self.shown.iter().filter(|shown| **shown).count();
+        let pinned_count = self.pinned.len();
+        let summary_text = if pinned_count > 0 {
+            format!(
+                "{} shown of {} · {}/{} pinned",
+                shown_count,
+                self.headers.len(),
+                pinned_count,
+                quarry_workbench::MAX_PINNED_COLUMNS
+            )
+        } else {
+            format!("{} shown of {}", shown_count, self.headers.len())
+        };
         div()
             .flex()
             .flex_col()
-            .w(px(336.))
+            .w(px(388.))
             .gap_2()
             .text_size(px(13.))
             .child(self.heading("Columns", cx))
@@ -958,21 +1014,42 @@ impl Panels {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_color(cx.theme().muted_foreground).child(format!(
-                        "{} shown of {}",
-                        shown_count,
-                        self.headers.len()
-                    )))
+                    .gap_2()
                     .child(
-                        Button::new("reset-columns")
-                            .label("Reset")
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.order = (0..this.headers.len()).collect();
-                                this.shown.fill(true);
-                                this.emit_columns(cx);
-                            })),
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(summary_text),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when(pinned_count > 0, |row| {
+                                row.child(
+                                    Button::new("unpin-all-columns")
+                                        .label("Unpin All")
+                                        .ghost()
+                                        .small()
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(PanelEvent::UnpinAllColumns);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("reset-columns")
+                                    .label("Reset")
+                                    .ghost()
+                                    .small()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.order = (0..this.headers.len()).collect();
+                                        this.shown.fill(true);
+                                        this.pinned.clear();
+                                        cx.emit(PanelEvent::ResetColumns);
+                                        this.refresh_matches(cx);
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
             .child(
@@ -991,7 +1068,7 @@ impl Panels {
                 div()
                     .text_color(cx.theme().muted_foreground)
                     .text_size(px(12.))
-                    .child("Uncheck to hide · Use arrows to reorder"),
+                    .child("Uncheck to hide · Pin up to 8 left · Arrows reorder"),
             )
             .child(
                 div()
@@ -1028,6 +1105,8 @@ impl Panels {
             self.headers.get(source).map(String::as_str).unwrap_or("")
         );
         let is_shown = self.shown.get(source).copied().unwrap_or(true);
+        let is_pinned = self.pinned.contains(&source);
+        let at_pin_cap = !is_pinned && self.pinned.len() >= quarry_workbench::MAX_PINNED_COLUMNS;
         div()
             .flex()
             .h(px(30.))
@@ -1051,10 +1130,35 @@ impl Panels {
                         if let Some(slot) = this.shown.get_mut(source) {
                             *slot = *checked;
                         }
+                        if !*checked {
+                            this.pinned.retain(|&col| col != source);
+                        }
                         this.emit_columns(cx);
                     })),
             )
             .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+            .child(
+                Button::new(("column-pin", source))
+                    .label(if is_pinned { "Unpin" } else { "Pin" })
+                    .ghost()
+                    .small()
+                    .flex_shrink_0()
+                    .accessibility_label(if is_pinned {
+                        format!("Unpin {title}")
+                    } else {
+                        format!("Pin {title} left")
+                    })
+                    .when(at_pin_cap, |btn| {
+                        btn.tooltip(format!(
+                            "Up to {} columns can be pinned at once.",
+                            quarry_workbench::MAX_PINNED_COLUMNS
+                        ))
+                    })
+                    .disabled(!is_shown || at_pin_cap)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(PanelEvent::TogglePinColumn(source, !is_pinned));
+                    })),
+            )
             .child(
                 Button::new(("column-up", source))
                     .label("↑")
@@ -1385,11 +1489,14 @@ impl Panels {
             *self.delimiter.read(cx).selected_value().unwrap_or(&0),
             *self.header.read(cx).selected_value().unwrap_or(&0),
             *self.encoding.read(cx).selected_value().unwrap_or(&0),
+            *self.header_offset.read(cx).selected_value().unwrap_or(&0),
         );
+        let invalid_offset_with_header =
+            selected.1 == 1 && selected.3 >= quarry_core::MAX_FROZEN_HEADER_ROWS;
         div()
             .flex()
             .flex_col()
-            .w(px(304.))
+            .w(px(336.))
             .gap_3()
             .text_size(px(13.))
             .child(self.heading("Format", cx))
@@ -1404,7 +1511,7 @@ impl Panels {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(68.)).flex_shrink_0().child("Delimiter"))
+                    .child(div().w(px(96.)).flex_shrink_0().child("Delimiter"))
                     .child(
                         div()
                             .w(px(216.))
@@ -1426,7 +1533,7 @@ impl Panels {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(68.)).flex_shrink_0().child("Header"))
+                    .child(div().w(px(96.)).flex_shrink_0().child("Header"))
                     .child(
                         div()
                             .w(px(216.))
@@ -1448,7 +1555,30 @@ impl Panels {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(68.)).flex_shrink_0().child("Encoding"))
+                    .child(div().w(px(96.)).flex_shrink_0().child("Header offset"))
+                    .child(
+                        div()
+                            .w(px(216.))
+                            .h(px(30.))
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .child(
+                                Select::new(&self.header_offset)
+                                    .id("format-header-offset")
+                                    .small()
+                                    .h(px(30.))
+                                    .w_full()
+                                    .menu_max_h(px(240.))
+                                    .accessibility_label("Frozen preamble rows before header"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(96.)).flex_shrink_0().child("Encoding"))
                     .child(
                         div()
                             .w(px(216.))
@@ -1465,6 +1595,14 @@ impl Panels {
                             ),
                     ),
             )
+            .when(invalid_offset_with_header, |this| {
+                this.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(cx.theme().danger)
+                        .child("Up to 15 preamble rows are allowed with a header row (16 total frozen rows)."),
+                )
+            })
             .when(self.dirty, |this| {
                 this.child(
                     div()
@@ -1507,11 +1645,12 @@ impl Panels {
                                 self.busy
                                     || self.dirty
                                     || self.live_watching
+                                    || invalid_offset_with_header
                                     || selected == self.applied_format,
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.emit(PanelEvent::Reopen(
-                                    format_options((selected.0, selected.1)),
+                                    format_options((selected.0, selected.1, selected.3)),
                                     encoding_from_label(selected.2),
                                 ));
                                 this.close(window, cx);
@@ -1522,10 +1661,11 @@ impl Panels {
     }
 }
 
-fn format_options((delimiter, header): (usize, usize)) -> OpenOptions {
+fn format_options((delimiter, header, header_offset_rows): (usize, usize, usize)) -> OpenOptions {
     OpenOptions {
         delimiter: [None, Some(b','), Some(b'\t'), Some(b'|'), Some(b';')][delimiter],
         header_mode: [HeaderMode::Auto, HeaderMode::FirstRow, HeaderMode::NoHeader][header],
+        header_offset_rows,
         ..OpenOptions::default()
     }
 }
@@ -1560,7 +1700,8 @@ mod tests {
         assert_eq!(OPERATORS.len(), 9);
         assert_eq!(OPERATORS[7].0, FilterOperator::Between);
         assert_eq!(OPERATORS[8].0, FilterOperator::Regex);
-        assert_eq!(format_options((2, 1)).delimiter, Some(b'\t'));
-        assert_eq!(format_options((0, 2)).header_mode, HeaderMode::NoHeader);
+        assert_eq!(format_options((2, 1, 0)).delimiter, Some(b'\t'));
+        assert_eq!(format_options((0, 2, 0)).header_mode, HeaderMode::NoHeader);
+        assert_eq!(format_options((1, 1, 3)).header_offset_rows, 3);
     }
 }

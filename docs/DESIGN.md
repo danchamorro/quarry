@@ -49,8 +49,12 @@ Quarry ships four theme modes under **View → Theme**:
 | `success_text` | `29, 120, 74` | `110, 214, 152` | Verified section badges, completion confirmation |
 | `mark` | `150, 147, 141` | `122, 120, 115` | Inline whitespace dots (`·`) and `[TAB]`/`[LF]` tokens |
 | `indicator_fill` / `indicator_stroke` | `111,145,150` / `57,77,84` | `124,168,174` / `184,216,220` | Clipped-whitespace corner indicator |
+| `semantic_number` | `30, 86, 138` | `134, 188, 240` | Opt-in semantic tint for numeric literals (non-amber slate blue) |
+| `semantic_boolean` | `28, 108, 90` | `114, 206, 184` | Opt-in semantic tint for boolean literals (non-amber muted teal) |
+| `semantic_timestamp` | `102, 74, 144` | `194, 166, 240` | Opt-in semantic tint for ISO/date/time values (non-amber muted plum) |
+| `semantic_null` | `104, 102, 97` | `172, 170, 164` | Opt-in semantic tint for literal `NULL` strings (muted neutral; never conflates with empty or absent cells) |
 
-All semantic text/fill pairs are validated against WCAG 2.1 AA contrast ratios in unit tests inside `crates/quarry-workbench/src/theme.rs`.
+All semantic text/fill pairs — including all four `semantic_*` roles against `canvas`, `zebra`, and `selection` — are validated against WCAG 2.1 AA contrast ratios (`>= 4.5:1`) in unit tests inside `crates/quarry-workbench/src/theme.rs`. Semantic tinting never alters cell alignment, padding, or font weight so toggling it causes zero layout jitter.
 
 ---
 
@@ -69,9 +73,13 @@ A Quarry window is organized into five clean horizontal bands separated by 1 px 
 1. **Menu bar:** Native macOS system menu bar on macOS; compact in-window `AppMenuBar` (`Quarry`, `File`, `Edit`, `Data`, `View`, `Window`) at the top of each window on Linux.
 2. **Tab bar:** Compact document tabs with unsaved markers, close buttons, `Move to Window`, and `+ Window` actions. Supports up to 200 open tabs across multiple windows with automatic background dormancy.
 3. **Toolbar:** File, format, navigation, filter, inspector, and edit controls provide direct access to common grid tasks.
-4. **Grid:** The virtualized table keeps numbered columns and a row-number gutter visible. Find and Query controls sit beside the working view. The docked Cell Inspector shows a bounded preview of the selected cell. A rectangular selection follows visible rows and shown columns.
+4. **Grid:** The virtualized table keeps numbered columns, up to 8 left-pinned columns, an optional frozen header preamble band (`0..=16` total frozen header rows), and a row-number gutter visible. Find and Query controls sit beside the working view. The docked Cell Inspector shows a bounded preview of the selected cell. A rectangular selection follows visible rows and shown columns.
 
 5. **Status bar & Live Resource HUD:** Left side shows row count (or filtered match count), file or section size, visible/total columns, and encoding. Right side shows indexing state (with Pause/Resume or Cancel controls while active), live memory (`phys_footprint` on macOS, `VmRSS` on Linux), free disk space on the active volume, and open/active tab counts.
+
+### Focus Mode
+
+**View → Focus Mode** (`Cmd+Shift+Enter` on macOS, `Ctrl+Shift+Enter` on Linux, or `F11`) hides the in-window menu bar, tab bar, toolbar, banners, and status bar while compacting the column header row to `26 px` and floating a zero-layout-height keyboard-focusable **Exit Focus** button in the top-right corner. Measuring against drawable content height and explicitly counting the `26 px` column header row as chrome, Focus Mode devotes `>= 95%` of height to data rows even at the minimum window size (`860 × 540`: `(540 - 26) / 540 = 95.19%`).
 
 ### Geometry Constants
 

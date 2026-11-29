@@ -2386,6 +2386,7 @@ mod tests {
                     delimiter: Some(b','),
                     sample_bytes: 128,
                     bootstrap_limit: 128,
+                    ..OpenOptions::default()
                 },
                 max_speculative_search_bytes: 64 * 1024,
                 ..SectionOpenOptions::default()
@@ -2441,6 +2442,7 @@ mod tests {
                     delimiter: Some(b','),
                     sample_bytes: 256,
                     bootstrap_limit: 256,
+                    ..OpenOptions::default()
                 },
                 ..SectionOpenOptions::default()
             },

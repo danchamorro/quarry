@@ -519,6 +519,7 @@ struct SortConfig {
     max_record_bytes: usize,
     run_memory_bytes: usize,
     merge_fan_in: usize,
+    header_offset_rows: usize,
 }
 
 const DEFAULT_SORT_CONFIG: SortConfig = SortConfig {
@@ -527,6 +528,7 @@ const DEFAULT_SORT_CONFIG: SortConfig = SortConfig {
     max_record_bytes: DEFAULT_MAX_RECORD_BYTES,
     run_memory_bytes: DEFAULT_RUN_MEMORY_BYTES,
     merge_fan_in: DEFAULT_MERGE_FAN_IN,
+    header_offset_rows: 0,
 };
 
 struct SharedState {
@@ -709,7 +711,7 @@ impl SortJob {
             file_size,
             delimiter,
             has_header,
-            header_renames,
+            crate::FrozenHeaderEdits::from_headers(header_renames),
             cell_edits,
             spec,
             destination,
@@ -730,7 +732,7 @@ impl SortJob {
         file_size: u64,
         delimiter: u8,
         has_header: bool,
-        header_renames: BTreeMap<usize, Vec<u8>>,
+        header_edits: crate::FrozenHeaderEdits,
         cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
         spec: impl Into<SortPlan>,
         destination: PathBuf,
@@ -746,7 +748,7 @@ impl SortJob {
         let requested_workers = resolve_worker_count(threads)?;
         let spec = spec.into();
         spec.validate()?;
-        validate_overlays(has_header, &header_renames, &cell_edits, config)?;
+        validate_overlays(has_header, &header_edits, &cell_edits, config)?;
 
         let mut source = File::open(&source_path).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
@@ -781,7 +783,7 @@ impl SortJob {
                     &source_stamp,
                     delimiter,
                     has_header,
-                    header_renames,
+                    header_edits,
                     cell_edits,
                     spec,
                     destination,
@@ -921,6 +923,25 @@ impl Session {
         destination: impl AsRef<Path>,
         options: SortOptions<'_>,
     ) -> Result<SortJob, QuarryError> {
+        self.start_create_sorted_working_copy_with_frozen_header_edits(
+            crate::FrozenHeaderEdits::from_headers(header_renames),
+            cell_edits,
+            spec,
+            destination,
+            options,
+        )
+    }
+
+    /// Create a sorted working copy preserving all frozen header band rows (preamble + column
+    /// header row) with their unsaved edits applied while sorting only data rows.
+    pub fn start_create_sorted_working_copy_with_frozen_header_edits(
+        &self,
+        frozen_headers: crate::FrozenHeaderEdits,
+        cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
+        spec: impl Into<SortPlan>,
+        destination: impl AsRef<Path>,
+        options: SortOptions<'_>,
+    ) -> Result<SortJob, QuarryError> {
         let run_memory_bytes = match options.memory_budget_bytes {
             Some(0) => {
                 return Err(QuarryError::InvalidOption(
@@ -946,7 +967,7 @@ impl Session {
             self.file_size,
             self.dialect.delimiter,
             self.dialect.has_header,
-            header_renames,
+            frozen_headers,
             cell_edits,
             spec,
             destination.as_ref().to_path_buf(),
@@ -954,6 +975,7 @@ impl Session {
             SortConfig {
                 encoding: self.encoding,
                 run_memory_bytes,
+                header_offset_rows: self.dialect.header_offset_rows,
                 ..DEFAULT_SORT_CONFIG
             },
             options.temporary_directory.map(Path::to_path_buf),
@@ -967,16 +989,26 @@ impl Session {
 
 fn validate_overlays(
     has_header: bool,
-    header_renames: &BTreeMap<usize, Vec<u8>>,
+    header_edits: &crate::FrozenHeaderEdits,
     cell_edits: &BTreeMap<(u64, usize), Vec<u8>>,
     config: SortConfig,
 ) -> Result<(), QuarryError> {
-    if !has_header && !header_renames.is_empty() {
+    if !has_header && !header_edits.headers.is_empty() {
         return Err(QuarryError::InvalidOption(
             "header renames require a header row",
         ));
     }
-    let data_start = u64::from(has_header);
+    let header_offset = config.header_offset_rows as u64;
+    if header_edits
+        .preamble
+        .last_key_value()
+        .is_some_and(|((row, _), _)| *row >= header_offset)
+    {
+        return Err(QuarryError::InvalidOption(
+            "preamble edits must target preamble rows",
+        ));
+    }
+    let data_start = header_offset.saturating_add(u64::from(has_header));
     if cell_edits
         .first_key_value()
         .is_some_and(|((row, _), _)| *row < data_start)
@@ -985,8 +1017,10 @@ fn validate_overlays(
             "cell edits must target data rows",
         ));
     }
-    if header_renames
+    if header_edits
+        .headers
         .values()
+        .chain(header_edits.preamble.values())
         .chain(cell_edits.values())
         .any(|value| value.len() > config.max_record_bytes)
     {
@@ -1676,7 +1710,7 @@ fn run_sort(
     source_stamp: &SourceStamp,
     delimiter: u8,
     has_header: bool,
-    header_renames: BTreeMap<usize, Vec<u8>>,
+    header_edits: crate::FrozenHeaderEdits,
     cell_edits: BTreeMap<(u64, usize), Vec<u8>>,
     spec: SortPlan,
     destination: PathBuf,
@@ -1713,28 +1747,29 @@ fn run_sort(
             records
         }
     };
+    let preamble_extra: u64 = header_edits.preamble.values().fold(0_u64, |sum, v| {
+        sum.saturating_add((v.len() as u64).saturating_mul(2).saturating_add(4))
+    });
     let output_bytes = estimate_edited_output_bytes(
         shared.total_bytes,
         records,
-        &header_renames,
+        &header_edits.headers,
         &cell_edits,
         None,
         None,
-    );
+    )
+    .saturating_add(preamble_extra);
     let output_bytes = if config.encoding == Encoding::Utf8 {
         output_bytes
     } else {
         output_bytes.saturating_mul(3)
     };
+    let data_start = (config.header_offset_rows as u64).saturating_add(u64::from(has_header));
     let temporary_directory = temporary_directory.unwrap_or_else(|| output_parent(&destination));
     check_operation_storage(
         temporary_directory,
         &destination,
-        estimate_sort_plan_temporary_bytes(
-            output_bytes,
-            records.saturating_sub(u64::from(has_header)),
-            &spec,
-        ),
+        estimate_sort_plan_temporary_bytes(output_bytes, records.saturating_sub(data_start), &spec),
         output_bytes,
     )?;
     let workspace = Arc::new(parallel::LazyRunWorkspace::new(
@@ -1747,7 +1782,7 @@ fn run_sort(
         source_stamp,
         delimiter,
         has_header,
-        Arc::new(header_renames),
+        Arc::new(header_edits),
         Arc::new(cell_edits),
         Arc::new(spec),
         &mut output,
@@ -1818,7 +1853,7 @@ fn run_sort_inner(
     source_stamp: &SourceStamp,
     delimiter: u8,
     has_header: bool,
-    header_renames: Arc<BTreeMap<usize, Vec<u8>>>,
+    header_edits: Arc<crate::FrozenHeaderEdits>,
     cell_edits: Arc<BTreeMap<(u64, usize), Vec<u8>>>,
     spec: Arc<SortPlan>,
     output: &mut ExportTarget,
@@ -1843,7 +1878,7 @@ fn run_sort_inner(
         shared.total_bytes,
         delimiter,
         has_header,
-        header_renames,
+        header_edits,
         cell_edits,
         parallel::AdaptiveRunOrder::MultiSort(Arc::clone(&spec)),
         bom_present,
@@ -1895,12 +1930,16 @@ fn run_sort_inner(
     let mut bytes_written = parallel::write_output_header_and_bom(
         output,
         bom_present,
-        scan.header.as_deref(),
+        &scan.frozen_headers,
         &mut index,
         shared,
     )?;
 
-    let first_record_prefix_bytes = if has_header { 0 } else { bytes_written };
+    let first_record_prefix_bytes = if scan.frozen_headers.is_empty() {
+        bytes_written
+    } else {
+        0
+    };
     let (rows_written, data_bytes, verification) = if in_memory_fast_path {
         let Some(result) = parallel::write_in_memory_runs_to_output(
             &scan.in_memory_runs,
@@ -2357,6 +2396,7 @@ mod tests {
                 header_mode,
                 sample_bytes: 64,
                 bootstrap_limit: 1024 * 1024,
+                header_offset_rows: 0,
             },
         )
         .unwrap()
@@ -2680,6 +2720,7 @@ mod tests {
             run_memory_bytes: 40,
             merge_fan_in: 2,
             encoding: Encoding::Utf8,
+            header_offset_rows: 0,
         }
     }
 
@@ -3636,6 +3677,7 @@ mod tests {
                 run_memory_bytes: 1,
                 merge_fan_in: 2,
                 encoding: Encoding::Utf8,
+                header_offset_rows: 0,
             },
         );
 
@@ -3677,7 +3719,7 @@ mod tests {
             &source_session.source_stamp,
             b',',
             true,
-            BTreeMap::new(),
+            crate::FrozenHeaderEdits::default(),
             BTreeMap::new(),
             SortPlan::from(SortSpec {
                 mode: SortMode::Text,
@@ -4191,6 +4233,7 @@ mod tests {
                     chunk_bytes: 2,
                     run_memory_bytes: 4096,
                     merge_fan_in: 2,
+                    header_offset_rows: 0,
                 },
             );
             assert!(matches!(
@@ -4250,6 +4293,7 @@ mod tests {
                         run_memory_bytes: 4096,
                         merge_fan_in: 2,
                         encoding,
+                        header_offset_rows: 0,
                     },
                 );
                 let result = job.wait();
@@ -4354,7 +4398,7 @@ mod tests {
                 source_session.file_size,
                 source_session.dialect.delimiter,
                 source_session.dialect.has_header,
-                BTreeMap::new(),
+                crate::FrozenHeaderEdits::default(),
                 edits.clone(),
                 plan.clone(),
                 destination.clone(),
@@ -4512,7 +4556,7 @@ mod tests {
                     source_session.file_size,
                     source_session.dialect.delimiter,
                     source_session.dialect.has_header,
-                    BTreeMap::new(),
+                    crate::FrozenHeaderEdits::default(),
                     edits.clone(),
                     plan.clone(),
                     destination.clone(),
@@ -4585,7 +4629,7 @@ mod tests {
                 source_session.file_size,
                 source_session.dialect.delimiter,
                 source_session.dialect.has_header,
-                BTreeMap::new(),
+                crate::FrozenHeaderEdits::default(),
                 BTreeMap::new(),
                 number_spec(SortDirection::Ascending),
                 destination.clone(),
@@ -4751,7 +4795,7 @@ mod tests {
             s.file_size,
             s.dialect.delimiter,
             s.dialect.has_header,
-            BTreeMap::new(),
+            crate::FrozenHeaderEdits::default(),
             BTreeMap::new(),
             number_spec(SortDirection::Ascending),
             d1.clone(),
@@ -4773,7 +4817,7 @@ mod tests {
             s.file_size,
             s.dialect.delimiter,
             s.dialect.has_header,
-            BTreeMap::new(),
+            crate::FrozenHeaderEdits::default(),
             BTreeMap::new(),
             number_spec(SortDirection::Ascending),
             d2.clone(),
@@ -4795,7 +4839,7 @@ mod tests {
             s.file_size,
             s.dialect.delimiter,
             s.dialect.has_header,
-            BTreeMap::new(),
+            crate::FrozenHeaderEdits::default(),
             BTreeMap::new(),
             number_spec(SortDirection::Ascending),
             d3.clone(),
@@ -4851,7 +4895,7 @@ mod tests {
             s.file_size,
             s.dialect.delimiter,
             s.dialect.has_header,
-            BTreeMap::new(),
+            crate::FrozenHeaderEdits::default(),
             BTreeMap::new(),
             SortSpec {
                 column: 0,
@@ -4959,7 +5003,7 @@ mod tests {
             s.file_size,
             s.dialect.delimiter,
             s.dialect.has_header,
-            BTreeMap::new(),
+            crate::FrozenHeaderEdits::default(),
             edits,
             SortSpec {
                 column: 0,
@@ -5026,7 +5070,7 @@ mod tests {
                 s.file_size,
                 s.dialect.delimiter,
                 s.dialect.has_header,
-                BTreeMap::new(),
+                crate::FrozenHeaderEdits::default(),
                 BTreeMap::new(),
                 SortSpec {
                     column: 0,
@@ -5272,7 +5316,7 @@ mod tests {
             sd.file_size,
             sd.dialect.delimiter,
             sd.dialect.has_header,
-            Arc::new(BTreeMap::new()),
+            Arc::new(crate::FrozenHeaderEdits::default()),
             Arc::new(BTreeMap::new()),
             parallel::AdaptiveRunOrder::MultiSort(Arc::new(SortPlan::from(spec))),
             false,

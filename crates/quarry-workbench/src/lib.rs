@@ -11,6 +11,7 @@ pub mod navigation;
 pub mod palette;
 pub mod resource_hud;
 pub mod selection;
+pub mod semantic_tint;
 pub mod smart_copy;
 pub mod storage_prefs;
 pub mod tab;
@@ -64,11 +65,11 @@ pub use workflows::{
 };
 
 pub use document::{
-    ActiveFilterRead, CapturedDocument, CellEdit, DEFAULT_LIVE_FILTER_MAX_BYTES, Document,
-    DocumentLease, DocumentProbe, FilterReadWindow, FilterResultTag, HeaderEdit,
-    LIVE_WATCH_READ_ONLY_REASON, MaterializationPreparation, MaterializedWorkingCopy,
-    StructuralJob, StructuralProgressDisplay, ViewportReadPlan, WATCH_REPAINT_THROTTLE,
-    footer_range_text, materialization_progress, sort_progress,
+    ActiveFilterRead, CapturedDocument, CellEdit, ColumnTransformKind,
+    DEFAULT_LIVE_FILTER_MAX_BYTES, Document, DocumentLease, DocumentProbe, FilterReadWindow,
+    FilterResultTag, HeaderEdit, LIVE_WATCH_READ_ONLY_REASON, MaterializationPreparation,
+    MaterializedWorkingCopy, StructuralJob, StructuralProgressDisplay, ViewportReadPlan,
+    WATCH_REPAINT_THROTTLE, footer_range_text, materialization_progress, sort_progress,
 };
 pub use history::{
     EditHistory, EditTarget, MAX_EDIT_HISTORY_BYTES, MAX_EDIT_HISTORY_ENTRIES, SharedCellEdits,
@@ -80,8 +81,13 @@ pub use resource_hud::{
     VolumeSpaceSample, sample_resource_hud,
 };
 pub use selection::{
-    CellCoord, ColumnView, CursorSelectionMode, GridCursor, GridSelection, RowSelection,
-    SelectionModifiers, select_column, selected_split_column, validated_column_selection,
+    CellCoord, ColumnView, CursorSelectionMode, GridCursor, GridSelection, MAX_PINNED_COLUMNS,
+    MAX_VISIBLE_COLUMNS_BUDGET, RowSelection, SelectionModifiers, select_column,
+    selected_split_column, validated_column_selection,
+};
+pub use semantic_tint::{
+    DEFAULT_SEMANTIC_CACHE_CAP, MAX_SEMANTIC_CLASSIFY_BYTES, SemanticClass, SemanticTintCache,
+    SemanticTintPreferences, classify_cell,
 };
 pub use smart_copy::{
     COPY_STREAM_CHUNK_ROWS, DisplayCellCoord, DisplayCellRange, SMART_COPY_SYNC_MAX_BYTES,
@@ -768,12 +774,7 @@ pub fn headers_for(session: &Session, columns: &[usize]) -> Vec<String> {
 }
 
 pub fn column_name(session: &Session, column: usize) -> String {
-    if session.dialect.has_header
-        && let Some(field) = session
-            .section_header_row()
-            .or_else(|| session.first_rows.first())
-            .and_then(|row| row.fields.get(column))
-    {
+    if let Some(field) = session.header_row().and_then(|row| row.fields.get(column)) {
         return field_text(field);
     }
     format!("Column {}", column + 1)

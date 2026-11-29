@@ -147,15 +147,22 @@ use menus::{
     CombineFiles, CopyAsCsv, CopyAsJson, CopyAsMarkdown, CopyAsSqlIn, CopyAsTsv, CopySelection,
     DeleteSelectedColumns, DeleteSelectedRows, DiscardChanges, EditCell, ExportFiltered,
     FindDuplicates, FindNext, FindPrevious, FindText, GoToRowOrColumn, InsertColumns, InsertRows,
-    InspectFile, JoinFiles, MoveColumns, MoveTabToNewWindow, NewWindow, NextBookmark, NextTab,
-    OpenCommandPalette, OpenContextMenu, OpenFile, OpenIso88591, OpenSection, OpenUtf8,
-    OpenUtf16Be, OpenUtf16Le, OpenWindows1252, PauseResumeIndexing, PreviousBookmark, PreviousTab,
-    QUARRY_KEY_CONTEXT, QuitApp, RedoEdit, ReloadFromDisk, RenameHeader, ReplaceText, SaveAsFile,
-    SaveAsUtf8, SaveFile, ShowAllWhitespace, SortRows, SplitColumn, TemporaryStorage, ThemeDark,
-    ThemeLight, ThemeOmarchy, ThemeSystem, ToggleBookmark, ToggleBookmarks, ToggleCellInspector,
-    ToggleColumns, ToggleFilters, ToggleLiveWatch, ToggleQueryBar, ToggleVimMotions,
-    ToggleWordWrap, UndoEdit, VerifySectionBoundary, bind_shortcuts, encoding_label, install_menus,
+    InspectFile, JoinFiles, MenuCheckState, MoveColumns, MoveTabToNewWindow, NewWindow,
+    NextBookmark, NextTab, OpenCommandPalette, OpenContextMenu, OpenFile, OpenIso88591,
+    OpenSection, OpenUtf8, OpenUtf16Be, OpenUtf16Le, OpenWindows1252, PauseResumeIndexing,
+    PinSelectedColumn, PreviousBookmark, PreviousTab, QUARRY_KEY_CONTEXT, QuitApp, RedoEdit,
+    ReloadFromDisk, RenameHeader, ReplaceText, SaveAsFile, SaveAsUtf8, SaveFile, ShowAllWhitespace,
+    SortRows, SplitColumn, TemporaryStorage, ThemeDark, ThemeLight, ThemeOmarchy, ThemeSystem,
+    ToggleBookmark, ToggleBookmarks, ToggleCellInspector, ToggleColumns, ToggleFilters,
+    ToggleFocusMode, ToggleLiveWatch, ToggleQueryBar, ToggleSemanticTinting, ToggleVimMotions,
+    ToggleWordWrap, UndoEdit, UnpinAllColumns, UnpinSelectedColumn, VerifySectionBoundary,
+    bind_shortcuts, encoding_label, install_menus, sync_menus,
 };
+
+/// Compact column header row height in Focus Mode so data viewport height stays >= 95%
+/// of drawable content height even at minimum window size (`860 x 540`: `(540 - 26) / 540 = 95.19%`).
+const FOCUS_MODE_HEADER_ROW_HEIGHT_PX: f32 = 26.0;
+const FROZEN_PREAMBLE_ROW_HEIGHT_PX: f32 = 24.0;
 use panels::{PanelEvent, Panels, Tool};
 use query_bar::{QueryBar, QueryBarEvent};
 use workbench::{
@@ -185,11 +192,14 @@ pub struct QuarryWindow {
     last_synced_doc: Option<(DocumentId, u64)>,
     last_headers: Vec<String>,
     last_shown_columns: Vec<usize>,
+    last_pinned_columns: Vec<usize>,
     last_row_gutter_anchor: Option<u64>,
     last_word_wrap_active: bool,
     last_word_wrap_auto_disabled_doc: Option<(DocumentId, u64)>,
     last_live_watch_rows: Option<(DocumentId, u64)>,
     last_live_watch_tail_follow: bool,
+    focus_mode: bool,
+    last_menu_state: MenuCheckState,
     confirming: bool,
     editing: bool,
     editor_status: Option<Entity<CellEditStatus>>,
@@ -283,6 +293,21 @@ impl QuarryWindow {
                 {
                     apply_resolved_theme(&resolved, cx);
                     cx.refresh_windows();
+                }
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.sync_app_menus_force(cx);
+                }
+            }),
+            cx.observe(&table, |this, _, cx| {
+                if this
+                    .controller
+                    .read(cx)
+                    .active_document(this.window_id)
+                    .is_some_and(|doc| doc.preamble_row_count() > 0)
+                {
+                    cx.notify();
                 }
             }),
             cx.observe_in(&controller, window, |this, _, window, cx| {
@@ -604,6 +629,21 @@ impl QuarryWindow {
                             cx.notify();
                         });
                     }
+                    PanelEvent::ResetColumns => {
+                        this.controller.update(cx, |controller, cx| {
+                            controller.reset_active_columns(this.window_id, cx);
+                        });
+                        this.table.update(cx, |table, cx| {
+                            table.refresh(cx);
+                            cx.notify();
+                        });
+                    }
+                    PanelEvent::TogglePinColumn(source_col, pinned) => {
+                        this.set_column_pinned(*source_col, *pinned, cx);
+                    }
+                    PanelEvent::UnpinAllColumns => {
+                        this.unpin_all_columns_action(&UnpinAllColumns, window, cx);
+                    }
                     PanelEvent::AutoFit => this.table.update(cx, |table, cx| {
                         table.delegate_mut().auto_fit(cx);
                         table.refresh(cx);
@@ -740,11 +780,14 @@ impl QuarryWindow {
             last_synced_doc: None,
             last_headers: Vec::new(),
             last_shown_columns: Vec::new(),
+            last_pinned_columns: Vec::new(),
             last_row_gutter_anchor: None,
             last_word_wrap_active: false,
             last_word_wrap_auto_disabled_doc: None,
             last_live_watch_rows: None,
             last_live_watch_tail_follow: false,
+            focus_mode: false,
+            last_menu_state: MenuCheckState::default(),
             confirming: false,
             editing: false,
             editor_status: None,
@@ -774,6 +817,49 @@ impl QuarryWindow {
 
     fn snapshot(&self, cx: &App) -> Option<DocumentSnapshot> {
         self.controller.read(cx).active_snapshot(self.window_id)
+    }
+
+    fn current_menu_state(&self, cx: &App) -> MenuCheckState {
+        let controller = self.controller.read(cx);
+        MenuCheckState {
+            focus_mode: self.focus_mode,
+            semantic_tinting: controller.semantic_tinting_enabled(),
+            show_all_whitespace: controller.show_all_whitespace(),
+            word_wrap: controller.effective_word_wrap(self.window_id).is_active(),
+            vim_motions: controller.vim_motions_enabled(),
+        }
+    }
+
+    fn sync_app_menus(&mut self, cx: &mut Context<Self>) {
+        let state = self.current_menu_state(cx);
+        if state == self.last_menu_state {
+            return;
+        }
+        self.apply_menu_state(state, cx);
+    }
+
+    fn sync_app_menus_force(&mut self, cx: &mut Context<Self>) {
+        let state = self.current_menu_state(cx);
+        self.apply_menu_state(state, cx);
+    }
+
+    fn apply_menu_state(&mut self, state: MenuCheckState, cx: &mut Context<Self>) {
+        self.last_menu_state = state;
+        sync_menus(state, cx);
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.menu_bar.update(cx, |bar, cx| bar.reload(cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_focus_mode(&self) -> bool {
+        self.focus_mode
+    }
+
+    #[cfg(test)]
+    pub(crate) fn menu_check_state_for_test(&self, cx: &App) -> MenuCheckState {
+        self.current_menu_state(cx)
     }
 
     fn command_enabled(&self, command: CommandId, cx: &App) -> bool {
@@ -824,6 +910,7 @@ impl QuarryWindow {
             let schema_changed = doc_changed
                 || self.last_headers != info.headers
                 || self.last_shown_columns != info.shown_columns
+                || self.last_pinned_columns != info.pinned_columns
                 || self.last_row_gutter_anchor != row_gutter_anchor;
             window.set_window_title(&format!(
                 "{}{} · Quarry",
@@ -838,6 +925,7 @@ impl QuarryWindow {
                 self.last_synced_doc = Some(doc_key);
                 self.last_headers = info.headers.clone();
                 self.last_shown_columns = info.shown_columns.clone();
+                self.last_pinned_columns = info.pinned_columns.clone();
                 self.last_row_gutter_anchor = row_gutter_anchor;
                 self.last_word_wrap_active = info.word_wrap.is_active();
                 if doc_changed {
@@ -1066,6 +1154,7 @@ impl QuarryWindow {
                 self.last_synced_doc = None;
                 self.last_headers.clear();
                 self.last_shown_columns.clear();
+                self.last_pinned_columns.clear();
                 self.last_row_gutter_anchor = None;
                 self.panels
                     .update(cx, |panels, cx| panels.clear_document(window, cx));
@@ -1084,6 +1173,7 @@ impl QuarryWindow {
             }
             window.set_window_title("Quarry");
         }
+        self.sync_app_menus(cx);
         let pending_reveal = self.controller.update(cx, |controller, _| {
             controller.take_pending_reveal_cell(self.window_id)
         });
@@ -2107,6 +2197,149 @@ impl QuarryWindow {
         focus_input.update(cx, |input, cx| input.focus(window, cx));
     }
 
+    fn show_preamble_edit_dialog(
+        &mut self,
+        preamble_row: u64,
+        source_col: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing || self.confirming {
+            return;
+        }
+        let (doc_id, editable, current_value) = {
+            let controller = self.controller.read(cx);
+            let Some(doc_id) = controller.scheduler().active_document(self.window_id) else {
+                return;
+            };
+            let Some(doc) = controller.active_document(self.window_id) else {
+                return;
+            };
+            let current = doc
+                .preamble_cell_bytes(preamble_row, source_col)
+                .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                .unwrap_or_default();
+            (
+                doc_id,
+                doc.preamble_cell_is_editable(preamble_row, source_col),
+                current,
+            )
+        };
+        if !editable {
+            self.set_message(
+                AppMessage::warning("Header band editing is unavailable for this cell."),
+                cx,
+            );
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(current_value));
+        self.set_editing(true, cx);
+        let focus_input = input.clone();
+        let apply = cx.weak_entity();
+        let close = cx.weak_entity();
+        let status = cx.new(|_| CellEditStatus::default());
+        let anchor = operations::DialogAnchor::new(cx);
+        self.table.focus_handle(cx).focus(window, cx);
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let input_value = input.clone();
+            let input_view = input.clone();
+            let apply = apply.clone();
+            let close = close.clone();
+            let error = status.read(cx).error.clone();
+            let apply_status = status.clone();
+            let anchor_el = anchor.clone();
+            let anchor_cancel = anchor.clone();
+            let anchor_ok = anchor.clone();
+            dialog
+                .title(format!(
+                    "Edit frozen header row H{}, column {}",
+                    preamble_row + 1,
+                    source_col + 1
+                ))
+                .w(px(420.))
+                .overlay_closable(false)
+                .close_button(true)
+                .keyboard(true)
+                .footer(
+                    div()
+                        .relative()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(anchor_el.element())
+                        .child(
+                            Button::new("cancel-preamble-edit")
+                                .label("Cancel")
+                                .small()
+                                .on_click(move |_, window, cx| anchor_cancel.cancel(window, cx)),
+                        )
+                        .child(
+                            Button::new("apply-preamble-edit")
+                                .label("Apply")
+                                .primary()
+                                .small()
+                                .on_click(move |_, window, cx| anchor_ok.confirm(window, cx)),
+                        ),
+                )
+                .content(move |content, _, cx| {
+                    content
+                        .child(Input::new(&input_view).aria_label("Frozen header cell value"))
+                        .when_some(error.clone(), |content, error| {
+                            content.child(
+                                div()
+                                    .id("preamble-edit-error")
+                                    .role(Role::Alert)
+                                    .text_color(cx.theme().danger)
+                                    .child(error),
+                            )
+                        })
+                })
+                .on_ok(move |_, window, cx| {
+                    let value = input_value.read(cx).value().to_string();
+                    let outcome = apply.update(cx, |this, cx| {
+                        this.controller.update(cx, |controller, cx| {
+                            controller.edit_preamble_cell_active(
+                                this.window_id,
+                                doc_id,
+                                preamble_row,
+                                source_col,
+                                value,
+                                cx,
+                            )
+                        })
+                    });
+                    match outcome {
+                        Ok(Ok(())) => true,
+                        Ok(Err(err)) => {
+                            apply_status.update(cx, |status, cx| {
+                                status.error = Some(err);
+                                cx.notify();
+                            });
+                            window.refresh();
+                            false
+                        }
+                        Err(_) => true,
+                    }
+                })
+                .on_close(move |_, window, cx| {
+                    let _ = close.update(cx, |this, cx| {
+                        this.set_editing(false, cx);
+                        let table_focus = this
+                            .snapshot(cx)
+                            .is_some()
+                            .then(|| this.table.focus_handle(cx));
+                        window.defer(cx, move |window, cx| {
+                            if let Some(table_focus) = table_focus {
+                                table_focus.focus(window, cx);
+                            }
+                        });
+                        cx.notify();
+                    });
+                })
+        });
+        focus_input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
     fn new_window_action(&mut self, _: &NewWindow, _: &mut Window, cx: &mut Context<Self>) {
         open_quarry_window(self.controller.clone(), Vec::new(), None, cx);
     }
@@ -2548,6 +2781,7 @@ impl QuarryWindow {
         if let Some(warning) = warning {
             self.set_message(AppMessage::warning(warning), cx);
         }
+        self.sync_app_menus(cx);
         self.table.update(cx, |table, cx| {
             table.delegate_mut().clear_wrap_cache();
             cx.notify();
@@ -2570,6 +2804,7 @@ impl QuarryWindow {
         } else if let Some(notice) = outcome.status_notice {
             self.set_message(AppMessage::status(notice), cx);
         }
+        self.sync_app_menus(cx);
         self.table.update(cx, |table, cx| {
             table.delegate_mut().clear_wrap_cache();
             table.scroll_to_row(top_row, cx);
@@ -2601,7 +2836,170 @@ impl QuarryWindow {
                 cx,
             );
         }
+        self.sync_app_menus(cx);
         cx.notify();
+    }
+
+    fn toggle_semantic_tinting_action(
+        &mut self,
+        _: &ToggleSemanticTinting,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (enabled, warning) = self.controller.update(cx, |controller, cx| {
+            controller.toggle_semantic_tinting(self.window_id, cx)
+        });
+        if let Some(warning) = warning {
+            self.set_message(AppMessage::warning(warning), cx);
+        } else {
+            self.set_message(
+                AppMessage::status(if enabled {
+                    "Semantic value tinting enabled."
+                } else {
+                    "Semantic value tinting disabled."
+                }),
+                cx,
+            );
+        }
+        self.sync_app_menus(cx);
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().clear_semantic_cache();
+            cx.notify();
+        });
+    }
+
+    fn toggle_focus_mode_action(
+        &mut self,
+        _: &ToggleFocusMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_mode = !self.focus_mode;
+        if self.focus_mode {
+            self.panels
+                .update(cx, |panels, cx| panels.close(window, cx));
+            self.close_grid_context_menu(cx);
+        }
+        let announcement = if self.focus_mode {
+            #[cfg(target_os = "macos")]
+            {
+                "Focus Mode on — press Cmd+Shift+Enter or F11 to exit.".to_owned()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                "Focus Mode on — press Ctrl+Shift+Enter or F11 to exit.".to_owned()
+            }
+        } else {
+            "Focus Mode off.".to_owned()
+        };
+        let win_id = self.window_id;
+        self.controller.update(cx, |controller, cx| {
+            controller.push_hud_announcement(win_id, announcement, false, cx);
+        });
+        self.sync_app_menus(cx);
+        self.restore_grid_focus(window, cx);
+        cx.notify();
+    }
+
+    fn resolve_target_column_for_pin(&self, cx: &App) -> Option<usize> {
+        let controller = self.controller.read(cx);
+        let doc = controller.active_document(self.window_id)?;
+        doc.active_or_selected_column().or_else(|| {
+            self.table
+                .read(cx)
+                .selected_cell()
+                .and_then(|(_, col)| self.table.read(cx).delegate().source_column_at(col, cx))
+        })
+    }
+
+    fn set_column_pinned(&mut self, source_col: usize, pinned: bool, cx: &mut Context<Self>) {
+        let col_name = self
+            .controller
+            .read(cx)
+            .active_document(self.window_id)
+            .map(|doc| doc.column_name(source_col))
+            .unwrap_or_else(|| format!("Column {}", source_col + 1));
+        let res = self.controller.update(cx, |controller, cx| {
+            controller.set_column_pinned_active(self.window_id, source_col, pinned, cx)
+        });
+        match res {
+            Ok(true) => {
+                if let Some(info) = self.snapshot(cx) {
+                    self.last_pinned_columns = info.pinned_columns;
+                    self.last_shown_columns = info.shown_columns;
+                }
+                self.table.update(cx, |table, cx| {
+                    table.refresh(cx);
+                    cx.notify();
+                });
+                self.set_message(
+                    AppMessage::status(if pinned {
+                        format!("Pinned column \"{col_name}\" left.")
+                    } else {
+                        format!("Unpinned column \"{col_name}\".")
+                    }),
+                    cx,
+                );
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.set_message(AppMessage::warning(error), cx);
+            }
+        }
+    }
+
+    fn pin_selected_column_action(
+        &mut self,
+        _: &PinSelectedColumn,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(source_col) = self.resolve_target_column_for_pin(cx) {
+            self.set_column_pinned(source_col, true, cx);
+        } else {
+            self.set_message(AppMessage::warning("Select a column or cell first."), cx);
+        }
+    }
+
+    fn unpin_selected_column_action(
+        &mut self,
+        _: &UnpinSelectedColumn,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(source_col) = self.resolve_target_column_for_pin(cx) {
+            self.set_column_pinned(source_col, false, cx);
+        } else {
+            self.set_message(AppMessage::warning("Select a pinned column first."), cx);
+        }
+    }
+
+    fn unpin_all_columns_action(
+        &mut self,
+        _: &UnpinAllColumns,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let res = self.controller.update(cx, |controller, cx| {
+            controller.unpin_all_columns_active(self.window_id, cx)
+        });
+        match res {
+            Ok(true) => {
+                if let Some(info) = self.snapshot(cx) {
+                    self.last_pinned_columns = info.pinned_columns;
+                    self.last_shown_columns = info.shown_columns;
+                }
+                self.table.update(cx, |table, cx| {
+                    table.refresh(cx);
+                    cx.notify();
+                });
+                self.set_message(AppMessage::status("Unpinned all columns."), cx);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.set_message(AppMessage::warning(error), cx);
+            }
+        }
     }
 
     fn open_command_palette_action(
@@ -3317,6 +3715,21 @@ impl QuarryWindow {
             CommandId::ShowAllWhitespace => {
                 self.toggle_whitespace_action(&ShowAllWhitespace, window, cx);
             }
+            CommandId::ToggleSemanticTinting => {
+                self.toggle_semantic_tinting_action(&ToggleSemanticTinting, window, cx);
+            }
+            CommandId::ToggleFocusMode => {
+                self.toggle_focus_mode_action(&ToggleFocusMode, window, cx);
+            }
+            CommandId::PinSelectedColumn => {
+                self.pin_selected_column_action(&PinSelectedColumn, window, cx);
+            }
+            CommandId::UnpinSelectedColumn => {
+                self.unpin_selected_column_action(&UnpinSelectedColumn, window, cx);
+            }
+            CommandId::UnpinAllColumns => {
+                self.unpin_all_columns_action(&UnpinAllColumns, window, cx);
+            }
             CommandId::ToggleBookmark => {
                 self.toggle_bookmark_action(&ToggleBookmark, window, cx);
             }
@@ -3634,7 +4047,15 @@ impl QuarryWindow {
         self.controller.update(cx, |controller, cx| {
             controller.ensure_column_selected_for_context_menu(self.window_id, source_col, cx);
         });
-        let Some((can_insert_col, can_rename, can_structural, selected_count, total_columns)) = ({
+        let Some((
+            can_insert_col,
+            can_rename,
+            can_structural,
+            selected_count,
+            total_columns,
+            is_pinned,
+            pinned_count,
+        )) = ({
             let controller = self.controller.read(cx);
             controller.active_document(self.window_id).map(|doc| {
                 let structural_ok = doc.structural_edit_disabled_reason().is_none()
@@ -3646,9 +4067,12 @@ impl QuarryWindow {
                     structural_ok,
                     doc.selected_columns.len(),
                     doc.known_width(),
+                    doc.columns.is_pinned(source_col),
+                    doc.columns.pinned_count(),
                 )
             })
-        }) else {
+        })
+        else {
             return;
         };
 
@@ -3657,6 +4081,8 @@ impl QuarryWindow {
             let w_before = weak.clone();
             let w_after = weak.clone();
             let w_rename = weak.clone();
+            let w_pin = weak.clone();
+            let w_unpin_all = weak.clone();
             let w_clean = weak.clone();
             let w_split = weak.clone();
             let w_combine = weak.clone();
@@ -3667,112 +4093,145 @@ impl QuarryWindow {
             let before_pos = (source_col as u64).saturating_add(1);
             let after_pos = (source_col as u64).saturating_add(2);
 
-            menu.item(
-                PopupMenuItem::new("Insert Columns Before…")
-                    .disabled(!can_insert_col)
+            let menu = menu
+                .item(
+                    PopupMenuItem::new("Insert Columns Before…")
+                        .disabled(!can_insert_col)
+                        .on_click(move |_, window, cx| {
+                            let _ = w_before.update(cx, |this, cx| {
+                                this.close_grid_context_menu(cx);
+                                this.open_insert_columns_at(before_pos, window, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Insert Columns After…")
+                        .disabled(!can_insert_col)
+                        .on_click(move |_, window, cx| {
+                            let _ = w_after.update(cx, |this, cx| {
+                                this.close_grid_context_menu(cx);
+                                this.open_insert_columns_at(after_pos, window, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Rename Column Header…")
+                        .disabled(!can_rename)
+                        .on_click(move |_, window, cx| {
+                            let _ = w_rename.update(cx, |this, cx| {
+                                this.close_grid_context_menu(cx);
+                                this.show_header_rename_dialog(Some(source_col), window, cx);
+                            });
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(if is_pinned {
+                        "Unpin Column"
+                    } else {
+                        "Pin Column Left"
+                    })
+                    .disabled(!is_pinned && pinned_count >= quarry_workbench::MAX_PINNED_COLUMNS)
                     .on_click(move |_, window, cx| {
-                        let _ = w_before.update(cx, |this, cx| {
-                            this.close_grid_context_menu(cx);
-                            this.open_insert_columns_at(before_pos, window, cx);
-                        });
-                    }),
-            )
-            .item(
-                PopupMenuItem::new("Insert Columns After…")
-                    .disabled(!can_insert_col)
-                    .on_click(move |_, window, cx| {
-                        let _ = w_after.update(cx, |this, cx| {
-                            this.close_grid_context_menu(cx);
-                            this.open_insert_columns_at(after_pos, window, cx);
-                        });
-                    }),
-            )
-            .item(
-                PopupMenuItem::new("Rename Column Header…")
-                    .disabled(!can_rename)
-                    .on_click(move |_, window, cx| {
-                        let _ = w_rename.update(cx, |this, cx| {
-                            this.close_grid_context_menu(cx);
-                            this.show_header_rename_dialog(Some(source_col), window, cx);
-                        });
-                    }),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new("Clean Up Columns…")
-                    .disabled(!(can_structural && selected_count >= 1))
-                    .on_click(move |_, window, cx| {
-                        let _ = w_clean.update(cx, |this, cx| {
-                            this.close_grid_context_menu(cx);
-                            this.cleanup_columns_action(&CleanupColumns, window, cx);
-                        });
-                    }),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new("Split Selected Column…")
-                    .disabled(!(can_structural && selected_count == 1))
-                    .on_click(move |_, window, cx| {
-                        let _ = w_split.update(cx, |this, cx| {
-                            this.close_grid_context_menu(cx);
-                            this.split_column_action(&SplitColumn, window, cx);
-                        });
-                    }),
-            )
-            .item(
-                PopupMenuItem::new("Combine Selected Columns…")
-                    .disabled(!(can_structural && selected_count >= 2))
-                    .on_click(move |_, window, cx| {
-                        let _ = w_combine.update(cx, |this, cx| {
-                            this.close_grid_context_menu(cx);
-                            this.combine_columns_action(&CombineColumns, window, cx);
-                        });
-                    }),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new("Move Selected Columns…")
-                    .disabled(!(can_structural && selected_count >= 1))
-                    .on_click(move |_, window, cx| {
-                        let _ = w_move.update(cx, |this, cx| {
-                            this.close_grid_context_menu(cx);
-                            this.move_columns_action(&MoveColumns, window, cx);
-                        });
-                    }),
-            )
-            .item(
-                PopupMenuItem::new("Delete Selected Columns")
-                    .disabled(
-                        !(can_structural && selected_count >= 1 && selected_count < total_columns),
-                    )
-                    .on_click(move |_, window, cx| {
-                        let _ = w_delete.update(cx, |this, cx| {
+                        let _ = w_pin.update(cx, |this, cx| {
                             this.close_grid_context_menu_and_restore_focus(window, cx);
-                            this.delete_selected_columns_action(&DeleteSelectedColumns, window, cx);
+                            this.set_column_pinned(source_col, !is_pinned, cx);
                         });
                     }),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new("Find Duplicates…")
-                    .disabled(!(can_structural && selected_count >= 1))
-                    .on_click(move |_, window, cx| {
-                        let _ = w_dups.update(cx, |this, cx| {
-                            this.close_grid_context_menu(cx);
-                            this.find_duplicates_action(&FindDuplicates, window, cx);
-                        });
-                    }),
-            )
-            .item(
-                PopupMenuItem::new("Sort Rows…")
-                    .disabled(!(can_structural && selected_count == 1))
-                    .on_click(move |_, window, cx| {
-                        let _ = w_sort.update(cx, |this, cx| {
-                            this.close_grid_context_menu(cx);
-                            this.sort_rows_action(&SortRows, window, cx);
-                        });
-                    }),
-            )
+                )
+                .item(
+                    PopupMenuItem::new("Unpin All Columns")
+                        .disabled(pinned_count == 0)
+                        .on_click(move |_, window, cx| {
+                            let _ = w_unpin_all.update(cx, |this, cx| {
+                                this.close_grid_context_menu_and_restore_focus(window, cx);
+                                this.unpin_all_columns_action(&UnpinAllColumns, window, cx);
+                            });
+                        }),
+                );
+
+            menu.separator()
+                .item(
+                    PopupMenuItem::new("Clean Up Columns…")
+                        .disabled(!(can_structural && selected_count >= 1))
+                        .on_click(move |_, window, cx| {
+                            let _ = w_clean.update(cx, |this, cx| {
+                                this.close_grid_context_menu(cx);
+                                this.cleanup_columns_action(&CleanupColumns, window, cx);
+                            });
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Split Selected Column…")
+                        .disabled(!(can_structural && selected_count == 1))
+                        .on_click(move |_, window, cx| {
+                            let _ = w_split.update(cx, |this, cx| {
+                                this.close_grid_context_menu(cx);
+                                this.split_column_action(&SplitColumn, window, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Combine Selected Columns…")
+                        .disabled(!(can_structural && selected_count >= 2))
+                        .on_click(move |_, window, cx| {
+                            let _ = w_combine.update(cx, |this, cx| {
+                                this.close_grid_context_menu(cx);
+                                this.combine_columns_action(&CombineColumns, window, cx);
+                            });
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Move Selected Columns…")
+                        .disabled(!(can_structural && selected_count >= 1))
+                        .on_click(move |_, window, cx| {
+                            let _ = w_move.update(cx, |this, cx| {
+                                this.close_grid_context_menu(cx);
+                                this.move_columns_action(&MoveColumns, window, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Delete Selected Columns")
+                        .disabled(
+                            !(can_structural
+                                && selected_count >= 1
+                                && selected_count < total_columns),
+                        )
+                        .on_click(move |_, window, cx| {
+                            let _ = w_delete.update(cx, |this, cx| {
+                                this.close_grid_context_menu_and_restore_focus(window, cx);
+                                this.delete_selected_columns_action(
+                                    &DeleteSelectedColumns,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Find Duplicates…")
+                        .disabled(!(can_structural && selected_count >= 1))
+                        .on_click(move |_, window, cx| {
+                            let _ = w_dups.update(cx, |this, cx| {
+                                this.close_grid_context_menu(cx);
+                                this.find_duplicates_action(&FindDuplicates, window, cx);
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Sort Rows…")
+                        .disabled(!(can_structural && selected_count == 1))
+                        .on_click(move |_, window, cx| {
+                            let _ = w_sort.update(cx, |this, cx| {
+                                this.close_grid_context_menu(cx);
+                                this.sort_rows_action(&SortRows, window, cx);
+                            });
+                        }),
+                )
         });
         self.install_grid_context_menu(menu, position, window, cx);
     }
@@ -6049,6 +6508,7 @@ impl QuarryWindow {
         loaded: bool,
         busy: bool,
         show_whitespace: bool,
+        semantic_tinting: bool,
         word_wrap: EffectiveWordWrap,
         live_watch: &LiveWatchUiSnapshot,
         can_undo: bool,
@@ -6221,6 +6681,25 @@ impl QuarryWindow {
                     })),
             )
             .child(
+                Button::new("toggle-semantic-tinting")
+                    .label(if semantic_tinting {
+                        "Tint: On"
+                    } else {
+                        "Tint"
+                    })
+                    .accessibility_label(if semantic_tinting {
+                        "Disable Semantic Value Tinting"
+                    } else {
+                        "Enable Semantic Value Tinting"
+                    })
+                    .tooltip("Toggle subtle semantic value tinting (numbers, booleans, timestamps, NULL)")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_semantic_tinting_action(&ToggleSemanticTinting, window, cx);
+                    })),
+            )
+            .child(
                 Button::new("toggle-word-wrap")
                     .label(word_wrap.toolbar_label())
                     .accessibility_label(word_wrap.accessible_label())
@@ -6229,6 +6708,17 @@ impl QuarryWindow {
                     .small()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_word_wrap_action(&ToggleWordWrap, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("toggle-focus-mode")
+                    .label("Focus")
+                    .accessibility_label("Enter Focus Mode")
+                    .tooltip("Focus Mode — hide chrome for maximum data viewport (F11)")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_focus_mode_action(&ToggleFocusMode, window, cx);
                     })),
             )
             .child(
@@ -6811,6 +7301,189 @@ impl QuarryWindow {
 
         status_bar.child(div().child(tabs_badge)).into_any_element()
     }
+
+    fn render_frozen_preamble_band(
+        &self,
+        info: &DocumentSnapshot,
+        tokens: &quarry_workbench::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if info.preamble_row_count == 0 {
+            return None;
+        }
+        let table = self.table.read(cx);
+        let delegate = table.delegate();
+        let gutter_w = delegate.gutter_width_px(cx);
+        let offset_x = table.horizontal_scroll_handle.offset().x;
+        let pinned_count = info.pinned_columns.len();
+        let shown = &info.shown_columns;
+        let pinned_slice = &shown[..pinned_count.min(shown.len())];
+        let scroll_slice = &shown[pinned_count.min(shown.len())..];
+        let painted_scroll = delegate.painted_scrolling_columns(cx);
+        let scroll_range = if painted_scroll.is_empty() && !scroll_slice.is_empty() {
+            0..scroll_slice
+                .len()
+                .min(quarry_workbench::MAX_VISIBLE_COLUMNS_BUDGET.saturating_sub(pinned_count))
+        } else {
+            painted_scroll
+        };
+        let left_spacer_px: f32 = scroll_slice
+            .iter()
+            .take(scroll_range.start)
+            .map(|&col| delegate.width_for_source_col(col))
+            .sum();
+
+        let controller = self.controller.read(cx);
+        let doc = controller.active_document(self.window_id)?;
+
+        let mut rows_col = div()
+            .id("frozen-header-preamble-band")
+            .role(Role::Region)
+            .aria_label(format!(
+                "Frozen header preamble ({} row{})",
+                info.preamble_row_count,
+                if info.preamble_row_count == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .w_full()
+            .bg(rgb(tokens.header_fill.to_rgb_hex()))
+            .border_b_2()
+            .border_color(cx.theme().border);
+
+        for row_idx in 0..info.preamble_row_count {
+            let preamble_row = row_idx as u64;
+            let mut row_el = div()
+                .id(("frozen-preamble-row", row_idx))
+                .h(px(FROZEN_PREAMBLE_ROW_HEIGHT_PX))
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .border_b_1()
+                .border_color(cx.theme().table_row_border)
+                .text_size(px(quarry_workbench::GRID_FONT_SIZE));
+
+            // Fixed left gutter matching DataTable's `#` column width
+            row_el = row_el.child(
+                div()
+                    .w(px(gutter_w))
+                    .h_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .px_2()
+                    .border_r_1()
+                    .border_color(cx.theme().table_row_border)
+                    .text_size(px(11.))
+                    .text_color(rgb(tokens.accent_text.to_rgb_hex()))
+                    .child(format!("H{}", row_idx + 1)),
+            );
+
+            // Fixed left-pinned preamble cells
+            for (pin_ix, &src_col) in pinned_slice.iter().enumerate() {
+                let col_w = delegate.width_for_source_col(src_col);
+                let text = doc
+                    .preamble_cell_bytes(preamble_row, src_col)
+                    .map(|raw| quarry_workbench::field_preview(raw, 120))
+                    .unwrap_or_default();
+                let is_last_pinned = pin_ix + 1 == pinned_slice.len();
+                let mut cell = div()
+                    .id(("frozen-preamble-pin", row_idx * 32 + pin_ix))
+                    .w(px(col_w))
+                    .h_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .cursor_pointer()
+                    .text_color(cx.theme().muted_foreground)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            if event.click_count == 2 {
+                                this.show_preamble_edit_dialog(preamble_row, src_col, window, cx);
+                            }
+                        }),
+                    )
+                    .child(text);
+                if is_last_pinned {
+                    cell = cell.border_r_2().border_color(cx.theme().border);
+                } else {
+                    cell = cell.border_r_1().border_color(cx.theme().table_row_border);
+                }
+                row_el = row_el.child(cell);
+            }
+
+            // Horizontally synchronized scrollable preamble cells
+            let mut scroll_inner = div().flex().flex_row().h_full().items_center().ml(offset_x);
+            if left_spacer_px > 0.0 {
+                scroll_inner = scroll_inner.child(div().w(px(left_spacer_px)).flex_shrink_0());
+            }
+            for scroll_ix in scroll_range.clone() {
+                let Some(&src_col) = scroll_slice.get(scroll_ix) else {
+                    break;
+                };
+                let col_w = delegate.width_for_source_col(src_col);
+                let text = doc
+                    .preamble_cell_bytes(preamble_row, src_col)
+                    .map(|raw| quarry_workbench::field_preview(raw, 120))
+                    .unwrap_or_default();
+                scroll_inner = scroll_inner.child(
+                    div()
+                        .id(("frozen-preamble-cell", row_idx * 1024 + scroll_ix))
+                        .w(px(col_w))
+                        .h_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .px_2()
+                        .border_r_1()
+                        .border_color(cx.theme().table_row_border)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .cursor_pointer()
+                        .text_color(cx.theme().muted_foreground)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                if event.click_count == 2 {
+                                    this.show_preamble_edit_dialog(
+                                        preamble_row,
+                                        src_col,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }),
+                        )
+                        .child(text),
+                );
+            }
+
+            row_el = row_el.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(scroll_inner),
+            );
+            rows_col = rows_col.child(row_el);
+        }
+
+        Some(rows_col.into_any_element())
+    }
 }
 
 impl Render for QuarryWindow {
@@ -6823,7 +7496,9 @@ impl Render for QuarryWindow {
         let tabs = self.controller.read(cx).tabs_for_window(self.window_id);
         let total_open_tabs = self.controller.read(cx).scheduler().total_tabs();
         let show_whitespace = self.controller.read(cx).show_all_whitespace();
+        let semantic_tinting = self.controller.read(cx).semantic_tinting_enabled();
         let word_wrap = self.controller.read(cx).effective_word_wrap(self.window_id);
+        let focus_mode = self.focus_mode;
         let filename = info
             .as_ref()
             .map(|i| i.filename.clone())
@@ -6926,6 +7601,11 @@ impl Render for QuarryWindow {
             .on_action(cx.listener(Self::toggle_live_watch_action))
             .on_action(cx.listener(Self::toggle_whitespace_action))
             .on_action(cx.listener(Self::toggle_word_wrap_action))
+            .on_action(cx.listener(Self::toggle_semantic_tinting_action))
+            .on_action(cx.listener(Self::toggle_focus_mode_action))
+            .on_action(cx.listener(Self::pin_selected_column_action))
+            .on_action(cx.listener(Self::unpin_selected_column_action))
+            .on_action(cx.listener(Self::unpin_all_columns_action))
             .on_action(cx.listener(Self::theme_system_action))
             .on_action(cx.listener(Self::theme_light_action))
             .on_action(cx.listener(Self::theme_dark_action))
@@ -6942,45 +7622,48 @@ impl Render for QuarryWindow {
             .on_action(cx.listener(Self::about_quarry_action))
             .on_action(cx.listener(Self::quit_action));
 
-        #[cfg(not(target_os = "macos"))]
-        {
-            body = body.child(
-                div()
-                    .h(px(28.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .px_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .bg(rgb(tokens.chrome.to_rgb_hex()))
-                    .child(self.menu_bar.clone()),
-            );
-        }
+        if !focus_mode {
+            #[cfg(not(target_os = "macos"))]
+            {
+                body = body.child(
+                    div()
+                        .h(px(28.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .px_1()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .bg(rgb(tokens.chrome.to_rgb_hex()))
+                        .child(self.menu_bar.clone()),
+                );
+            }
 
-        if !tabs.is_empty() {
-            body = body.child(self.render_tab_bar(&tabs, loaded, &tokens, cx));
-        }
+            if !tabs.is_empty() {
+                body = body.child(self.render_tab_bar(&tabs, loaded, &tokens, cx));
+            }
 
-        let live_watch_snapshot = info
-            .as_ref()
-            .map(|snap| snap.live_watch.clone())
-            .unwrap_or_default();
-        body = body.child(self.render_toolbar(
-            filename.clone(),
-            loaded,
-            busy,
-            show_whitespace,
-            word_wrap,
-            &live_watch_snapshot,
-            can_undo,
-            can_redo,
-            can_save,
-            can_save_as,
-            &tokens,
-            window,
-            cx,
-        ));
+            let live_watch_snapshot = info
+                .as_ref()
+                .map(|snap| snap.live_watch.clone())
+                .unwrap_or_default();
+            body = body.child(self.render_toolbar(
+                filename.clone(),
+                loaded,
+                busy,
+                show_whitespace,
+                semantic_tinting,
+                word_wrap,
+                &live_watch_snapshot,
+                can_undo,
+                can_redo,
+                can_save,
+                can_save_as,
+                &tokens,
+                window,
+                cx,
+            ));
+        }
 
         if loaded && self.find_bar.read(cx).is_open() {
             body = body.child(self.find_bar.clone());
@@ -6989,7 +7672,7 @@ impl Render for QuarryWindow {
             body = body.child(self.query_bar.clone());
         }
 
-        if let Some(ref snap) = info {
+        if !focus_mode && let Some(ref snap) = info {
             if let Some(banner) = self.render_live_watch_banner(snap, &tokens, cx) {
                 body = body.child(banner);
             }
@@ -7033,13 +7716,25 @@ impl Render for QuarryWindow {
             )
             .absolute()
             .size_full();
+            let header_height = if focus_mode {
+                FOCUS_MODE_HEADER_ROW_HEIGHT_PX
+            } else {
+                SINGLE_LINE_ROW_HEIGHT_PX
+            };
             let data_table = if word_wrap.is_active() {
                 DataTable::new(&self.table)
                     .accessibility_label(format!("{filename} data grid"))
                     .stripe(true)
                     .bordered(false)
                     .with_size(Size::Size(px(WRAPPED_ROW_HEIGHT_PX)))
-                    .header_row_height(px(SINGLE_LINE_ROW_HEIGHT_PX))
+                    .header_row_height(px(header_height))
+            } else if focus_mode {
+                DataTable::new(&self.table)
+                    .accessibility_label(format!("{filename} data grid"))
+                    .stripe(true)
+                    .bordered(false)
+                    .small()
+                    .header_row_height(px(header_height))
             } else {
                 DataTable::new(&self.table)
                     .accessibility_label(format!("{filename} data grid"))
@@ -7047,12 +7742,23 @@ impl Render for QuarryWindow {
                     .bordered(false)
                     .small()
             };
-            let grid_pane = div()
+            let table_area = div()
+                .id("quarry-table-area")
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .child(shift_horizontal_scroll)
+                .child(data_table);
+            let mut grid_pane = div()
                 .id("quarry-grid-container")
                 .relative()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .flex()
+                .flex_col()
                 .overflow_hidden()
                 .capture_action(cx.listener(|this, _: &TableCancel, window, cx| {
                     if this.table.focus_handle(cx).is_focused(window) && this.cancel_vim_pending(cx)
@@ -7086,9 +7792,14 @@ impl Render for QuarryWindow {
                     let step = this.table.read(cx).delegate().visible_rows().len().max(1);
                     this.handle_grid_table_motion(CursorMotion::PageDown(step), window, cx);
                 }))
-                .capture_key_down(cx.listener(Self::handle_grid_key_down))
-                .child(shift_horizontal_scroll)
-                .child(data_table);
+                .capture_key_down(cx.listener(Self::handle_grid_key_down));
+
+            if let Some(ref snap) = info
+                && let Some(band) = self.render_frozen_preamble_band(snap, &tokens, cx)
+            {
+                grid_pane = grid_pane.child(band);
+            }
+            grid_pane = grid_pane.child(table_area);
 
             let mut workspace = div()
                 .id("quarry-workspace-split")
@@ -7109,18 +7820,38 @@ impl Render for QuarryWindow {
             body = body.child(self.render_welcome(cx));
         }
 
-        if let Some(theme_banner) = self.render_theme_banner(&tokens, cx) {
-            body = body.child(theme_banner);
-        }
+        if !focus_mode {
+            if let Some(theme_banner) = self.render_theme_banner(&tokens, cx) {
+                body = body.child(theme_banner);
+            }
 
-        if let Some(msg) = message {
-            let pending_diag_msg = info
-                .as_ref()
-                .and_then(|i| i.pending_diagnostic_message.as_deref());
-            body = body.child(self.render_status_banner(msg, pending_diag_msg, &tokens, cx));
-        }
+            if let Some(msg) = message {
+                let pending_diag_msg = info
+                    .as_ref()
+                    .and_then(|i| i.pending_diagnostic_message.as_deref());
+                body = body.child(self.render_status_banner(msg, pending_diag_msg, &tokens, cx));
+            }
 
-        body = body.child(self.render_status_bar(info.as_ref(), total_open_tabs, &tokens, cx));
+            body = body.child(self.render_status_bar(info.as_ref(), total_open_tabs, &tokens, cx));
+        } else {
+            body = body.relative().child(
+                div()
+                    .id("focus-mode-exit-overlay")
+                    .absolute()
+                    .top(px(2.))
+                    .right(px(6.))
+                    .child(
+                        Button::new("exit-focus-mode")
+                            .label("Exit Focus")
+                            .accessibility_label("Exit Focus Mode")
+                            .tooltip("Exit Focus Mode (F11 or Cmd/Ctrl+Shift+Enter)")
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_focus_mode_action(&ToggleFocusMode, window, cx);
+                            })),
+                    ),
+            );
+        }
 
         if self.command_palette.read(cx).is_open() {
             let palette = self.command_palette.clone();

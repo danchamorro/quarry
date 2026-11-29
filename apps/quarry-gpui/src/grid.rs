@@ -17,8 +17,8 @@ use gpui_kit::{
 };
 use quarry_workbench::{
     Document, GRID_FONT_SIZE, MAX_GRID_TEXT_CHARS, MAX_WRAPPED_LINES, RowWrapCache,
-    RowWrapCacheKey, WRAPPED_LINE_HEIGHT_PX, WindowId, WrapFrameBudget, field_preview,
-    source_looks_numeric,
+    RowWrapCacheKey, SemanticClass, SemanticTintCache, WRAPPED_LINE_HEIGHT_PX, WindowId,
+    WrapFrameBudget, classify_cell, field_preview, source_looks_numeric,
 };
 
 use crate::whitespace_ui::render_whitespace;
@@ -71,6 +71,7 @@ pub struct Grid {
     visible_rows: Range<usize>,
     visible_columns: Range<usize>,
     wrap_cache: RowWrapCache,
+    semantic_cache: SemanticTintCache,
     frame_budget: WrapFrameBudget,
     frame_ended: Rc<Cell<bool>>,
     frame_end_scheduled: Rc<Cell<bool>>,
@@ -92,6 +93,7 @@ impl Grid {
             visible_rows: 0..40,
             visible_columns: 0..16,
             wrap_cache: RowWrapCache::default(),
+            semantic_cache: SemanticTintCache::default(),
             frame_budget: WrapFrameBudget::default_frame(),
             frame_ended: Rc::new(Cell::new(false)),
             frame_end_scheduled: Rc::new(Cell::new(false)),
@@ -158,6 +160,7 @@ impl Grid {
     pub fn reset_widths(&mut self) {
         self.widths.clear();
         self.wrap_cache.clear();
+        self.semantic_cache.clear();
     }
 
     pub fn clear_wrap_cache(&mut self) {
@@ -165,6 +168,15 @@ impl Grid {
         self.frame_budget.reset();
         self.frame_ended.set(false);
         self.frame_end_scheduled.set(false);
+    }
+
+    pub fn clear_semantic_cache(&mut self) {
+        self.semantic_cache.clear();
+    }
+
+    #[cfg(test)]
+    pub fn semantic_cache_len(&self) -> usize {
+        self.semantic_cache.len()
     }
 
     #[cfg(test)]
@@ -189,15 +201,61 @@ impl Grid {
         )
     }
 
-    fn width_for_source_col(&self, source_col: usize) -> f32 {
+    pub fn gutter_width_px(&self, cx: &App) -> f32 {
+        self.controller
+            .read(cx)
+            .active_document(self.window_id)
+            .map(|doc| {
+                let last_source = doc
+                    .data_start
+                    .saturating_add(doc.available_data_rows().saturating_sub(1));
+                let max_ordinal = doc
+                    .global_data_row_number(last_source)
+                    .unwrap_or_else(|| doc.available_data_rows().max(1));
+                let digits = max_ordinal.to_string().len();
+                (digits as f32 * 9.5 + 28.0).clamp(58.0, 140.0)
+            })
+            .unwrap_or(58.0)
+    }
+
+    pub fn width_for_source_col(&self, source_col: usize) -> f32 {
         self.widths
             .get(&source_col)
             .map(|p| f32::from(*p))
             .unwrap_or(124.0)
     }
 
+    /// Returns the scrolling column index range (`0..scrollable_len`) capped by the
+    /// `64 - pinned_count` paint budget so pinned + scrolling columns painted in a frame
+    /// never exceed `MAX_VISIBLE_COLUMNS_BUDGET` (`64`).
+    pub fn painted_scrolling_columns(&self, cx: &App) -> Range<usize> {
+        let (pinned, total_shown, budget) = self
+            .controller
+            .read(cx)
+            .active_document(self.window_id)
+            .map_or(
+                (0, 0, quarry_workbench::MAX_VISIBLE_COLUMNS_BUDGET),
+                |doc| {
+                    (
+                        doc.columns.pinned_count(),
+                        doc.columns.visible.len(),
+                        doc.columns.scrolling_paint_budget(),
+                    )
+                },
+            );
+        let scrollable_len = total_shown.saturating_sub(pinned);
+        let start = self.visible_columns.start.min(scrollable_len);
+        let end = self
+            .visible_columns
+            .end
+            .min(scrollable_len)
+            .min(start.saturating_add(budget));
+        start..end
+    }
+
     /// Computes a clamped horizontal scroll offset that centers rendered `table_col` (`>= 1`)
-    /// within `viewport_width` (scrollable data area width, excluding the fixed row gutter).
+    /// within `viewport_width` (scrollable data area width, excluding the fixed row gutter and
+    /// left-pinned columns). Returns `None` for pinned columns because they stay fixed in view.
     pub fn horizontal_center_offset_for_col(
         &self,
         table_col: usize,
@@ -207,15 +265,19 @@ impl Grid {
         if table_col == 0 || viewport_width <= px(0.) {
             return None;
         }
-        let shown = self.columns(cx);
+        let (shown, pinned_count) = {
+            let controller = self.controller.read(cx);
+            let doc = controller.active_document(self.window_id)?;
+            (doc.columns.visible.clone(), doc.columns.pinned_count())
+        };
         let display_idx = table_col - 1;
-        if display_idx >= shown.len() {
+        if display_idx >= shown.len() || display_idx < pinned_count {
             return None;
         }
         let mut col_left = 0.0_f32;
         let mut target_width = 124.0_f32;
         let mut total_width = 0.0_f32;
-        for (ix, &source_col) in shown.iter().enumerate() {
+        for (ix, &source_col) in shown.iter().enumerate().skip(pinned_count) {
             let w = self.width_for_source_col(source_col);
             if ix < display_idx {
                 col_left += w;
@@ -402,18 +464,7 @@ impl TableDelegate for Grid {
         let controller = self.controller.read(cx);
         let doc = controller.active_document(self.window_id);
         if column == 0 {
-            let gutter_width = doc
-                .map(|doc| {
-                    let last_source = doc
-                        .data_start
-                        .saturating_add(doc.available_data_rows().saturating_sub(1));
-                    let max_ordinal = doc
-                        .global_data_row_number(last_source)
-                        .unwrap_or_else(|| doc.available_data_rows().max(1));
-                    let digits = max_ordinal.to_string().len();
-                    (digits as f32 * 9.5 + 28.0).clamp(58.0, 140.0)
-                })
-                .unwrap_or(58.0);
+            let gutter_width = self.gutter_width_px(cx);
             return Column::new("source-row", "#")
                 .width(px(gutter_width))
                 .fixed_left()
@@ -429,15 +480,20 @@ impl TableDelegate for Grid {
             return Column::new(format!("missing-{column}"), "");
         };
         let selected = doc.selected_columns.contains(&source);
+        let pinned = doc.columns.is_pinned(source);
         let title = if selected {
             format!("✓ {}", doc.column_name(source))
         } else {
             doc.column_name(source)
         };
-        Column::new(format!("source-{source}"), title)
+        let mut col = Column::new(format!("source-{source}"), title)
             .width(self.widths.get(&source).copied().unwrap_or(px(124.)))
             .min_width(px(60.))
-            .max_width(px(900.))
+            .max_width(px(900.));
+        if pinned {
+            col = col.fixed_left();
+        }
+        col
     }
 
     fn cell_label(&self, row: usize, column: usize, cx: &App) -> Option<SharedString> {
@@ -468,6 +524,8 @@ impl TableDelegate for Grid {
         let preview = field_preview(raw, MAX_GRID_TEXT_CHARS.min(240));
         if preview.is_empty() {
             Some(format!("{header}: empty").into())
+        } else if classify_cell(Some(raw)) == SemanticClass::NullLiteral {
+            Some(format!("{header}: {preview} (literal NULL)").into())
         } else {
             Some(format!("{header}: {preview}").into())
         }
@@ -490,19 +548,31 @@ impl TableDelegate for Grid {
                 .child(name);
         }
         let source_col = self.source_column_at(column, cx);
-        let (selected, header_name, header_len, tokens, show_all) = {
+        let (selected, pinned, is_last_pinned, header_name, header_len, tokens, show_all) = {
             let controller = self.controller.read(cx);
             let tokens = controller.active_palette();
             let show_all = controller.show_all_whitespace();
             let doc = controller.active_document(self.window_id);
             let selected = source_col
                 .is_some_and(|src| doc.is_some_and(|doc| doc.selected_columns.contains(&src)));
+            let pinned_count = doc.map_or(0, |d| d.columns.pinned_count());
+            let pinned =
+                source_col.is_some_and(|src| doc.is_some_and(|d| d.columns.is_pinned(src)));
+            let is_last_pinned = pinned && pinned_count > 0 && column == pinned_count;
             let header_name = source_col
                 .and_then(|src| doc.map(|d| d.column_name(src)))
                 .unwrap_or_default();
             let header_len =
                 source_col.and_then(|src| doc.and_then(|d| d.header_value(src).map(<[u8]>::len)));
-            (selected, header_name, header_len, tokens, show_all)
+            (
+                selected,
+                pinned,
+                is_last_pinned,
+                header_name,
+                header_len,
+                tokens,
+                show_all,
+            )
         };
 
         let (rendered, indicated, pending, tooltip_text) =
@@ -547,8 +617,29 @@ impl TableDelegate for Grid {
                 cx.theme().foreground
             });
 
+        if is_last_pinned {
+            header = header
+                .border_r_2()
+                .border_color(cx.theme().border)
+                .pr(px(4.));
+        }
+
         if selected {
             header = header.child(div().flex_shrink_0().child("✓"));
+        }
+
+        if pinned {
+            header = header.child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(4.))
+                    .py(px(1.))
+                    .rounded(px(3.))
+                    .bg(rgb(tokens.selection.to_rgb_hex()))
+                    .text_size(px(10.))
+                    .text_color(rgb(tokens.accent_text.to_rgb_hex()))
+                    .child("PIN"),
+            );
         }
 
         let text_el = div().flex_1().min_w_0().overflow_hidden().text_ellipsis();
@@ -634,12 +725,13 @@ impl TableDelegate for Grid {
         window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let (tokens, show_all, wrap_active) = {
+        let (tokens, show_all, wrap_active, semantic_tinting) = {
             let controller = self.controller.read(cx);
             (
                 controller.active_palette(),
                 controller.show_all_whitespace(),
                 controller.effective_word_wrap(self.window_id).is_active(),
+                controller.semantic_tinting_enabled(),
             )
         };
         if wrap_active {
@@ -657,7 +749,14 @@ impl TableDelegate for Grid {
         }
         let src_row_opt = self.source_row_at(row, cx);
         let src_col_opt = self.source_column_at(column, cx);
-        let (row_selected, row_bookmarked, col_selected, range_selected) = {
+        let (
+            row_selected,
+            row_bookmarked,
+            col_selected,
+            range_selected,
+            pinned_count,
+            scrolling_budget,
+        ) = {
             let controller = self.controller.read(cx);
             let doc = controller.active_document(self.window_id);
             let row_sel =
@@ -671,7 +770,18 @@ impl TableDelegate for Grid {
                     d.active_cell_range()
                         .is_some_and(|range| range.contains(row as u64, column - 1))
                 });
-            (row_sel, row_bm, col_sel, range_sel)
+            let pinned_count = doc.map_or(0, |d| d.columns.pinned_count());
+            let scrolling_budget = doc.map_or(quarry_workbench::MAX_VISIBLE_COLUMNS_BUDGET, |d| {
+                d.columns.scrolling_paint_budget()
+            });
+            (
+                row_sel,
+                row_bm,
+                col_sel,
+                range_sel,
+                pinned_count,
+                scrolling_budget,
+            )
         };
 
         let mut cell = div()
@@ -778,6 +888,17 @@ impl TableDelegate for Grid {
             }
         });
 
+        if column > 0 && pinned_count > 0 && column == pinned_count {
+            cell = cell.border_r_2().border_color(cx.theme().border).pr(px(4.));
+        }
+
+        if column > pinned_count {
+            let scroll_ix = column - 1 - pinned_count;
+            if scroll_ix >= self.visible_columns.start.saturating_add(scrolling_budget) {
+                return cell.child(div().flex_1().min_w_0());
+            }
+        }
+
         let cell_meta = {
             let controller = self.controller.read(cx);
             controller
@@ -818,6 +939,7 @@ impl TableDelegate for Grid {
 
             let col_width_px = self.width_for_source_col(src_col);
             let wrap_cache = &mut self.wrap_cache;
+            let semantic_cache = &mut self.semantic_cache;
             let frame_budget = &mut self.frame_budget;
             let rendered_cell = {
                 let controller = self.controller.read(cx);
@@ -825,6 +947,16 @@ impl TableDelegate for Grid {
                     let (_, _, raw_opt) = borrowed_cell_raw(doc, row, column)?;
                     let raw = raw_opt?;
                     let numeric_cell = source_looks_numeric(raw);
+                    let semantic_class = if semantic_tinting {
+                        semantic_cache.get_or_classify(
+                            src_row,
+                            src_col,
+                            doc.semantic_generation(),
+                            Some(raw),
+                        )
+                    } else {
+                        SemanticClass::Text
+                    };
                     let wrapped_metrics = if wrap_active {
                         let cache_key = RowWrapCacheKey {
                             row: src_row,
@@ -864,6 +996,7 @@ impl TableDelegate for Grid {
                     Some((
                         allow_wrap_cell,
                         numeric_cell,
+                        semantic_class,
                         rendered,
                         invalid_utf8,
                         indicated,
@@ -877,6 +1010,7 @@ impl TableDelegate for Grid {
             let Some((
                 allow_wrap_cell,
                 numeric_cell,
+                semantic_class,
                 rendered,
                 invalid_utf8,
                 indicated,
@@ -899,6 +1033,17 @@ impl TableDelegate for Grid {
             }
             if numeric_cell {
                 text_div = text_div.text_right();
+            }
+            if semantic_tinting
+                && let Some(tint_color) = match semantic_class {
+                    SemanticClass::Number => Some(tokens.semantic_number),
+                    SemanticClass::Boolean => Some(tokens.semantic_boolean),
+                    SemanticClass::Timestamp => Some(tokens.semantic_timestamp),
+                    SemanticClass::NullLiteral => Some(tokens.semantic_null),
+                    SemanticClass::Empty | SemanticClass::Missing | SemanticClass::Text => None,
+                }
+            {
+                text_div = text_div.text_color(rgb(tint_color.to_rgb_hex()));
             }
             cell = cell.child(
                 text_div.child(rendered.into_styled_text(rgb(tokens.mark.to_rgb_hex()).into())),
@@ -1034,8 +1179,16 @@ impl TableDelegate for Grid {
         &mut self,
         range: Range<usize>,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) {
-        self.visible_columns = range;
+        let budget = self
+            .controller
+            .read(cx)
+            .active_document(self.window_id)
+            .map_or(quarry_workbench::MAX_VISIBLE_COLUMNS_BUDGET, |doc| {
+                doc.columns.scrolling_paint_budget()
+            });
+        let end = range.end.min(range.start.saturating_add(budget));
+        self.visible_columns = range.start..end;
     }
 }

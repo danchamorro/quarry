@@ -199,14 +199,9 @@ fn date_days(value: &[u8], format: DateTimeFormat) -> Result<i64, QuarryError> {
         - 1)
 }
 
-/// Encode chronology as sign-flipped big-endian seconds followed by nanoseconds.
-/// Blank keys are empty. Offsets normalize to UTC; clock values stay timezone-free.
-/// Invalid nonblank values fail without changing the source field's spelling.
-pub(crate) fn date_time_key(value: &[u8], format: DateTimeFormat) -> Result<Vec<u8>, QuarryError> {
-    let value = value.trim_ascii();
-    if value.is_empty() {
-        return Ok(Vec::new());
-    }
+/// Validate `trimmed` (non-empty, ASCII-trimmed) against `format` without allocating.
+/// Returns `(utc_or_clock_seconds_since_epoch, nanos)`.
+fn parse_date_time_parts(value: &[u8], format: DateTimeFormat) -> Result<(i64, u32), QuarryError> {
     // Reject huge/invalid fields before doing work proportional to their length.
     // Longest accepted timestamp: 19 + '.' + 9 digits + 6 offset bytes.
     if value.len() > 35 {
@@ -268,6 +263,54 @@ pub(crate) fn date_time_key(value: &[u8], format: DateTimeFormat) -> Result<Vec<
     } else {
         seconds = date_days(value, format)? * 86_400;
     }
+    Ok((seconds, nanos))
+}
+
+/// Zero-allocation classifier returning the first matching fixed `DateTimeFormat` grammar
+/// for `value`, reusing the exact Gregorian date and timestamp validator used by date/time sort.
+///
+/// Rejects blank values and values longer than 35 trimmed ASCII bytes in O(1) time.
+pub fn classify_date_time(value: &[u8]) -> Option<DateTimeFormat> {
+    let trimmed = value.trim_ascii();
+    if trimmed.is_empty() || trimmed.len() > 35 {
+        return None;
+    }
+    if trimmed.len() == 10 {
+        if trimmed[4] == b'-' && trimmed[7] == b'-' {
+            return parse_date_time_parts(trimmed, DateTimeFormat::YearMonthDay)
+                .ok()
+                .map(|_| DateTimeFormat::YearMonthDay);
+        }
+        if trimmed[2] == b'/' && trimmed[5] == b'/' {
+            if parse_date_time_parts(trimmed, DateTimeFormat::MonthDayYear).is_ok() {
+                return Some(DateTimeFormat::MonthDayYear);
+            }
+            if parse_date_time_parts(trimmed, DateTimeFormat::DayMonthYear).is_ok() {
+                return Some(DateTimeFormat::DayMonthYear);
+            }
+        }
+        return None;
+    }
+    if trimmed.len() >= 19 {
+        if parse_date_time_parts(trimmed, DateTimeFormat::Rfc3339).is_ok() {
+            return Some(DateTimeFormat::Rfc3339);
+        }
+        if parse_date_time_parts(trimmed, DateTimeFormat::DateTime).is_ok() {
+            return Some(DateTimeFormat::DateTime);
+        }
+    }
+    None
+}
+
+/// Encode chronology as sign-flipped big-endian seconds followed by nanoseconds.
+/// Blank keys are empty. Offsets normalize to UTC; clock values stay timezone-free.
+/// Invalid nonblank values fail without changing the source field's spelling.
+pub(crate) fn date_time_key(value: &[u8], format: DateTimeFormat) -> Result<Vec<u8>, QuarryError> {
+    let value = value.trim_ascii();
+    if value.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (seconds, nanos) = parse_date_time_parts(value, format)?;
     let mut key = Vec::with_capacity(12);
     // Sign flip preserves signed chronological order in an unsigned byte key,
     // including offset-normalized instants before 0001-01-01.
@@ -408,7 +451,7 @@ impl Session {
         }
         let encoding = self.encoding;
         let delimiter = self.dialect.delimiter;
-        let has_header = self.dialect.has_header;
+        let data_start = self.data_start_row();
         if encoding.is_utf16() && config.max_bytes < 2 {
             return Ok(DateFormatSuggestion {
                 matching_formats: Vec::new(),
@@ -448,7 +491,7 @@ impl Session {
                                   stop: &mut bool|
          -> Result<(), QuarryError> {
             let record_source_bytes = rec.len();
-            if has_header && row_num == 0 {
+            if row_num < data_start {
                 *consumed_source_bytes = consumed_source_bytes.saturating_add(record_source_bytes);
                 return Ok(());
             }

@@ -59,7 +59,7 @@ pub use compressed::{
 };
 pub use date_time_sort::{
     DEFAULT_DATE_FORMAT_SUGGESTION_MAX_BYTES, DEFAULT_DATE_FORMAT_SUGGESTION_MAX_ROWS,
-    DateFormatSuggestion, DateFormatSuggestionConfig, DateTimeFormat,
+    DateFormatSuggestion, DateFormatSuggestionConfig, DateTimeFormat, classify_date_time,
     suggest_date_time_formats_from_values,
 };
 pub use encoding::Encoding;
@@ -503,6 +503,30 @@ impl From<ParseError> for QuarryError {
     }
 }
 
+/// Maximum number of leading frozen header band rows (`header_offset_rows + has_header`).
+pub const MAX_FROZEN_HEADER_ROWS: usize = 16;
+
+/// Edits targeting the frozen header band: leading preamble rows (`0..header_offset_rows`)
+/// and/or the column header row (`header_offset_rows` when `dialect.has_header` is true).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrozenHeaderEdits {
+    pub preamble: BTreeMap<(u64, usize), Vec<u8>>,
+    pub headers: BTreeMap<usize, Vec<u8>>,
+}
+
+impl FrozenHeaderEdits {
+    pub fn from_headers(headers: BTreeMap<usize, Vec<u8>>) -> Self {
+        Self {
+            preamble: BTreeMap::new(),
+            headers,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.preamble.is_empty() && self.headers.is_empty()
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderMode {
     #[default]
@@ -516,6 +540,10 @@ pub struct OpenOptions {
     pub rows: usize,
     pub delimiter: Option<u8>,
     pub header_mode: HeaderMode,
+    /// Number of leading preamble rows before the column header row (or before data if headerless).
+    /// Total frozen header band rows (`header_offset_rows + has_header`) must not exceed
+    /// [`MAX_FROZEN_HEADER_ROWS`] (16).
+    pub header_offset_rows: usize,
     pub sample_bytes: usize,
     pub bootstrap_limit: usize,
 }
@@ -526,16 +554,18 @@ impl Default for OpenOptions {
             rows: 100,
             delimiter: None,
             header_mode: HeaderMode::Auto,
+            header_offset_rows: 0,
             sample_bytes: DEFAULT_SAMPLE_BYTES,
             bootstrap_limit: DEFAULT_BOOTSTRAP_LIMIT,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dialect {
     pub delimiter: u8,
     pub has_header: bool,
+    pub header_offset_rows: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -643,22 +673,32 @@ impl Session {
         };
 
         file.seek(SeekFrom::Start(0))?;
+        let bootstrap_rows = if options.header_offset_rows > 0 {
+            options
+                .rows
+                .max(options.header_offset_rows.saturating_add(2))
+        } else {
+            options.rows
+        };
         let (bootstrap, ends) = read_initial_records(
             &mut file,
             Some(file_size),
             delimiter,
-            options.rows,
+            bootstrap_rows,
             options.bootstrap_limit,
             encoding,
         )?;
         let first_rows = materialize_rows(
             &bootstrap,
-            &ends[..ends.len().min(options.rows)],
+            &ends[..ends.len().min(bootstrap_rows)],
             delimiter,
             encoding,
         )?;
+        let header_slice = &first_rows[options.header_offset_rows.min(first_rows.len())..];
         let has_header = match options.header_mode {
-            HeaderMode::Auto => detect_header(&first_rows),
+            HeaderMode::Auto => {
+                options.header_offset_rows < MAX_FROZEN_HEADER_ROWS && detect_header(header_slice)
+            }
             HeaderMode::FirstRow => true,
             HeaderMode::NoHeader => false,
         };
@@ -674,6 +714,7 @@ impl Session {
             dialect: Dialect {
                 delimiter,
                 has_header,
+                header_offset_rows: options.header_offset_rows,
             },
             first_rows,
             metrics: OpenMetrics {
@@ -789,50 +830,63 @@ impl Session {
             )?,
         };
 
+        let header_offset_rows = options.open.header_offset_rows;
         // Read only as many rows from byte 0 as needed to resolve headers (0 for NoHeader,
-        // 1 for FirstRow, 2 for Auto header detection), stopping immediately at the closing
-        // record boundary so malformed CSV later in the file never breaks opening a valid section.
+        // offset + 1 for FirstRow, offset + 2 for Auto header detection), stopping immediately at
+        // the closing record boundary so malformed CSV later in the file never breaks opening a
+        // valid section.
         let (has_header, header_row, byte0_bytes_read) = match options.open.header_mode {
             HeaderMode::NoHeader => (false, None, 0u64),
             HeaderMode::FirstRow => {
+                let needed = header_offset_rows.saturating_add(1);
                 let (byte0_rows, bytes_read, reached_eof) = section::read_header_probe_rows(
                     &file,
                     file_size,
                     delimiter,
-                    1,
+                    needed,
                     options.open.bootstrap_limit,
                     encoding,
                 )?;
-                if byte0_rows.is_empty() && !reached_eof {
-                    return Err(QuarryError::BootstrapLimitExceeded {
-                        limit: options.open.bootstrap_limit,
-                        rows_found: 0,
-                    });
-                }
-                (true, byte0_rows.into_iter().next(), bytes_read)
-            }
-            HeaderMode::Auto => {
-                let (byte0_rows, bytes_read, reached_eof) = section::read_header_probe_rows(
-                    &file,
-                    file_size,
-                    delimiter,
-                    2,
-                    options.open.bootstrap_limit,
-                    encoding,
-                )?;
-                if byte0_rows.len() < 2 && !reached_eof {
+                if byte0_rows.len() < needed && !reached_eof {
                     return Err(QuarryError::BootstrapLimitExceeded {
                         limit: options.open.bootstrap_limit,
                         rows_found: byte0_rows.len(),
                     });
                 }
-                let detected = detect_header(&byte0_rows);
-                let header = if detected {
-                    byte0_rows.into_iter().next()
+                (
+                    true,
+                    byte0_rows.into_iter().nth(header_offset_rows),
+                    bytes_read,
+                )
+            }
+            HeaderMode::Auto => {
+                if header_offset_rows >= MAX_FROZEN_HEADER_ROWS {
+                    (false, None, 0u64)
                 } else {
-                    None
-                };
-                (detected, header, bytes_read)
+                    let needed = header_offset_rows.saturating_add(2);
+                    let (byte0_rows, bytes_read, reached_eof) = section::read_header_probe_rows(
+                        &file,
+                        file_size,
+                        delimiter,
+                        needed,
+                        options.open.bootstrap_limit,
+                        encoding,
+                    )?;
+                    if byte0_rows.len() < needed && !reached_eof {
+                        return Err(QuarryError::BootstrapLimitExceeded {
+                            limit: options.open.bootstrap_limit,
+                            rows_found: byte0_rows.len(),
+                        });
+                    }
+                    let slice = &byte0_rows[header_offset_rows.min(byte0_rows.len())..];
+                    let detected = detect_header(slice);
+                    let header = if detected {
+                        byte0_rows.into_iter().nth(header_offset_rows)
+                    } else {
+                        None
+                    };
+                    (detected, header, bytes_read)
+                }
             }
         };
 
@@ -892,6 +946,7 @@ impl Session {
             dialect: Dialect {
                 delimiter,
                 has_header,
+                header_offset_rows,
             },
             first_rows,
             metrics: OpenMetrics {
@@ -1057,21 +1112,60 @@ impl Session {
             .and_then(|meta| meta.header_row.as_ref())
     }
 
+    /// Number of leading preamble rows before the column header row (or before data if headerless).
+    pub fn header_offset_rows(&self) -> usize {
+        self.dialect.header_offset_rows
+    }
+
+    /// Physical row index of the column header row when `dialect.has_header` is true.
+    pub fn header_row_index(&self) -> Option<u64> {
+        self.dialect
+            .has_header
+            .then_some(self.dialect.header_offset_rows as u64)
+    }
+
+    /// Total number of frozen header band rows (`header_offset_rows + has_header`, `0..=16`).
+    pub fn frozen_header_row_count(&self) -> usize {
+        self.dialect
+            .header_offset_rows
+            .saturating_add(usize::from(self.dialect.has_header))
+    }
+
+    /// Physical row index where data rows begin (`0` for interior bounded sections).
+    pub fn data_start_row(&self) -> u64 {
+        if self.section_is_interior() {
+            0
+        } else {
+            self.frozen_header_row_count() as u64
+        }
+    }
+
+    /// Leading preamble rows (`0..header_offset_rows`) captured during open.
+    pub fn preamble_rows(&self) -> &[Row] {
+        if self.section_is_interior() {
+            &[]
+        } else {
+            let count = self.dialect.header_offset_rows.min(self.first_rows.len());
+            &self.first_rows[..count]
+        }
+    }
+
+    /// Column header row when `dialect.has_header` is true.
+    pub fn header_row(&self) -> Option<&Row> {
+        if !self.dialect.has_header {
+            return None;
+        }
+        if self.section_is_interior() {
+            self.section_header_row()
+        } else {
+            self.first_rows.get(self.dialect.header_offset_rows)
+        }
+    }
+
     /// Returns the column schema (header names when present) for parsing and printing
     /// exact [`FilterQuery`] expressions against this session.
     pub fn filter_column_schema(&self) -> FilterColumnSchema<'_> {
-        let headers: &[Vec<u8>] = if self.dialect.has_header {
-            if self.section_is_interior() {
-                self.section_header_row()
-                    .map_or(&[], |row| row.fields.as_slice())
-            } else {
-                self.first_rows
-                    .first()
-                    .map_or(&[], |row| row.fields.as_slice())
-            }
-        } else {
-            &[]
-        };
+        let headers: &[Vec<u8>] = self.header_row().map_or(&[], |row| row.fields.as_slice());
         FilterColumnSchema::with_headers(headers, None)
     }
 
@@ -1494,6 +1588,18 @@ fn validate_open_options(options: &OpenOptions) -> Result<(), QuarryError> {
     if options.sample_bytes > options.bootstrap_limit {
         return Err(QuarryError::InvalidOption(
             "sample bytes cannot exceed bootstrap limit",
+        ));
+    }
+    if options.header_offset_rows > MAX_FROZEN_HEADER_ROWS {
+        return Err(QuarryError::InvalidOption(
+            "header offset rows cannot exceed 16",
+        ));
+    }
+    if options.header_mode == HeaderMode::FirstRow
+        && options.header_offset_rows >= MAX_FROZEN_HEADER_ROWS
+    {
+        return Err(QuarryError::InvalidOption(
+            "frozen header band (header offset rows + header row) cannot exceed 16 rows",
         ));
     }
     Ok(())
@@ -2566,6 +2672,7 @@ mod tests {
                 bootstrap_limit: 64,
                 delimiter: Some(b','),
                 header_mode: HeaderMode::Auto,
+                ..OpenOptions::default()
             },
         )
         .unwrap_err();
@@ -2715,6 +2822,388 @@ mod tests {
             vec![(15_999, b"v15999".to_vec()), (16_000, b"v16000".to_vec())]
         );
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn classify_date_time_matches_fixed_formats_and_rejects_invalid() {
+        use crate::{DateTimeFormat, classify_date_time};
+
+        assert_eq!(
+            classify_date_time(b"2026-11-28"),
+            Some(DateTimeFormat::YearMonthDay)
+        );
+        assert_eq!(
+            classify_date_time(b"  03/25/2026  "),
+            Some(DateTimeFormat::MonthDayYear)
+        );
+        assert_eq!(
+            classify_date_time(b"25/03/2026"),
+            Some(DateTimeFormat::DayMonthYear)
+        );
+        assert_eq!(
+            classify_date_time(b"2026-11-28 09:30:00.125"),
+            Some(DateTimeFormat::DateTime)
+        );
+        assert_eq!(
+            classify_date_time(b"2026-11-28T09:30:00Z"),
+            Some(DateTimeFormat::Rfc3339)
+        );
+        assert_eq!(
+            classify_date_time(b"2026-11-28T09:30:00.123456789+05:30"),
+            Some(DateTimeFormat::Rfc3339)
+        );
+        assert_eq!(classify_date_time(b""), None);
+        assert_eq!(classify_date_time(b"   "), None);
+        assert_eq!(classify_date_time(b"2026-02-30"), None);
+        assert_eq!(classify_date_time(b"2026-11-28T25:00:00Z"), None);
+        assert_eq!(classify_date_time(b"2026-11-28T09:30:00-00:00"), None);
+        assert_eq!(classify_date_time(b"hello world"), None);
+        assert_eq!(classify_date_time(b"1234567890"), None);
+        assert_eq!(
+            classify_date_time(b"2026-11-28T09:30:00.1234567890+05:30"),
+            None
+        );
+    }
+
+    #[test]
+    fn frozen_header_band_bounds_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bounded.csv");
+        let mut content = String::new();
+        for i in 0..20 {
+            content.push_str(&format!("meta_{i},val_{i}\n"));
+        }
+        fs::write(&path, content).unwrap();
+
+        // > 16 is always rejected.
+        assert!(matches!(
+            Session::open(
+                &path,
+                OpenOptions {
+                    header_offset_rows: 17,
+                    header_mode: HeaderMode::NoHeader,
+                    ..OpenOptions::default()
+                }
+            ),
+            Err(QuarryError::InvalidOption(_))
+        ));
+
+        // 16 + FirstRow = 17 > 16 is rejected.
+        assert!(matches!(
+            Session::open(
+                &path,
+                OpenOptions {
+                    header_offset_rows: 16,
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                }
+            ),
+            Err(QuarryError::InvalidOption(_))
+        ));
+
+        // 15 + FirstRow = 16 is allowed.
+        let s15 = Session::open(
+            &path,
+            OpenOptions {
+                header_offset_rows: 15,
+                header_mode: HeaderMode::FirstRow,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(s15.header_offset_rows(), 15);
+        assert_eq!(s15.header_row_index(), Some(15));
+        assert_eq!(s15.frozen_header_row_count(), 16);
+        assert_eq!(s15.data_start_row(), 16);
+        assert_eq!(s15.preamble_rows().len(), 15);
+
+        // 16 + NoHeader = 16 is allowed.
+        let s16 = Session::open(
+            &path,
+            OpenOptions {
+                header_offset_rows: 16,
+                header_mode: HeaderMode::NoHeader,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(s16.frozen_header_row_count(), 16);
+        assert_eq!(s16.data_start_row(), 16);
+        assert_eq!(s16.header_row_index(), None);
+
+        // 16 + Auto clamps has_header to false so frozen band never exceeds 16.
+        let s16_auto = Session::open(
+            &path,
+            OpenOptions {
+                header_offset_rows: 16,
+                header_mode: HeaderMode::Auto,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(!s16_auto.dialect.has_header);
+        assert_eq!(s16_auto.frozen_header_row_count(), 16);
+    }
+
+    #[test]
+    fn frozen_header_band_excluded_from_data_ops_and_persisted_with_edits() {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        use crate::{
+            CaseSensitivity, DuplicateOptions, DuplicateOutcome, DuplicateSpec, DuplicateTarget,
+            FilterExportOutcome, FilterOperator, FilterQuery, FrozenHeaderEdits,
+            LiteralReplacement, ReplaceAllOptions, ReplaceAllOutcome, SearchOutcome,
+            SearchPosition, SortDirection, SortMode, SortOptions, SortOutcome, SortSpec,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.csv");
+        // 2 preamble rows + 1 header row = 3 frozen header rows (rows 0, 1, 2).
+        // Data rows start at physical row 3.
+        let csv = concat!(
+            "Report,match,2026-11-28\n",
+            "Region,match,USD\n",
+            "id,tag,amount\n",
+            "3,match,300\n",
+            "1,other,100\n",
+            "2,match,200\n",
+            "2,match,200\n",
+        );
+        fs::write(&path, csv).unwrap();
+
+        let session = Session::open(
+            &path,
+            OpenOptions {
+                delimiter: Some(b','),
+                header_mode: HeaderMode::FirstRow,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(session.header_offset_rows(), 2);
+        assert_eq!(session.header_row_index(), Some(2));
+        assert_eq!(session.frozen_header_row_count(), 3);
+        assert_eq!(session.data_start_row(), 3);
+        assert_eq!(session.preamble_rows().len(), 2);
+        assert_eq!(session.preamble_rows()[0].fields[0], b"Report");
+        assert_eq!(session.header_row().unwrap().fields[0], b"id");
+
+        // 1. Filter excludes frozen header rows even though rows 0 and 1 contain "match".
+        let query = FilterQuery::single(1, FilterOperator::Equals, b"match".to_vec());
+        let filter_idx = session.start_filter(query.clone()).unwrap().wait().unwrap();
+        assert_eq!(filter_idx.matches_found(), 3);
+        let matched = session.read_filtered_rows(&filter_idx, 0, 10).unwrap();
+        let matched_rows: Vec<u64> = matched.iter().map(|m| m.row).collect();
+        assert_eq!(matched_rows, vec![3, 5, 6]);
+
+        // 2. Search excludes frozen header rows even though rows 0 and 1 contain "match".
+        let idx = session
+            .start_indexing(IndexConfig::default())
+            .unwrap()
+            .wait()
+            .unwrap();
+        let search_out = session
+            .start_search(
+                &idx,
+                b"match".to_vec(),
+                SearchPosition { row: 0, column: 0 },
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        match search_out {
+            SearchOutcome::Match(found) => assert_eq!(found.row, 3),
+            other => panic!("expected first match at data row 3, got {other:?}"),
+        }
+
+        // 3. Frozen header edits persist on Sort, Deduplicate, Replace All, Filtered Export, and Save As.
+        let frozen_edits = FrozenHeaderEdits {
+            preamble: BTreeMap::from([((0, 0), b"Q4 Report".to_vec())]),
+            headers: BTreeMap::from([(2, b"total_usd".to_vec())]),
+        };
+
+        // Reject data cell edits targeting frozen band rows (< 3).
+        assert!(matches!(
+            session.start_save_as_with_frozen_header_edits(
+                frozen_edits.clone(),
+                BTreeMap::from([((2, 0), b"bad".to_vec())]),
+                None,
+                dir.path().join("bad-cell.csv"),
+            ),
+            Err(QuarryError::InvalidOption(_))
+        ));
+        // Reject preamble edits targeting header/data rows (>= 2).
+        assert!(matches!(
+            session.start_save_as_with_frozen_header_edits(
+                FrozenHeaderEdits {
+                    preamble: BTreeMap::from([((2, 0), b"bad".to_vec())]),
+                    headers: BTreeMap::new(),
+                },
+                BTreeMap::new(),
+                None,
+                dir.path().join("bad-preamble.csv"),
+            ),
+            Err(QuarryError::InvalidOption(_))
+        ));
+
+        // Sort by column 0 ascending -> frozen rows 0..3 stay fixed at top with edits applied!
+        let sorted_path = dir.path().join("sorted.csv");
+        let sort_out = session
+            .start_create_sorted_working_copy_with_frozen_header_edits(
+                frozen_edits.clone(),
+                BTreeMap::new(),
+                SortSpec {
+                    column: 0,
+                    mode: SortMode::Number,
+                    direction: SortDirection::Ascending,
+                    case_sensitivity: CaseSensitivity::Sensitive,
+                },
+                &sorted_path,
+                SortOptions::default(),
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        let SortOutcome::Complete(sort_summary) = sort_out else {
+            panic!("expected sort complete");
+        };
+        assert_eq!(sort_summary.header_rows, 3);
+        assert_eq!(sort_summary.rows_sorted, 4);
+        assert_eq!(
+            fs::read_to_string(&sorted_path).unwrap(),
+            concat!(
+                "Q4 Report,match,2026-11-28\n",
+                "Region,match,USD\n",
+                "id,tag,total_usd\n",
+                "1,other,100\n",
+                "2,match,200\n",
+                "2,match,200\n",
+                "3,match,300\n",
+            )
+        );
+
+        // Deduplicate on column 1 -> frozen rows stay at top; data duplicates deduplicated.
+        let dedup_path = dir.path().join("dedup.csv");
+        let dup_out = session
+            .start_find_duplicates_with_frozen_header_edits(
+                frozen_edits.clone(),
+                BTreeMap::new(),
+                DuplicateSpec {
+                    target: DuplicateTarget::Columns(vec![0, 1]),
+                    case_sensitivity: CaseSensitivity::Sensitive,
+                },
+                &dedup_path,
+                DuplicateOptions::default(),
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        let DuplicateOutcome::Complete(dup_summary) = dup_out else {
+            panic!("expected dedup complete");
+        };
+        assert_eq!(dup_summary.header_rows, 3);
+        assert_eq!(dup_summary.duplicate_rows, 1);
+        assert_eq!(
+            fs::read_to_string(&dedup_path).unwrap(),
+            concat!(
+                "Q4 Report,match,2026-11-28\n",
+                "Region,match,USD\n",
+                "id,tag,total_usd\n",
+                "3,match,300\n",
+                "1,other,100\n",
+                "2,match,200\n",
+            )
+        );
+
+        // Replace All "match" -> "HIT" must NOT modify rows 0..3!
+        let replaced_path = dir.path().join("replaced.csv");
+        let rep_out = session
+            .start_create_replaced_working_copy_with_frozen_header_edits(
+                frozen_edits.clone(),
+                BTreeMap::new(),
+                LiteralReplacement {
+                    needle: b"match".to_vec(),
+                    replacement: b"HIT".to_vec(),
+                    case_sensitivity: CaseSensitivity::Sensitive,
+                },
+                &replaced_path,
+                ReplaceAllOptions::default(),
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        let ReplaceAllOutcome::Complete(rep_summary) = rep_out else {
+            panic!("expected replace complete");
+        };
+        assert_eq!(rep_summary.replacements, 3);
+        assert_eq!(
+            fs::read_to_string(&replaced_path).unwrap(),
+            concat!(
+                "Q4 Report,match,2026-11-28\n",
+                "Region,match,USD\n",
+                "id,tag,total_usd\n",
+                "3,HIT,300\n",
+                "1,other,100\n",
+                "2,HIT,200\n",
+                "2,HIT,200\n",
+            )
+        );
+
+        // Filtered Export preserves all 3 frozen header rows with edits + matching data rows.
+        let filtered_path = dir.path().join("filtered.csv");
+        let fexp_out = session
+            .start_filtered_export_with_frozen_header_edits(
+                query,
+                Arc::default(),
+                frozen_edits.clone(),
+                &filtered_path,
+                None,
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        let FilterExportOutcome::Complete(fexp_summary) = fexp_out else {
+            panic!("expected filtered export complete");
+        };
+        assert_eq!(fexp_summary.rows_written, 3);
+        assert_eq!(
+            fs::read_to_string(&filtered_path).unwrap(),
+            concat!(
+                "Q4 Report,match,2026-11-28\n",
+                "Region,match,USD\n",
+                "id,tag,total_usd\n",
+                "3,match,300\n",
+                "2,match,200\n",
+                "2,match,200\n",
+            )
+        );
+
+        // Save As persists frozen header edits + data cell edits.
+        let saved_path = dir.path().join("saved.csv");
+        session
+            .start_save_as_with_frozen_header_edits(
+                frozen_edits,
+                BTreeMap::from([((4, 1), b"edited".to_vec())]),
+                None,
+                &saved_path,
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&saved_path).unwrap(),
+            concat!(
+                "Q4 Report,match,2026-11-28\n",
+                "Region,match,USD\n",
+                "id,tag,total_usd\n",
+                "3,match,300\n",
+                "1,edited,100\n",
+                "2,match,200\n",
+                "2,match,200\n",
+            )
+        );
     }
 }
 

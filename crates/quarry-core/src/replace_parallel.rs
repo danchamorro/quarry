@@ -398,13 +398,18 @@ fn append_serialized_fields(
 fn append_rewritten_header(
     out: &mut Vec<u8>,
     record: &[u8],
+    row_number: u64,
     delimiter: u8,
     header_renames: &BTreeMap<usize, Vec<u8>>,
     max_record_bytes: usize,
 ) -> Result<u64, QuarryError> {
-    let (prefix, body) = record
-        .strip_prefix(UTF8_BOM)
-        .map_or((&[][..], record), |stripped| (UTF8_BOM, stripped));
+    let (prefix, body) = if row_number == 0 {
+        record
+            .strip_prefix(UTF8_BOM)
+            .map_or((&[][..], record), |stripped| (UTF8_BOM, stripped))
+    } else {
+        (&[][..], record)
+    };
     let fields = parse_record(body, delimiter)?;
     if header_renames
         .last_key_value()
@@ -434,7 +439,57 @@ fn append_rewritten_header(
         &values,
         delimiter,
         ending,
-        true,
+        row_number == 0,
+        max_record_bytes,
+    )
+}
+
+fn append_rewritten_preamble(
+    out: &mut Vec<u8>,
+    record: &[u8],
+    row_number: u64,
+    delimiter: u8,
+    preamble_edits: &BTreeMap<(u64, usize), Vec<u8>>,
+    max_record_bytes: usize,
+) -> Result<u64, QuarryError> {
+    let (prefix, body) = if row_number == 0 {
+        record
+            .strip_prefix(UTF8_BOM)
+            .map_or((&[][..], record), |stripped| (UTF8_BOM, stripped))
+    } else {
+        (&[][..], record)
+    };
+    let fields = parse_record(body, delimiter)?;
+    if preamble_edits
+        .range((row_number, 0)..=(row_number, usize::MAX))
+        .next_back()
+        .is_some_and(|((_, column), _)| *column >= fields.len())
+    {
+        return Err(QuarryError::InvalidOption(
+            "preamble edit column is out of range",
+        ));
+    }
+    let ending = if body.ends_with(b"\r\n") {
+        b"\r\n".as_slice()
+    } else if body.ends_with(b"\n") {
+        b"\n".as_slice()
+    } else {
+        b"".as_slice()
+    };
+    let mut values = Vec::with_capacity(fields.len());
+    for (column, field) in fields.iter().enumerate() {
+        let value = preamble_edits
+            .get(&(row_number, column))
+            .map_or_else(|| field.as_ref(), Vec::as_slice);
+        values.push(value.to_vec());
+    }
+    append_serialized_fields(
+        out,
+        prefix,
+        &values,
+        delimiter,
+        ending,
+        row_number == 0,
         max_record_bytes,
     )
 }
@@ -450,6 +505,8 @@ fn append_replaced_record(
     row_number: u64,
     delimiter: u8,
     has_header: bool,
+    header_offset_rows: usize,
+    preamble_edits: &BTreeMap<(u64, usize), Vec<u8>>,
     header_renames: &BTreeMap<usize, Vec<u8>>,
     cell_edits: &BTreeMap<(u64, usize), Vec<u8>>,
     matcher: &ByteMatcher,
@@ -462,11 +519,38 @@ fn append_replaced_record(
             limit: max_record_bytes,
         });
     }
-    if has_header && row_number == 0 {
+    let header_offset = header_offset_rows as u64;
+    if row_number < header_offset {
+        let has_preamble_edits = preamble_edits
+            .range((row_number, 0)..=(row_number, usize::MAX))
+            .next()
+            .is_some();
+        if !has_preamble_edits {
+            out.extend_from_slice(record);
+        } else {
+            append_rewritten_preamble(
+                out,
+                record,
+                row_number,
+                delimiter,
+                preamble_edits,
+                max_record_bytes,
+            )?;
+        }
+        return Ok(0);
+    }
+    if has_header && row_number == header_offset {
         if header_renames.is_empty() {
             out.extend_from_slice(record);
         } else {
-            append_rewritten_header(out, record, delimiter, header_renames, max_record_bytes)?;
+            append_rewritten_header(
+                out,
+                record,
+                row_number,
+                delimiter,
+                header_renames,
+                max_record_bytes,
+            )?;
         }
         return Ok(0);
     }
@@ -566,6 +650,8 @@ fn estimate_replace_memory(
     delimiter: u8,
     row_number: u64,
     has_header: bool,
+    header_offset_rows: usize,
+    preamble_edits: &BTreeMap<(u64, usize), Vec<u8>>,
     header_renames: &BTreeMap<usize, Vec<u8>>,
     cell_edits: &BTreeMap<(u64, usize), Vec<u8>>,
     matcher: &ByteMatcher,
@@ -573,13 +659,23 @@ fn estimate_replace_memory(
     expansion_ratio: usize,
     max_record_bytes: usize,
 ) -> (usize, usize) {
-    let is_header = has_header && row_number == 0;
-    let has_cell_edits = !is_header
+    let header_offset = header_offset_rows as u64;
+    let is_preamble = row_number < header_offset;
+    let is_header = has_header && row_number == header_offset;
+    let has_preamble_edits = is_preamble
+        && preamble_edits
+            .range((row_number, 0)..=(row_number, usize::MAX))
+            .next()
+            .is_some();
+    let has_cell_edits = !is_preamble
+        && !is_header
         && cell_edits
             .range((row_number, 0)..=(row_number, usize::MAX))
             .next()
             .is_some();
-    let takes_verbatim_fast_path = if is_header {
+    let takes_verbatim_fast_path = if is_preamble {
+        !has_preamble_edits
+    } else if is_header {
         header_renames.is_empty()
     } else {
         !has_cell_edits && !needle_contains_quote && matcher.find(rec).is_none()
@@ -587,7 +683,12 @@ fn estimate_replace_memory(
     if takes_verbatim_fast_path {
         return (rec.len(), rec.len());
     }
-    let edit_bytes: usize = if is_header {
+    let edit_bytes: usize = if has_preamble_edits {
+        preamble_edits
+            .range((row_number, 0)..=(row_number, usize::MAX))
+            .map(|(_, value)| value.len())
+            .sum()
+    } else if is_header {
         header_renames.values().map(Vec::len).sum()
     } else if has_cell_edits {
         cell_edits
@@ -661,6 +762,7 @@ pub(super) fn copy_with_replaced_records_parallel(
     let stop_flag = Arc::new(AtomicBool::new(false));
     let earliest_error_row = Arc::new(AtomicU64::new(u64::MAX));
     let earliest_error: Arc<Mutex<Option<(u64, QuarryError)>>> = Arc::new(Mutex::new(None));
+    let preamble_edits = Arc::new(edits.preamble.clone());
     let header_renames = Arc::new(edits.headers.clone());
     let cell_edits = Arc::new(edits.cells.clone());
     let replacement = Arc::new(replacement.clone());
@@ -699,6 +801,7 @@ pub(super) fn copy_with_replaced_records_parallel(
         let stop_flag = Arc::clone(&stop_flag);
         let earliest_error_row = Arc::clone(&earliest_error_row);
         let earliest_error = Arc::clone(&earliest_error);
+        let preamble_edits = Arc::clone(&preamble_edits);
         let header_renames = Arc::clone(&header_renames);
         let cell_edits = Arc::clone(&cell_edits);
         let replacement = Arc::clone(&replacement);
@@ -957,6 +1060,8 @@ pub(super) fn copy_with_replaced_records_parallel(
                         delimiter,
                         row_num,
                         has_header,
+                        config.header_offset_rows,
+                        &preamble_edits,
                         &header_renames,
                         &cell_edits,
                         &matcher,
@@ -1113,6 +1218,8 @@ pub(super) fn copy_with_replaced_records_parallel(
                         row_num,
                         delimiter,
                         has_header,
+                        config.header_offset_rows,
+                        &preamble_edits,
                         &header_renames,
                         &cell_edits,
                         &matcher,
@@ -1567,9 +1674,18 @@ pub(super) fn copy_with_replaced_records_parallel(
     if current_stripe != stripes.len() {
         return Err(QuarryError::SourceChanged);
     }
-    if has_header && total_physical_rows == 0 {
+    if has_header && total_physical_rows <= config.header_offset_rows as u64 {
         return Err(QuarryError::InvalidOption(
             "source does not contain a header row",
+        ));
+    }
+    if edits
+        .preamble
+        .last_key_value()
+        .is_some_and(|((row, _), _)| *row >= total_physical_rows)
+    {
+        return Err(QuarryError::InvalidOption(
+            "preamble edit row is out of range",
         ));
     }
     if edits

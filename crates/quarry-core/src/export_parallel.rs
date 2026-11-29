@@ -576,6 +576,7 @@ impl ExportMergeState {
                     self.rows_scanned,
                     rec_start == 0,
                     data_start,
+                    config.header_offset_rows,
                     delimiter,
                     query,
                     edits,
@@ -604,6 +605,7 @@ impl ExportMergeState {
                 self.rows_scanned,
                 rec_start == 0,
                 data_start,
+                config.header_offset_rows,
                 delimiter,
                 query,
                 edits,
@@ -690,7 +692,7 @@ impl ExportMergeState {
                 let chunk = result?;
                 let chunk_end = chunk.end;
 
-                if chunk.start == 0 {
+                if chunk.start == 0 || self.rows_scanned < data_start {
                     self.write_range_sequential(
                         file,
                         chunk.start,
@@ -774,6 +776,7 @@ impl ExportMergeState {
                             self.rows_scanned,
                             self.open_record_start == 0,
                             data_start,
+                            config.header_offset_rows,
                             delimiter,
                             query,
                             edits,
@@ -790,18 +793,19 @@ impl ExportMergeState {
 
                         if let Some(tail) = q.tail {
                             let tail_base = self.rows_scanned;
-                            let has_edits_in_tail = !edits.cells.is_empty()
-                                && edits
-                                    .cells
-                                    .range(
-                                        (tail_base, 0)
-                                            ..=(
-                                                tail_base.saturating_add(tail.rows_scanned),
-                                                usize::MAX,
-                                            ),
-                                    )
-                                    .next()
-                                    .is_some();
+                            let has_edits_in_tail = tail_base < data_start
+                                || (!edits.cells.is_empty()
+                                    && edits
+                                        .cells
+                                        .range(
+                                            (tail_base, 0)
+                                                ..=(
+                                                    tail_base.saturating_add(tail.rows_scanned),
+                                                    usize::MAX,
+                                                ),
+                                        )
+                                        .next()
+                                        .is_some());
                             if has_edits_in_tail {
                                 self.write_range_sequential(
                                     file,
@@ -929,6 +933,7 @@ fn scan_export_giant_line_sequential(
                         merge.rows_scanned,
                         rec_start == 0,
                         data_start,
+                        config.header_offset_rows,
                         delimiter,
                         query,
                         edits,
@@ -951,6 +956,7 @@ fn scan_export_giant_line_sequential(
                                 merge.rows_scanned,
                                 rec_start == 0,
                                 data_start,
+                                config.header_offset_rows,
                                 delimiter,
                                 query,
                                 edits,
@@ -998,6 +1004,7 @@ fn scan_export_giant_line_sequential(
                 merge.rows_scanned,
                 rec_start == 0,
                 data_start,
+                config.header_offset_rows,
                 delimiter,
                 query,
                 edits,
@@ -1474,7 +1481,11 @@ mod tests {
             query,
             par_dest.clone(),
             session.export_config(),
-            FilteredEdits { cells, headers },
+            FilteredEdits {
+                cells,
+                headers,
+                preamble: BTreeMap::new(),
+            },
             Some(session.source_stamp.clone()),
             ExportParallelTuning {
                 requested_threads: 4,
