@@ -9139,3 +9139,179 @@ async fn custom_toml_themes_apply_persist_import_and_fallback_on_low_contrast(
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_errors(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let keymap_path = dir.path().join("quarry/keymap.toml");
+    let sample_csv = dir.path().join("keymap_test.csv");
+    std::fs::write(&sample_csv, "id,name\n1,Ada\n2,Grace\n").unwrap();
+
+    let is_macos = cfg!(target_os = "macos");
+    let has_action_key = |cx: &App, action_name: &str, key: &str| -> bool {
+        cx.key_bindings().borrow().bindings().any(|b| {
+            b.action().name() == action_name
+                && b.keystrokes().len() == 1
+                && b.keystrokes()[0].key() == key
+        })
+    };
+    let palette_action_name = crate::menus::OpenCommandPalette.name();
+    let quit_action_name = crate::menus::QuitApp.name();
+
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        let controller = WorkbenchController::reset_for_test_with_keymap(
+            cx,
+            WorkbenchSchedulerConfig {
+                index_cache_enabled: false,
+                ..WorkbenchSchedulerConfig::default()
+            },
+            Some(keymap_path.clone()),
+        );
+        let initial = controller.read(cx).resolved_keymap().clone();
+        crate::menus::apply_keymap_bindings(&initial, cx);
+        install_menus(cx);
+        controller
+    });
+    let (handle, view) = open_test_window(cx, &controller);
+    let (handle2, view2) = open_test_window(cx, &controller);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![sample_csv.clone()],
+                OpenOptions::default(),
+                None,
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|i| i.index_done)
+    });
+
+    // 1. Defaults active: OpenCommandPalette is bound to k, QuitApp is bound to q, base bindings intact.
+    let base_count = cx.update(|cx| {
+        assert!(has_action_key(cx, palette_action_name, "k"));
+        assert!(!has_action_key(cx, palette_action_name, "p"));
+        assert!(has_action_key(cx, quit_action_name, "q"));
+        cx.key_bindings().borrow().bindings().count()
+    });
+    assert!(
+        base_count > 30,
+        "expected base + Quarry bindings, got {base_count}"
+    );
+
+    // 2. Open the Keybindings dialog and verify it renders cleanly.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_keybindings_action(&crate::menus::OpenKeybindings, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(view.read(cx).editing);
+    })
+    .unwrap();
+
+    // 3. Create sample keymap.toml without overwriting existing content.
+    cx.update_window(handle.into(), |_, window, cx| {
+        let (created, resolved) = controller
+            .update(cx, |c, cx| c.install_sample_keymap(cx))
+            .expect("sample keymap creation should succeed");
+        assert!(created);
+        assert_eq!(resolved.override_count, 0);
+        crate::menus::apply_keymap_bindings(&resolved, cx);
+        window.render_frame(cx);
+        let (created_again, _) = controller
+            .update(cx, |c, cx| c.install_sample_keymap(cx))
+            .expect("second call should preserve existing file");
+        assert!(!created_again);
+    })
+    .unwrap();
+    assert!(keymap_path.exists());
+
+    // 4. Write custom overrides, reload, and verify GPUI keymap, Command Palette hints, and multi-window menu sync.
+    std::fs::write(
+        &keymap_path,
+        "[bindings]\ncommand_palette = \"primary-p\"\ntoggle_word_wrap = \"alt-w\"\ngo_to_row_or_column = \"\"\n",
+    )
+    .unwrap();
+    let gen_before = cx.update(|cx| {
+        view.read(cx)
+            .menu_check_state_for_test(cx)
+            .keymap_generation
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        let resolved = controller.update(cx, |c, cx| c.reload_keymap(cx));
+        assert_eq!(resolved.override_count, 3);
+        assert!(!resolved.using_fallback);
+        assert!(resolved.warning.is_none());
+        crate::menus::apply_keymap_bindings(&resolved, cx);
+        view.update(cx, |q, cx| q.sync_app_menus_force(cx));
+        window.render_frame(cx);
+
+        assert!(has_action_key(cx, palette_action_name, "p"));
+        assert!(!has_action_key(cx, palette_action_name, "k"));
+        assert!(has_action_key(cx, quit_action_name, "q"));
+        assert_eq!(
+            resolved.display_shortcut_for_command(
+                quarry_workbench::CommandId::OpenCommandPalette,
+                is_macos,
+            ),
+            Some(Some(if is_macos { "⌘P" } else { "Ctrl+P" }.to_owned()))
+        );
+        assert_eq!(
+            resolved.display_shortcut_for_command(
+                quarry_workbench::CommandId::GoToRowOrColumn,
+                is_macos,
+            ),
+            Some(None)
+        );
+        assert!(
+            view.read(cx)
+                .menu_check_state_for_test(cx)
+                .keymap_generation
+                > gen_before
+        );
+    })
+    .unwrap();
+    cx.update_window(handle2.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            view2
+                .read(cx)
+                .menu_check_state_for_test(cx)
+                .keymap_generation
+                > gen_before
+        );
+    })
+    .unwrap();
+
+    // 5. Write a conflicting keymap.toml and verify safe fallback to defaults with actionable warning.
+    std::fs::write(
+        &keymap_path,
+        "[bindings]\ncommand_palette = \"primary-f\"\n",
+    )
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        let fallback = controller.update(cx, |c, cx| c.reload_keymap(cx));
+        assert!(fallback.using_fallback);
+        assert!(
+            controller
+                .read(cx)
+                .keymap_warning()
+                .is_some_and(|w| w.contains("Keymap conflict"))
+        );
+        crate::menus::apply_keymap_bindings(&fallback, cx);
+        view.update(cx, |q, cx| q.sync_app_menus_force(cx));
+        window.render_frame(cx);
+
+        assert!(has_action_key(cx, palette_action_name, "k"));
+        assert!(!has_action_key(cx, palette_action_name, "p"));
+    })
+    .unwrap();
+}

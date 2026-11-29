@@ -158,15 +158,15 @@ use menus::{
     FindDuplicates, FindNext, FindPrevious, FindText, GoToRowOrColumn, InsertColumns, InsertRows,
     InspectFile, JoinFiles, MenuCheckState, MoveColumns, MoveTabToNewWindow, NewWindow,
     NextBookmark, NextTab, OpenCommandPalette, OpenContextMenu, OpenFile, OpenIso88591,
-    OpenSection, OpenUtf8, OpenUtf16Be, OpenUtf16Le, OpenWindows1252, PauseResumeIndexing,
-    PinSelectedColumn, PreviousBookmark, PreviousTab, QUARRY_KEY_CONTEXT, QuitApp, RedoEdit,
-    ReloadFromDisk, RenameHeader, ReplaceText, SaveAsFile, SaveAsUtf8, SaveFile, ShowAllWhitespace,
-    SortRows, SplitColumn, TemporaryStorage, ThemeCustom, ThemeDark, ThemeLight,
+    OpenKeybindings, OpenSection, OpenUtf8, OpenUtf16Be, OpenUtf16Le, OpenWindows1252,
+    PauseResumeIndexing, PinSelectedColumn, PreviousBookmark, PreviousTab, QUARRY_KEY_CONTEXT,
+    QuitApp, RedoEdit, ReloadFromDisk, RenameHeader, ReplaceText, SaveAsFile, SaveAsUtf8, SaveFile,
+    ShowAllWhitespace, SortRows, SplitColumn, TemporaryStorage, ThemeCustom, ThemeDark, ThemeLight,
     ThemeMenuSelection, ThemeOmarchy, ThemeSystem, ToggleBookmark, ToggleBookmarks,
     ToggleCellInspector, ToggleColumns, ToggleFilters, ToggleFocusMode, ToggleLiveWatch,
     ToggleQueryBar, ToggleSemanticTinting, ToggleVimMotions, ToggleWordWrap, UndoEdit,
-    UnpinAllColumns, UnpinSelectedColumn, VerifySectionBoundary, bind_shortcuts, encoding_label,
-    install_menus, sync_menus,
+    UnpinAllColumns, UnpinSelectedColumn, VerifySectionBoundary, apply_keymap_bindings,
+    encoding_label, install_menus, sync_menus,
 };
 
 /// Minimum desktop window size (`860 x 540`) matching Focus Mode's >= 95% data viewport guarantee.
@@ -850,6 +850,7 @@ impl QuarryWindow {
             word_wrap: controller.effective_word_wrap(self.window_id).is_active(),
             vim_motions: controller.vim_motions_enabled(),
             theme,
+            keymap_generation: controller.keymap_generation(),
         }
     }
 
@@ -3910,6 +3911,10 @@ impl QuarryWindow {
                 restore_focus = false;
                 self.theme_custom_action(&ThemeCustom, window, cx);
             }
+            CommandId::Keybindings => {
+                restore_focus = false;
+                self.open_keybindings_action(&OpenKeybindings, window, cx);
+            }
             CommandId::NewWindow => {
                 restore_focus = false;
                 self.new_window_action(&NewWindow, window, cx);
@@ -5795,6 +5800,73 @@ impl QuarryWindow {
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let on_closed = self.restore_grid_focus_callback(cx);
         workflows_ui::open_custom_themes_dialog(self.controller.clone(), on_closed, window, cx);
+    }
+
+    #[inline(never)]
+    fn render_keymap_banner(
+        &self,
+        tokens: &quarry_workbench::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let text = self.controller.read(cx).keymap_warning()?.to_owned();
+        let can_dismiss = self.controller.read(cx).resolved_keymap().warning.is_none();
+        Some(
+            div()
+                .id("keymap-warning-banner")
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .bg(rgb(tokens.warning_fill.to_rgb_hex()))
+                .text_color(rgb(tokens.warning_text.to_rgb_hex()))
+                .child(div().flex_1().min_w_0().child(text))
+                .when(can_dismiss, |bar| {
+                    bar.child(
+                        Button::new("dismiss-keymap-warning")
+                            .label("×")
+                            .accessibility_label("Dismiss keymap notice")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.controller.update(cx, |c, cx| c.clear_keymap_error(cx));
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn open_keybindings_action(
+        &mut self,
+        _: &OpenKeybindings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing || self.confirming {
+            return;
+        }
+        self.set_editing(true, cx);
+        self.panels.update(cx, |p, cx| p.close(window, cx));
+        let view = cx.entity().downgrade();
+        let on_keymap_applied = move |resolved: &quarry_workbench::ResolvedKeymap, cx: &mut App| {
+            apply_keymap_bindings(resolved, cx);
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |this, cx| this.sync_app_menus_force(cx));
+            }
+        };
+        let on_closed = self.restore_grid_focus_callback(cx);
+        workflows_ui::open_keybindings_dialog(
+            self.controller.clone(),
+            on_keymap_applied,
+            on_closed,
+            window,
+            cx,
+        );
     }
 
     fn about_quarry_action(
@@ -7696,6 +7768,7 @@ impl Render for QuarryWindow {
             .on_action(cx.listener(Self::theme_dark_action))
             .on_action(cx.listener(Self::theme_omarchy_action))
             .on_action(cx.listener(Self::theme_custom_action))
+            .on_action(cx.listener(Self::open_keybindings_action))
             .on_action(cx.listener(Self::toggle_columns_action))
             .on_action(cx.listener(Self::toggle_filters_action))
             .on_action(cx.listener(Self::toggle_query_bar_action))
@@ -7915,6 +7988,10 @@ impl Render for QuarryWindow {
         if !focus_mode {
             if let Some(theme_banner) = self.render_theme_banner(&tokens, cx) {
                 body = body.child(theme_banner);
+            }
+
+            if let Some(keymap_banner) = self.render_keymap_banner(&tokens, cx) {
+                body = body.child(keymap_banner);
             }
 
             if let Some(msg) = message {
@@ -8414,9 +8491,10 @@ fn main() {
     });
     application.run(move |cx| {
         gpui_kit::init(cx);
-        bind_shortcuts(cx);
-        install_menus(cx);
         let controller = WorkbenchController::init(cx);
+        let initial_keymap = controller.read(cx).resolved_keymap().clone();
+        apply_keymap_bindings(&initial_keymap, cx);
+        install_menus(cx);
         let initial_theme = controller.read(cx).resolved_theme().clone();
         apply_resolved_theme(&initial_theme, cx);
         let quit_controller = controller.clone();

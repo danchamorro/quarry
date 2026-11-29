@@ -446,7 +446,14 @@ impl Render for CommandPalette {
                         enabled,
                         disabled_reason,
                     } => {
-                        let shortcut = matched.command.shortcut(is_macos);
+                        let shortcut = self
+                            .controller
+                            .read(cx)
+                            .resolved_keymap()
+                            .display_shortcut_for_command(matched.command.id, is_macos)
+                            .unwrap_or_else(|| {
+                                matched.command.shortcut(is_macos).map(str::to_owned)
+                            });
                         let bg = if is_selected {
                             cx.theme().accent
                         } else {
@@ -464,7 +471,7 @@ impl Render for CommandPalette {
                                 "{}: {} (unavailable: {reason})",
                                 matched.command.category, matched.command.label
                             )
-                        } else if let Some(sc) = shortcut {
+                        } else if let Some(sc) = shortcut.as_deref() {
                             format!(
                                 "{}: {}, {sc}",
                                 matched.command.category, matched.command.label

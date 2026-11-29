@@ -609,6 +609,14 @@ const PALETTE_COMMANDS: &[PaletteCommand] = &[
         keywords: &["appearance", "toml", "palette", "import", "custom"],
     },
     PaletteCommand {
+        id: CommandId::Keybindings,
+        label: "Keybindings: Customize Keymap…",
+        category: "View",
+        shortcut_macos: None,
+        shortcut_other: None,
+        keywords: &["shortcuts", "hotkeys", "keymap", "toml", "bindings", "keys"],
+    },
+    PaletteCommand {
         id: CommandId::NewWindow,
         label: "New Window",
         category: "Window",
