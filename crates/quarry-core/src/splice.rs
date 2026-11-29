@@ -676,6 +676,21 @@ fn copy_file_range_streaming(
     Ok(Some(copied))
 }
 
+fn section_local_data_start(
+    bounds: &SectionBounds,
+    header_offset_rows: usize,
+    has_header: bool,
+) -> u64 {
+    let frozen = (header_offset_rows + usize::from(has_header)) as u64;
+    if bounds.snapped.base == 0 {
+        frozen
+    } else if let Some(first_global_row) = bounds.first_global_row() {
+        frozen.saturating_sub(first_global_row)
+    } else {
+        0
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start_section_splice(
     parent_path: PathBuf,
@@ -706,17 +721,12 @@ pub(crate) fn start_section_splice(
     if config.chunk_bytes == 0 {
         return Err(QuarryError::InvalidOption("splice chunk must be non-zero"));
     }
-    let aligned_start = parent_bounds.snapped.base;
     let aligned_end = parent_bounds.snapped_end();
     if aligned_end > parent_file_size {
         return Err(QuarryError::SourceChanged);
     }
-    let section_is_interior = aligned_start > 0;
-    let data_start = if section_is_interior {
-        0
-    } else {
-        (config.header_offset_rows + usize::from(has_header)) as u64
-    };
+    let data_start =
+        section_local_data_start(&parent_bounds, config.header_offset_rows, has_header);
     if cell_edits
         .first_key_value()
         .is_some_and(|((row, _), _)| *row < data_start)
@@ -1287,11 +1297,8 @@ pub(crate) fn start_section_working_copy_op(
         ));
     }
     let section_is_interior = parent_bounds.snapped.base > 0;
-    let data_start = if section_is_interior {
-        0
-    } else {
-        (config.header_offset_rows + usize::from(has_header)) as u64
-    };
+    let data_start =
+        section_local_data_start(&parent_bounds, config.header_offset_rows, has_header);
     if cell_edits
         .first_key_value()
         .is_some_and(|((row, _), _)| *row < data_start)

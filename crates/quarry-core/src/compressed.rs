@@ -1873,10 +1873,9 @@ fn run_worker(worker: Worker, shared: &SharedState) -> Result<CompressedOpenOutc
                 .max(crate::DEFAULT_BOOTSTRAP_LIMIT),
             ..open_options
         };
-        if let Ok(refreshed) = Session::open_checked(&path, refresh_opts, Some(encoding), false) {
-            dialect = refreshed.dialect;
-            first_rows = refreshed.first_rows;
-        }
+        let refreshed = Session::open_checked(&path, refresh_opts, Some(encoding), false)?;
+        dialect = refreshed.dialect;
+        first_rows = refreshed.first_rows;
     }
     let file_size = stamp.file_size();
     let session = Session {

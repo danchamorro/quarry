@@ -3266,14 +3266,27 @@ pub(super) fn write_output_header_and_bom(
                 if stream_buf.is_empty() {
                     stream_buf.resize(64 * 1024, 0);
                 }
+                let mut pending_len = 0usize;
                 loop {
                     let read = reader
-                        .read(&mut stream_buf)
+                        .read(&mut stream_buf[pending_len..])
                         .map_err(|error| crate::storage::storage_error(spill.as_ref(), error))?;
                     if read == 0 {
+                        if pending_len > 0 {
+                            write_output(output, &stream_buf[..pending_len], shared)?;
+                        }
                         break;
                     }
-                    write_output(output, &stream_buf[..read], shared)?;
+                    let total = pending_len + read;
+                    let trailing = trailing_incomplete_utf8_len(&stream_buf[..total]);
+                    let emit_len = total - trailing;
+                    if emit_len > 0 {
+                        write_output(output, &stream_buf[..emit_len], shared)?;
+                    }
+                    pending_len = trailing;
+                    if pending_len > 0 {
+                        stream_buf.copy_within(emit_len..total, 0);
+                    }
                 }
             }
         }
@@ -3287,4 +3300,22 @@ pub(super) fn write_output_header_and_bom(
     }
     shared.bytes_written.store(bytes_written, Ordering::Release);
     Ok(bytes_written)
+}
+
+fn trailing_incomplete_utf8_len(bytes: &[u8]) -> usize {
+    let check_start = bytes.len().saturating_sub(3);
+    for start in check_start..bytes.len() {
+        let lead = bytes[start];
+        let expected = match lead {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => continue,
+        };
+        let tail = &bytes[start..];
+        if tail.len() < expected && tail[1..].iter().all(|b| (b & 0xC0) == 0x80) {
+            return tail.len();
+        }
+    }
+    0
 }

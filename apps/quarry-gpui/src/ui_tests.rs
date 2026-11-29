@@ -8281,9 +8281,36 @@ async fn pinned_columns_cap_unpin_on_hide_structural_remap_and_jump_across_col_6
             .is_some_and(|s| s.index_done && s.headers.len() == 80)
     });
 
-    // 1. Pin up to 8 columns (non-dirty); 9th pin must be rejected cleanly.
+    // 1. Pinning a column to the left must keep table cell selection aligned to the same source cell.
     cx.update_window(win.into(), |_, window, cx| {
-        for col in [2usize, 0, 5, 10, 12, 15, 20, 25] {
+        // Select row 0, source col 1 (table col 2 before any pins).
+        view.update(cx, |q, cx| {
+            q.select_cell_from_table(0, 2, window, cx);
+        });
+        view.read(cx)
+            .table
+            .update(cx, |table, cx| table.set_selected_cell(0, 2, cx));
+        assert_eq!(view.read(cx).table.read(cx).selected_cell(), Some((0, 2)));
+
+        // Pin source col 2 left -> visible columns become [2, 0, 1, 3, ...], so source col 1 moves
+        // from table col 2 to table col 3!
+        view.update(cx, |q, cx| q.set_column_pinned(2, true, cx));
+        assert_eq!(
+            view.read(cx).table.read(cx).selected_cell(),
+            Some((0, 3)),
+            "table cell selection must follow source col 1 when col 2 is pinned left"
+        );
+        assert_eq!(
+            view.read(cx)
+                .table
+                .read(cx)
+                .delegate()
+                .source_column_at(3, cx),
+            Some(1)
+        );
+
+        // Pin the rest up to 8 columns (non-dirty); 9th pin must be rejected cleanly.
+        for col in [0usize, 5, 10, 12, 15, 20, 25] {
             view.update(cx, |q, cx| q.set_column_pinned(col, true, cx));
         }
         let snap = view.read(cx).snapshot(cx).unwrap();
@@ -8610,17 +8637,19 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
         assert!(!view.read(cx).is_focus_mode());
         let normal_table_h = f32::from(window.find("table").bounds().size.height);
 
-        // Open Find Bar & Query Bar before entering Focus Mode: entering Focus Mode must close them
-        // so data rows still meet the >= 95% height requirement cleanly.
+        // Open Find Bar, Query Bar & Cell Inspector before entering Focus Mode: entering Focus
+        // Mode must close all of them so data rows still meet the >= 95% height requirement cleanly.
         view.update(cx, |q, cx| {
             q.find_bar
                 .update(cx, |bar, cx| bar.open_find(false, window, cx));
             q.query_bar
                 .update(cx, |bar, cx| bar.open_and_focus(window, cx));
+            q.execute_command(quarry_workbench::CommandId::ToggleCellInspector, window, cx);
         });
         window.render_frame(cx);
         assert!(view.read(cx).find_bar.read(cx).is_open());
         assert!(view.read(cx).query_bar.read(cx).is_open());
+        assert!(view.read(cx).cell_inspector.read(cx).is_open());
 
         // Enter Focus Mode.
         view.update(cx, |q, cx| {
@@ -8630,6 +8659,7 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
         assert!(view.read(cx).is_focus_mode());
         assert!(!view.read(cx).find_bar.read(cx).is_open());
         assert!(!view.read(cx).query_bar.read(cx).is_open());
+        assert!(!view.read(cx).cell_inspector.read(cx).is_open());
         let menu_state = view.read(cx).menu_check_state_for_test(cx);
         assert!(menu_state.focus_mode);
 

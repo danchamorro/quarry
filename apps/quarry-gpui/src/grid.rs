@@ -70,6 +70,7 @@ pub struct Grid {
     widths: HashMap<usize, Pixels>,
     visible_rows: Range<usize>,
     visible_columns: Range<usize>,
+    row_scroll_start: Cell<Option<(usize, usize)>>,
     wrap_cache: RowWrapCache,
     semantic_cache: SemanticTintCache,
     frame_budget: WrapFrameBudget,
@@ -92,6 +93,7 @@ impl Grid {
             widths: HashMap::new(),
             visible_rows: 0..40,
             visible_columns: 0..16,
+            row_scroll_start: Cell::new(None),
             wrap_cache: RowWrapCache::default(),
             semantic_cache: SemanticTintCache::default(),
             frame_budget: WrapFrameBudget::default_frame(),
@@ -734,18 +736,19 @@ impl TableDelegate for Grid {
                 controller.semantic_tinting_enabled(),
             )
         };
-        if wrap_active {
-            if self.frame_ended.replace(false) {
+        if self.frame_ended.replace(false) {
+            self.row_scroll_start.set(None);
+            if wrap_active {
                 self.frame_budget.reset();
             }
-            if !self.frame_end_scheduled.replace(true) {
-                let frame_ended = self.frame_ended.clone();
-                let frame_end_scheduled = self.frame_end_scheduled.clone();
-                window.defer(cx, move |_, _| {
-                    frame_ended.set(true);
-                    frame_end_scheduled.set(false);
-                });
-            }
+        }
+        if !self.frame_end_scheduled.replace(true) {
+            let frame_ended = self.frame_ended.clone();
+            let frame_end_scheduled = self.frame_end_scheduled.clone();
+            window.defer(cx, move |_, _| {
+                frame_ended.set(true);
+                frame_end_scheduled.set(false);
+            });
         }
         let src_row_opt = self.source_row_at(row, cx);
         let src_col_opt = self.source_column_at(column, cx);
@@ -894,7 +897,12 @@ impl TableDelegate for Grid {
 
         if column > pinned_count {
             let scroll_ix = column - 1 - pinned_count;
-            if scroll_ix >= self.visible_columns.start.saturating_add(scrolling_budget) {
+            let first_scroll = match self.row_scroll_start.get() {
+                Some((r, first)) if r == row => first.min(scroll_ix),
+                _ => scroll_ix,
+            };
+            self.row_scroll_start.set(Some((row, first_scroll)));
+            if scroll_ix >= first_scroll.saturating_add(scrolling_budget) {
                 return cell.child(div().flex_1().min_w_0());
             }
         }
@@ -1182,5 +1190,6 @@ impl TableDelegate for Grid {
             });
         let end = range.end.min(range.start.saturating_add(budget));
         self.visible_columns = range.start..end;
+        self.row_scroll_start.set(None);
     }
 }

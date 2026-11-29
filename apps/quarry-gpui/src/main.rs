@@ -910,10 +910,11 @@ impl QuarryWindow {
                 .section
                 .as_deref()
                 .and_then(|s| s.first_global_data_row);
-            let schema_changed = doc_changed
-                || self.last_headers != info.headers
+            let columns_layout_changed = doc_changed
                 || self.last_shown_columns != info.shown_columns
-                || self.last_pinned_columns != info.pinned_columns
+                || self.last_pinned_columns != info.pinned_columns;
+            let schema_changed = columns_layout_changed
+                || self.last_headers != info.headers
                 || self.last_row_gutter_anchor != row_gutter_anchor;
             window.set_window_title(&format!(
                 "{}{} · Quarry",
@@ -936,7 +937,7 @@ impl QuarryWindow {
                     self.cancel_vim_pending(cx);
                     self.close_grid_context_menu_and_restore_focus(window, cx);
                 }
-                let incoming_pos = doc_changed
+                let incoming_pos = columns_layout_changed
                     .then(|| {
                         let selection =
                             self.controller.read(cx).active_selection(self.window_id)?;
@@ -963,7 +964,7 @@ impl QuarryWindow {
                             table.scroll_to_col(0, cx);
                         }
                         table.refresh(cx);
-                        if doc_changed {
+                        if columns_layout_changed {
                             if let Some((row, col)) = incoming_pos {
                                 table.set_selected_cell(row, col, cx);
                             } else {
@@ -2883,6 +2884,8 @@ impl QuarryWindow {
                 .update(cx, |panels, cx| panels.close(window, cx));
             self.find_bar.update(cx, |bar, cx| bar.close_silent(cx));
             self.query_bar.update(cx, |bar, cx| bar.close_silent(cx));
+            self.cell_inspector
+                .update(cx, |inspector, cx| inspector.close(cx));
             self.close_grid_context_menu(cx);
         }
         let announcement = if self.focus_mode {
@@ -2917,6 +2920,37 @@ impl QuarryWindow {
         })
     }
 
+    fn refresh_table_preserving_source_selection(&mut self, cx: &mut Context<Self>) {
+        let target_pos = self
+            .controller
+            .read(cx)
+            .active_selection(self.window_id)
+            .and_then(|selection| match selection {
+                quarry_workbench::GridSelection::Cell { row, column } => self
+                    .table
+                    .read(cx)
+                    .delegate()
+                    .display_position_for_source(row, column, cx),
+                quarry_workbench::GridSelection::Row { row } => self
+                    .table
+                    .read(cx)
+                    .delegate()
+                    .display_row_for_source(row, cx)
+                    .map(|table_row| (table_row, 0)),
+            });
+        self.with_suppressed_table_selection(cx, |this, cx| {
+            this.table.update(cx, |table, cx| {
+                table.refresh(cx);
+                if let Some((row, col)) = target_pos {
+                    table.set_selected_cell(row, col, cx);
+                } else {
+                    table.clear_selection(cx);
+                }
+                cx.notify();
+            });
+        });
+    }
+
     fn set_column_pinned(&mut self, source_col: usize, pinned: bool, cx: &mut Context<Self>) {
         let col_name = self
             .controller
@@ -2933,10 +2967,7 @@ impl QuarryWindow {
                     self.last_pinned_columns = info.pinned_columns;
                     self.last_shown_columns = info.shown_columns;
                 }
-                self.table.update(cx, |table, cx| {
-                    table.refresh(cx);
-                    cx.notify();
-                });
+                self.refresh_table_preserving_source_selection(cx);
                 self.set_message(
                     AppMessage::status(if pinned {
                         format!("Pinned column \"{col_name}\" left.")
@@ -2994,10 +3025,7 @@ impl QuarryWindow {
                     self.last_pinned_columns = info.pinned_columns;
                     self.last_shown_columns = info.shown_columns;
                 }
-                self.table.update(cx, |table, cx| {
-                    table.refresh(cx);
-                    cx.notify();
-                });
+                self.refresh_table_preserving_source_selection(cx);
                 self.set_message(AppMessage::status("Unpinned all columns."), cx);
             }
             Ok(false) => {}
@@ -7839,6 +7867,15 @@ impl Render for QuarryWindow {
 
             body = body.child(self.render_status_bar(info.as_ref(), total_open_tabs, &tokens, cx));
         } else {
+            if let Some(msg) = message {
+                let pending_diag_msg = info
+                    .as_ref()
+                    .and_then(|i| i.pending_diagnostic_message.as_deref());
+                if msg.tone == quarry_workbench::MessageTone::Error || pending_diag_msg.is_some() {
+                    body =
+                        body.child(self.render_status_banner(msg, pending_diag_msg, &tokens, cx));
+                }
+            }
             body = body.relative().child(
                 div()
                     .id("focus-mode-exit-overlay")

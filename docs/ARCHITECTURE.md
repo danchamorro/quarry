@@ -956,7 +956,11 @@ as blocking, including edits aimed at a nonexistent record.
   or layout. Accessible cell labels distinguish absent/ragged fields, empty
   strings, and literal `NULL` strings.
 - **Focus Mode:** Window-local toggle (**View → Focus Mode**, checked menu item,
-  `Cmd+Shift+Enter` / `Ctrl+Shift+Enter` / `F11`) that hides non-grid chrome and
-  compacts the column header row to `26 px`, devoting `>= 95%` of drawable
-  content height to data rows even at the minimum `860 × 540` window size while
-  providing a zero-layout-height keyboard-focusable **Exit Focus** control.
+  `Cmd+Shift+Enter` / `Ctrl+Shift+Enter` / `F11`) that hides non-grid chrome
+  (including Find/Query bars and the Cell Inspector drawer on entry) and compacts
+  the column header row to `26 px`, devoting `>= 95%` of drawable content height
+  to data rows even at the minimum `860 × 540` window size when
+  `header_offset_rows == 0` (explicit user-invoked overlays such as the Command
+  Palette and critical operation-error banners remain outside steady-state Focus
+  Mode chrome), while providing a zero-layout-height keyboard-focusable **Exit
+  Focus** control.

@@ -913,12 +913,17 @@ impl Session {
                 &options,
             )?
         };
+        let preview_rows = if bounds.snapped.base == 0 && header_offset_rows > 0 {
+            options.open.rows.max(header_offset_rows.saturating_add(1))
+        } else {
+            options.open.rows
+        };
         let (first_rows, section_bytes_read) = section::read_section_initial_rows(
             &file,
             bounds.snapped.base,
             bounds.snapped_end(),
             delimiter,
-            options.open.rows,
+            preview_rows,
             options.open.bootstrap_limit,
             encoding,
             bounds.snapped.base == 0,
@@ -981,12 +986,21 @@ impl Session {
         let encoding = original_parent.encoding;
         let delimiter = original_parent.dialect.delimiter;
         let strip_bom_at_zero = parent_meta.bounds.snapped.base == 0;
+        let preview_rows = if parent_meta.bounds.snapped.base == 0
+            && original_parent.dialect.header_offset_rows > 0
+        {
+            options
+                .rows
+                .max(original_parent.dialect.header_offset_rows.saturating_add(1))
+        } else {
+            options.rows
+        };
         let (first_rows, section_bytes_read) = section::read_section_initial_rows(
             &file,
             0,
             file_size,
             delimiter,
-            options.rows,
+            preview_rows,
             options.bootstrap_limit,
             encoding,
             strip_bom_at_zero,
@@ -1131,13 +1145,24 @@ impl Session {
             .saturating_add(usize::from(self.dialect.has_header))
     }
 
-    /// Physical row index where data rows begin (`0` for interior bounded sections).
+    /// Physical row index where data rows begin.
+    ///
+    /// For whole files and byte-0 sections, this equals `frozen_header_row_count()`.
+    /// For verified counted sections starting inside the frozen header band, this preserves
+    /// the remaining frozen rows (`frozen_header_row_count().saturating_sub(first_global_row)`).
+    /// Interior sections starting after the frozen band (or without a counted global row) return `0`.
     pub fn data_start_row(&self) -> u64 {
-        if self.section_is_interior() {
-            0
-        } else {
-            self.frozen_header_row_count() as u64
+        let frozen = self.frozen_header_row_count() as u64;
+        if let Some(meta) = &self.section {
+            if meta.bounds.snapped.base == 0 {
+                return frozen;
+            }
+            if let Some(first_global_row) = meta.bounds.first_global_row() {
+                return frozen.saturating_sub(first_global_row);
+            }
+            return 0;
         }
+        frozen
     }
 
     /// Leading preamble rows (`0..header_offset_rows`) captured during open.
@@ -3320,6 +3345,128 @@ mod tests {
         let sorted = fs::read_to_string(&sorted_path).unwrap();
         assert!(sorted.starts_with(&format!("P00_EDITED,{pad}\nP01,{pad}\n")));
         assert!(sorted.ends_with("id,payload\n1,a\n2,b\n3,c\n"));
+
+        // 3. Spilled frozen header record with multibyte UTF-8 straddling the 64 KiB read chunk
+        //    encodes cleanly into non-UTF-8 output (UTF-16 LE).
+        let utf16_src = dir.path().join("spilled_utf16.csv");
+        // Place a 3-byte UTF-8 character ('€') across the 65536-byte chunk boundary.
+        let prefix = "A".repeat(65_534);
+        let suffix = "B".repeat(512);
+        let utf16_csv = format!("H0,{prefix}€{suffix}\nid,val\n2,b\n1,a\n");
+        let utf16_bytes = Encoding::Utf16Le
+            .encode(utf16_csv.as_bytes(), 1024 * 1024)
+            .unwrap();
+        fs::write(&utf16_src, utf16_bytes.as_ref()).unwrap();
+        let utf16_session = Session::open_with_encoding(
+            &utf16_src,
+            OpenOptions {
+                header_mode: HeaderMode::FirstRow,
+                header_offset_rows: 1,
+                ..OpenOptions::default()
+            },
+            Some(Encoding::Utf16Le),
+        )
+        .unwrap();
+        let utf16_out = dir.path().join("spilled_utf16_sorted.csv");
+        let utf16_res = utf16_session
+            .start_create_sorted_working_copy_with_frozen_header_edits(
+                FrozenHeaderEdits::default(),
+                BTreeMap::new(),
+                SortSpec {
+                    column: 0,
+                    mode: SortMode::Number,
+                    direction: SortDirection::Ascending,
+                    case_sensitivity: CaseSensitivity::Sensitive,
+                },
+                &utf16_out,
+                SortOptions {
+                    memory_budget_bytes: Some(4096),
+                    ..SortOptions::default()
+                },
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(matches!(utf16_res, SortOutcome::Complete(_)));
+        let reopened = Session::open_with_encoding(
+            &utf16_out,
+            OpenOptions {
+                header_mode: HeaderMode::FirstRow,
+                header_offset_rows: 1,
+                ..OpenOptions::default()
+            },
+            Some(Encoding::Utf16Le),
+        )
+        .unwrap();
+        assert_eq!(reopened.preamble_rows().len(), 1);
+        assert_eq!(
+            std::str::from_utf8(&reopened.preamble_rows()[0].fields[1]).unwrap(),
+            format!("{prefix}€{suffix}")
+        );
+
+        // 4. Byte-0 section opened with rows <= header_offset_rows still exposes header_row() and
+        //    preamble_rows(), and a verified counted section starting inside the frozen band
+        //    preserves the remaining frozen rows in data_start_row().
+        let sec_src = dir.path().join("section_band.csv");
+        let sec_text = "Report,Q4\nGenerated,2026-11-28\nid,val\n1,a\n2,b\n";
+        fs::write(&sec_src, sec_text).unwrap();
+        let sec_zero = Session::open_section(
+            &sec_src,
+            ByteWindow::new(0, sec_text.len() as u64).unwrap(),
+            SectionOpenOptions {
+                open: OpenOptions {
+                    rows: 1,
+                    header_mode: HeaderMode::FirstRow,
+                    header_offset_rows: 2,
+                    ..OpenOptions::default()
+                },
+                ..SectionOpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(sec_zero.preamble_rows().len(), 2);
+        assert_eq!(
+            sec_zero.header_row().unwrap().fields,
+            vec![b"id".to_vec(), b"val".to_vec()]
+        );
+        assert_eq!(sec_zero.data_start_row(), 3);
+
+        // Start a verified counted section at byte offset of row 1 ("Generated,...") inside the
+        // 3-row frozen band: remaining local frozen rows must be 3 - 1 = 2.
+        let row1_offset = "Report,Q4\n".len() as u64;
+        let sec_mid = Session::open_section(
+            &sec_src,
+            ByteWindow::new(row1_offset, (sec_text.len() as u64) - row1_offset).unwrap(),
+            SectionOpenOptions {
+                open: OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    header_offset_rows: 2,
+                    ..OpenOptions::default()
+                },
+                ..SectionOpenOptions::default()
+            },
+        )
+        .unwrap();
+        let crate::VerifyBoundaryOutcome::Verified {
+            bounds: verified_mid,
+            ..
+        } = sec_mid
+            .start_verify_section_boundary(None)
+            .unwrap()
+            .wait()
+            .unwrap()
+        else {
+            panic!("expected verified section bounds");
+        };
+        let sec_mid_verified = sec_mid.with_verified_section_bounds(verified_mid).unwrap();
+        assert_eq!(
+            sec_mid_verified
+                .section_bounds()
+                .unwrap()
+                .first_global_row(),
+            Some(1)
+        );
+        assert_eq!(sec_mid_verified.data_start_row(), 2);
     }
 }
 
