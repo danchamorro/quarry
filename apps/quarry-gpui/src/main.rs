@@ -7871,7 +7871,11 @@ impl Render for QuarryWindow {
                 let pending_diag_msg = info
                     .as_ref()
                     .and_then(|i| i.pending_diagnostic_message.as_deref());
-                if msg.tone == quarry_workbench::MessageTone::Error || pending_diag_msg.is_some() {
+                if msg.severity == quarry_workbench::MessageSeverity::Error
+                    || msg.inspection_target.is_some()
+                    || msg.diagnostic.is_some()
+                    || pending_diag_msg.is_some()
+                {
                     body =
                         body.child(self.render_status_banner(msg, pending_diag_msg, &tokens, cx));
                 }

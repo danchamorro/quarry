@@ -8283,9 +8283,9 @@ async fn pinned_columns_cap_unpin_on_hide_structural_remap_and_jump_across_col_6
 
     // 1. Pinning a column to the left must keep table cell selection aligned to the same source cell.
     cx.update_window(win.into(), |_, window, cx| {
-        // Select row 0, source col 1 (table col 2 before any pins).
-        view.update(cx, |q, cx| {
-            q.select_cell_from_table(0, 2, window, cx);
+        // Select data row 0 (source row 1), source col 1 (table col 2 before any pins).
+        controller.update(cx, |c, cx| {
+            c.select_cell_active(win_id, Some((1, 1)), cx);
         });
         view.read(cx)
             .table
@@ -8644,7 +8644,7 @@ async fn focus_mode_at_minimum_window_size_achieves_95_percent_viewport_and_chec
                 .update(cx, |bar, cx| bar.open_find(false, window, cx));
             q.query_bar
                 .update(cx, |bar, cx| bar.open_and_focus(window, cx));
-            q.execute_command(quarry_workbench::CommandId::ToggleCellInspector, window, cx);
+            q.toggle_cell_inspector_action(&super::ToggleCellInspector, window, cx);
         });
         window.render_frame(cx);
         assert!(view.read(cx).find_bar.read(cx).is_open());
