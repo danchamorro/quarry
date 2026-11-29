@@ -49,3 +49,10 @@ offset day/year boundaries, invalid values after spill, stable multipass ties,
 unsaved edits, quoting/multiline rows, UI accessibility, history, and Save As.
 Native VMPal checks and large-file measurements are recorded in the
 [validation report](../benchmarks/2026-10-10-date-time-sorting.md).
+
+## Amendment for slash dates
+
+Month/day/year and day/month/year accept one or two ASCII digits per month or day
+and require a four-digit year. Padding can vary by row. Format suggestions and
+semantic tinting use the same grammar. The chosen field order governs every row.
+Hyphenated dates and timestamps retain their fixed field widths.

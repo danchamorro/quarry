@@ -17,7 +17,9 @@ use quarry_core::{
     CaseSensitivity, CleanupOperation, ColumnCleanup, DateTimeFormat, DuplicateTarget,
     SortDirection, SortMode, SortPlan, SortSpec,
 };
-use quarry_workbench::{DocumentId, StructuralDialog, WindowId, format_bytes};
+use quarry_workbench::{
+    DocumentId, StructuralDialog, WindowId, format_bytes, sort_direction_label,
+};
 
 use crate::workbench::WorkbenchController;
 
@@ -84,6 +86,17 @@ impl SelectItem for Choice {
 
 type ChoiceState = SelectState<SearchableVec<Choice>>;
 
+fn choices(labels: impl IntoIterator<Item = String>) -> Vec<Choice> {
+    labels
+        .into_iter()
+        .enumerate()
+        .map(|(value, title)| Choice {
+            value,
+            title: title.into(),
+        })
+        .collect()
+}
+
 fn make_select(
     labels: impl IntoIterator<Item = String>,
     selected: usize,
@@ -91,14 +104,7 @@ fn make_select(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ChoiceState> {
-    let items: Vec<Choice> = labels
-        .into_iter()
-        .enumerate()
-        .map(|(value, title)| Choice {
-            value,
-            title: title.into(),
-        })
-        .collect();
+    let items = choices(labels);
     let idx = selected.min(items.len().saturating_sub(1));
     cx.new(|cx| {
         SelectState::new(
@@ -131,7 +137,10 @@ const SORT_MODE_LABELS: [&str; 6] = [
     "Reverse Rows",
     "Shuffle Rows",
 ];
-const SORT_DIR_LABELS: [&str; 2] = ["Ascending", "Descending"];
+fn direction_labels(mode: SortMode) -> [String; 2] {
+    [SortDirection::Ascending, SortDirection::Descending]
+        .map(|direction| sort_direction_label(mode, direction).to_owned())
+}
 
 struct SortLevelState {
     id: usize,
@@ -140,6 +149,23 @@ struct SortLevelState {
     direction: Entity<ChoiceState>,
     date_format: Entity<ChoiceState>,
     _subs: Vec<Subscription>,
+}
+
+impl SortLevelState {
+    fn date_mode(&self, cx: &App) -> SortMode {
+        let index = self
+            .date_format
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or(0);
+        SortMode::DateTime {
+            format: DateTimeFormat::ALL
+                .get(index)
+                .copied()
+                .unwrap_or(DateTimeFormat::YearMonthDay),
+        }
+    }
 }
 
 struct SortDialogState {
@@ -154,6 +180,24 @@ struct SortDialogState {
 }
 
 impl SortDialogState {
+    fn refresh_direction_labels(&self, id: usize, window: &mut Window, cx: &mut App) {
+        let Some(level) = self.levels.iter().find(|level| level.id == id) else {
+            return;
+        };
+        let mode = if level.mode.read(cx).selected_value() == Some(&2) {
+            level.date_mode(cx)
+        } else {
+            SortMode::Text
+        };
+        level.direction.update(cx, |select, cx| {
+            select.set_items(
+                SearchableVec::new(choices(direction_labels(mode))),
+                window,
+                cx,
+            );
+        });
+    }
+
     fn ensure_date_suggestions(&mut self, col_idx: usize, cx: &mut Context<Self>) {
         if self.date_suggestions.contains_key(&col_idx) {
             return;
@@ -173,7 +217,7 @@ impl SortDialogState {
         }
         let col = make_select(column_labels(&self.headers), initial_col, true, window, cx);
         let mode = make_select(SORT_MODE_LABELS.map(str::to_owned), 0, false, window, cx);
-        let direction = make_select(SORT_DIR_LABELS.map(str::to_owned), 0, false, window, cx);
+        let direction = make_select(direction_labels(SortMode::Text), 0, false, window, cx);
         let date_format = make_select(
             DateTimeFormat::ALL.map(|f| f.label().to_owned()),
             0,
@@ -183,6 +227,7 @@ impl SortDialogState {
         );
         let mode_for_col = mode.clone();
         let col_for_mode = col.clone();
+        let id = self.next_level_id;
         let subs = vec![
             cx.subscribe_in(
                 &col,
@@ -198,11 +243,12 @@ impl SortDialogState {
             cx.subscribe_in(
                 &mode,
                 window,
-                move |this, mode_ent, _: &SelectEvent<SearchableVec<Choice>>, _, cx| {
+                move |this, mode_ent, _: &SelectEvent<SearchableVec<Choice>>, window, cx| {
                     if *mode_ent.read(cx).selected_value().unwrap_or(&0) == 2 {
                         let col_idx = *col_for_mode.read(cx).selected_value().unwrap_or(&0);
                         this.ensure_date_suggestions(col_idx, cx);
                     }
+                    this.refresh_direction_labels(id, window, cx);
                     cx.notify();
                 },
             ),
@@ -214,10 +260,12 @@ impl SortDialogState {
             cx.subscribe_in(
                 &date_format,
                 window,
-                |_, _, _: &SelectEvent<SearchableVec<Choice>>, _, cx| cx.notify(),
+                move |this, _, _: &SelectEvent<SearchableVec<Choice>>, window, cx| {
+                    this.refresh_direction_labels(id, window, cx);
+                    cx.notify();
+                },
             ),
         ];
-        let id = self.next_level_id;
         self.next_level_id += 1;
         self.levels.push(SortLevelState {
             id,
@@ -246,15 +294,7 @@ impl SortDialogState {
                 let mode = match mode_idx {
                     0 => SortMode::Text,
                     1 => SortMode::Number,
-                    2 => {
-                        let fmt_idx = *level.date_format.read(cx).selected_value().unwrap_or(&0);
-                        SortMode::DateTime {
-                            format: DateTimeFormat::ALL
-                                .get(fmt_idx)
-                                .copied()
-                                .unwrap_or(DateTimeFormat::YearMonthDay),
-                        }
-                    }
+                    2 => level.date_mode(cx),
                     3 => SortMode::Natural,
                     4 => SortMode::Reverse,
                     5 => SortMode::shuffle(),
@@ -415,7 +455,7 @@ pub fn open_sort_dialog(
                                             ),
                                         )
                                         .child(
-                                            div().w(px(120.)).child(
+                                            div().w(px(156.)).child(
                                                 Select::new(&dir)
                                                     .id(("sort-dir", id))
                                                     .small()
@@ -493,6 +533,7 @@ pub fn open_sort_dialog(
                                                                 .map(|(s_ix, fmt)| {
                                                                     let fmt_target =
                                                                         fmt_for_sugg.clone();
+                                                                    let st_sugg = st_view.clone();
                                                                     let fmt_idx = DateTimeFormat::ALL
                                                                         .iter()
                                                                         .position(|f| *f == fmt)
@@ -516,6 +557,10 @@ pub fn open_sort_dialog(
                                                                                     );
                                                                                 },
                                                                             );
+                                                                            st_sugg.update(cx, |st, cx| {
+                                                                                st.refresh_direction_labels(id, window, cx);
+                                                                                cx.notify();
+                                                                            });
                                                                         },
                                                                     )
                                                                 }),

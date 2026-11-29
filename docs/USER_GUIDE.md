@@ -1033,8 +1033,9 @@ are used alone.
    - *(CLI only — `quarry-cli`)* **Character count** (Unicode scalar values) and
      **Word count** (nonempty Unicode whitespace-separated groups) are also
      supported via `quarry sort-save-as`.
-3. Use **Ascending** / **Descending** for column-based levels (Text, Number,
-   Natural, or Date / Time). Reverse Rows and Shuffle Rows operate on the
+3. Use **Ascending** / **Descending** for Text, Number, and Natural levels.
+   Date / Time offers oldest or newest for dates and earliest or latest for timestamps.
+   Reverse Rows and Shuffle Rows operate on the
    current whole-row order and ignore the selected column and direction.
 4. For Text levels, leave **Match case** off to ignore ASCII letter case, or
    turn it on for exact case ordering. In the desktop dialog, **Match case**
@@ -1088,20 +1089,23 @@ Choose **Date / time** in **Sort as**, then choose **Date / time format**:
 | Format | Example | Interpretation |
 |---|---|---|
 | YYYY-MM-DD | `2026-03-04` | March 4, 2026 |
-| MM/DD/YYYY | `03/04/2026` | March 4, 2026 |
-| DD/MM/YYYY | `03/04/2026` | April 3, 2026 |
+| M/D/YYYY | `3/4/2026` or `03/04/2026` | March 4, 2026 |
+| D/M/YYYY | `3/4/2026` or `03/04/2026` | April 3, 2026 |
 | YYYY-MM-DD HH:MM:SS (no timezone) | `2026-03-04 09:30:00` | Compare clock values without applying a timezone; uppercase `T` may replace the space |
 | RFC 3339 (with timezone) | `2026-03-04T09:30:00+02:00` | Compare UTC instants; uppercase `Z` means UTC |
 
-Dates require Gregorian years **0001–9999**, four year digits, and two month and
-day digits. Timestamps require two-digit hours, minutes, and seconds. They may
+Dates require four-digit Gregorian years **0001–9999**. Slash-separated dates accept
+one or two digits for month and day, even when padding varies within a column.
+Hyphen-separated dates require two-digit months and days. Timestamps require
+two-digit hours, minutes, and seconds. They may
 include **1–9 fractional-second digits**, such as `.125` or `.000000001`.
 RFC 3339 uses uppercase `T` and `Z`, or a signed `HH:MM` offset within 23:59.
 Leap seconds, unknown offset `-00:00`, timezone names, and mixed date formats
 are unsupported. Quarry never guesses date order or uses the machine timezone.
 
-Blank, missing, or ASCII-whitespace-only cells sort first with **Ascending**
-(oldest first) and last with **Descending** (newest first). Surrounding ASCII
+Choose **Oldest Date First** or **Newest Date First** for dates, and **Earliest First**
+or **Latest First** for timestamps. Blank, missing, or ASCII-whitespace-only cells
+come first in oldest or earliest order and last in newest or latest order. Surrounding ASCII
 whitespace is ignored when comparing; original cell spelling is preserved. Equal
 dates or UTC instants keep their relative order in either direction. Unsaved
 cell edits are included.
