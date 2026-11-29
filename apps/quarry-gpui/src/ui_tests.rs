@@ -8373,7 +8373,8 @@ async fn pinned_columns_cap_unpin_on_hide_structural_remap_and_jump_across_col_6
         controller.update(cx, |c, cx| {
             c.select_column_active(win_id, 0, false, false, cx);
             c.select_column_active(win_id, 1, false, true, cx);
-            c.start_delete_selected_columns_active(win_id, cx).unwrap();
+            c.start_delete_selected_columns_active(win_id, vec![0, 1], cx)
+                .unwrap();
         });
         window.render_frame(cx);
     })
