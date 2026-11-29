@@ -24,7 +24,7 @@ Quarry ships five theme modes under **View → Theme**:
 2. **Light** — warm paper neutrals with brand amber (`#E9C46A`) reserved for selection, focus, bookmarks, and primary accents.
 3. **Dark** — deep slate charcoal surfaces (`#131417` canvas, `#1A1B1E` chrome) engineered for WCAG AA contrast with brand amber accents.
 4. **Omarchy** — hardened live local theme sync on Linux/Omarchy (reading `~/.config/omarchy`, `~/.local/share/omarchy`, `~/.local/state/omarchy` within a strict symlink allowlist and 64 KiB file cap; falls back to Dark if unavailable).
-5. **Custom Themes…** — local `.toml` theme files stored in `~/.config/quarry/themes/` (or `%APPDATA%\quarry\themes\` on Windows). Files are loaded with strict non-symlink containment and a 64 KiB cap, require at least `canvas`/`background` and `text`/`foreground`, preserve explicit color overrides verbatim, derive omitted roles accessibly, and validate every text/surface pair against WCAG AA (`>= 4.5:1`). Malformed or low-contrast themes are rejected with a clear warning and fall back to **Light**.
+5. **Custom Themes…** — local lowercase `.toml` theme files stored in `$XDG_CONFIG_HOME/quarry/themes/` (when `XDG_CONFIG_HOME` is an absolute path) or `~/.config/quarry/themes/` on macOS/Linux (`%APPDATA%\quarry\themes\` on Windows). Files are loaded with strict non-symlink containment and a 64 KiB cap, require at least `canvas`/`background` and `text`/`foreground`, preserve explicit color overrides verbatim, derive omitted roles accessibly, and validate every rendered text/surface pair against WCAG AA (`>= 4.5:1`). Malformed or low-contrast selected themes are rejected with a clear warning and fall back to **Light**.
 
 ### Semantic Palette Roles (`quarry_workbench::theme::Palette`)
 

@@ -29,10 +29,10 @@ use quarry_workbench::{
     VimMotionPreferences, WakeOutcome, WindowId, WordWrapPreferences, WordWrapToggleOutcome,
     WorkbenchScheduler, WorkbenchSchedulerConfig, WorkbenchTab, clear_index_cache_summary,
     command_disabled_reason, custom_themes_dir_for_home, default_custom_themes_dir,
-    evaluate_command, import_custom_theme_file, inspect_temporary_storage,
-    install_sample_custom_theme as install_sample_custom_theme_file,
-    list_custom_themes_with_active, materialization_progress, omarchy_theme_fingerprint,
-    resolve_theme_with_dirs, resolve_word_wrap, select_column, sort_progress, whitespace,
+    discover_custom_themes, evaluate_command, import_custom_theme_file, inspect_temporary_storage,
+    install_sample_custom_theme as install_sample_custom_theme_file, load_custom_theme,
+    materialization_progress, omarchy_theme_fingerprint, resolve_theme_with_dirs,
+    resolve_word_wrap, select_column, sort_progress, whitespace,
 };
 
 /// Shared global concurrency cap across document saves, exports, structural edits, decompressions,
@@ -673,20 +673,34 @@ impl WorkbenchController {
     }
 
     pub fn refresh_custom_themes(&mut self, cx: &mut Context<Self>) -> Option<ResolvedTheme> {
-        let active_id = self.theme_prefs.preference.custom_id();
-        self.custom_themes = self
-            .custom_themes_dir
+        let active_id = self.theme_prefs.preference.custom_id().map(str::to_owned);
+        let preloaded_active = active_id
             .as_deref()
-            .map(|dir| list_custom_themes_with_active(dir, active_id))
-            .unwrap_or_default();
-        self.theme_error = None;
-        let updated = if matches!(self.theme_prefs.preference, ThemePreference::Custom(_)) {
-            let resolved = resolve_theme_with_dirs(
-                self.theme_prefs.preference.clone(),
-                self.system_appearance,
-                self.theme_home.as_deref(),
-                self.custom_themes_dir.as_deref(),
-            );
+            .map(|id| match &self.custom_themes_dir {
+                Some(dir) => load_custom_theme(dir, id),
+                None => Err("Could not determine custom themes directory.".to_owned()),
+            });
+        let (entries, discovery_warning) = match self.custom_themes_dir.as_deref() {
+            Some(dir) => {
+                let discovery =
+                    discover_custom_themes(dir, active_id.as_deref(), preloaded_active.as_ref());
+                (discovery.entries, discovery.warning)
+            }
+            None => (Vec::new(), None),
+        };
+        self.custom_themes = entries;
+        self.theme_error = discovery_warning;
+        let updated = if let (Some(id), Some(result)) = (active_id, preloaded_active) {
+            let resolved = match result {
+                Ok(resolved) => resolved,
+                Err(error) => ResolvedTheme {
+                    preference: ThemePreference::Custom(id),
+                    appearance: ThemeAppearance::Light,
+                    palette: quarry_workbench::LIGHT,
+                    source_label: "Light (Custom theme fallback)".into(),
+                    warning: Some(error),
+                },
+            };
             if resolved != self.resolved_theme {
                 self.resolved_theme = resolved.clone();
                 Some(resolved)
@@ -714,13 +728,14 @@ impl WorkbenchController {
             Ok(id) => id,
             Err(error) => {
                 self.custom_themes =
-                    list_custom_themes_with_active(&dir, self.theme_prefs.preference.custom_id());
+                    discover_custom_themes(&dir, self.theme_prefs.preference.custom_id(), None)
+                        .entries;
                 self.theme_error = Some(error.clone());
                 cx.notify();
                 return Err(error);
             }
         };
-        self.custom_themes = list_custom_themes_with_active(&dir, Some(id.as_str()));
+        self.custom_themes = discover_custom_themes(&dir, Some(id.as_str()), None).entries;
         self.set_theme_preference(ThemePreference::Custom(id), cx)
     }
 
@@ -739,14 +754,30 @@ impl WorkbenchController {
             Ok(id) => id,
             Err(error) => {
                 self.custom_themes =
-                    list_custom_themes_with_active(&dir, self.theme_prefs.preference.custom_id());
+                    discover_custom_themes(&dir, self.theme_prefs.preference.custom_id(), None)
+                        .entries;
                 self.theme_error = Some(error.clone());
                 cx.notify();
                 return Err(error);
             }
         };
-        self.custom_themes = list_custom_themes_with_active(&dir, Some(id.as_str()));
-        self.set_theme_preference(ThemePreference::Custom(id), cx)
+        self.custom_themes = discover_custom_themes(&dir, Some(id.as_str()), None).entries;
+        match self.set_theme_preference(ThemePreference::Custom(id.clone()), cx) {
+            Ok(resolved) => Ok(resolved),
+            Err(pref_err) => {
+                let err = format!(
+                    "Imported `{id}.toml`, but could not save theme preference ({pref_err}). Click Apply on `{id}` after fixing the preference path."
+                );
+                self.theme_error = Some(err.clone());
+                cx.notify();
+                Err(err)
+            }
+        }
+    }
+
+    pub fn set_theme_error(&mut self, error: String, cx: &mut Context<Self>) {
+        self.theme_error = Some(error);
+        cx.notify();
     }
 
     pub fn theme_warning(&self) -> Option<&str> {

@@ -186,8 +186,8 @@ Open **View → Theme** and choose:
   present).
 - **Custom Themes…** (also in Command Palette as `Theme: Custom Themes…`): load,
   import, and switch local lowercase `.toml` themes from
-  `${XDG_CONFIG_HOME:-$HOME/.config}/quarry/themes/` on macOS and Linux
-  (`$XDG_CONFIG_HOME` takes precedence when set) or `%APPDATA%\quarry\themes\`
+  `$XDG_CONFIG_HOME/quarry/themes/` (when `XDG_CONFIG_HOME` is an absolute path)
+  or `~/.config/quarry/themes/` on macOS and Linux, or `%APPDATA%\quarry\themes\`
   on Windows. Use **Create Sample Theme** to write `tokyo-night.toml`,
   **Import .toml…** to validate and copy an external file without overwriting
   existing themes, or **Reload** after editing a `.toml` file on disk. Every
@@ -197,7 +197,7 @@ Open **View → Theme** and choose:
   error, while an invalid or low-contrast selected custom theme displays a
   warning and falls back to **Light**.
 
-Example minimal custom theme (`~/.config/quarry/themes/my-theme.toml`):
+Example minimal custom theme (save as `my-theme.toml` inside the **Themes folder** shown in the **Custom Themes** dialog):
 
 ```toml
 name = "My Custom Theme"

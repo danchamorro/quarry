@@ -100,16 +100,17 @@ pub use tab::{
     filter_query_from_rules,
 };
 pub use theme::{
-    ACCENT, CONTROL_RADIUS, CustomThemeEntry, DARK, GRID_FONT_SIZE, LIGHT, MAX_CUSTOM_THEME_BYTES,
-    MAX_CUSTOM_THEME_ID_LEN, MAX_CUSTOM_THEMES, MAX_OMARCHY_THEME_BYTES, OmarchyThemeWatcher,
-    Palette, ResolvedTheme, Rgba, ThemeAppearance, ThemePreference, ThemePreferences,
-    WINDOW_RADIUS, contrast_ratio, custom_themes_dir_for_home, default_custom_themes_dir,
-    import_custom_theme_file, install_sample_custom_theme, is_valid_custom_theme_id,
-    list_custom_themes, list_custom_themes_with_active, load_custom_theme,
-    load_omarchy_theme_from_home, looks_numeric, omarchy_allowed_roots, omarchy_theme_fingerprint,
-    palette_meets_wcag_aa, parse_custom_theme_toml, relative_luminance, resolve_theme,
-    resolve_theme_for_current_user, resolve_theme_with_dirs, sample_custom_theme_toml,
-    source_looks_numeric, validate_palette_wcag_aa,
+    ACCENT, CONTROL_RADIUS, CustomThemeDiscovery, CustomThemeEntry, DARK, GRID_FONT_SIZE, LIGHT,
+    MAX_CUSTOM_THEME_BYTES, MAX_CUSTOM_THEME_ID_LEN, MAX_CUSTOM_THEMES, MAX_OMARCHY_THEME_BYTES,
+    OmarchyThemeWatcher, Palette, ResolvedTheme, Rgba, ThemeAppearance, ThemePreference,
+    ThemePreferences, WINDOW_RADIUS, contrast_ratio, custom_themes_dir_for_home,
+    default_custom_themes_dir, discover_custom_themes, import_custom_theme_file,
+    install_sample_custom_theme, is_valid_custom_theme_id, list_custom_themes,
+    list_custom_themes_with_active, load_custom_theme, load_omarchy_theme_from_home, looks_numeric,
+    omarchy_allowed_roots, omarchy_theme_fingerprint, palette_meets_wcag_aa,
+    parse_custom_theme_toml, relative_luminance, resolve_theme, resolve_theme_for_current_user,
+    resolve_theme_with_dirs, sample_custom_theme_toml, source_looks_numeric,
+    validate_palette_wcag_aa,
 };
 pub use word_wrap::{
     DEFAULT_WORD_WRAP_AUTO_DISABLE_BYTES, EffectiveWordWrap, MAX_CACHED_WRAP_ROWS,

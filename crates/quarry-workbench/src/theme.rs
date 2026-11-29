@@ -221,7 +221,7 @@ pub fn contrast_ratio(a: Rgba, b: Rgba) -> f64 {
 /// Validates every semantic text/surface pair in `palette` against WCAG AA (`>= 4.5:1`),
 /// returning the first failing pair label and measured contrast ratio when validation fails.
 pub fn validate_palette_wcag_aa(palette: &Palette) -> Result<(), (&'static str, f64)> {
-    let pairs: [(&'static str, Rgba, Rgba); 35] = [
+    let pairs: [(&'static str, Rgba, Rgba); 36] = [
         ("text on canvas", palette.text, palette.canvas),
         ("text on zebra", palette.text, palette.zebra),
         ("text on chrome", palette.text, palette.chrome),
@@ -257,6 +257,11 @@ pub fn validate_palette_wcag_aa(palette: &Palette) -> Result<(), (&'static str, 
         ),
         ("accent_text on canvas", palette.accent_text, palette.canvas),
         ("accent_text on chrome", palette.accent_text, palette.chrome),
+        (
+            "accent_text on header_fill",
+            palette.accent_text,
+            palette.header_fill,
+        ),
         (
             "error_text on error_fill",
             palette.error_text,
@@ -999,6 +1004,7 @@ pub fn parse_custom_theme_toml(
 
     let mut section = Section::Root;
     let mut seen_colors_section = false;
+    let mut seen_name = false;
     let mut name: Option<String> = None;
     let mut appearance_override: Option<ThemeAppearance> = None;
     let mut colors: BTreeMap<String, Rgba> = BTreeMap::new();
@@ -1063,11 +1069,12 @@ pub fn parse_custom_theme_toml(
             .map_err(|reason| format!("Custom theme `{id}` line {line_no} (`{key}`): {reason}"))?;
 
         if section == Section::Root && key == "name" {
-            if name.is_some() {
+            if seen_name {
                 return Err(format!(
                     "Custom theme `{id}` line {line_no}: duplicate `name` key."
                 ));
             }
+            seen_name = true;
             let cleaned: String = parsed_val
                 .trim()
                 .chars()
@@ -1242,14 +1249,24 @@ pub fn parse_custom_theme_toml(
         }
     });
     let selection_strong = colors.get("selection_strong").copied().unwrap_or(accent);
-    let on_accent = colors
-        .get("on_accent")
-        .copied()
-        .unwrap_or_else(|| ensure_contrast(base.on_accent, selection_strong, canvas, 4.5));
+    let on_accent = colors.get("on_accent").copied().unwrap_or_else(|| {
+        let candidate = ensure_contrast(base.on_accent, selection_strong, canvas, 4.5);
+        if contrast_ratio(candidate, selection_strong) >= 4.5 {
+            candidate
+        } else {
+            let black = Rgba::rgb(0, 0, 0);
+            let white = Rgba::rgb(255, 255, 255);
+            if contrast_ratio(black, selection_strong) >= contrast_ratio(white, selection_strong) {
+                black
+            } else {
+                white
+            }
+        }
+    });
     let accent_text = colors
         .get("accent_text")
         .copied()
-        .unwrap_or_else(|| ensure_contrast_all(accent, &[canvas, chrome], text, 4.5));
+        .unwrap_or_else(|| ensure_contrast_all(accent, &[canvas, chrome, header_fill], text, 4.5));
 
     let text_secondary = colors.get("text_secondary").copied().unwrap_or_else(|| {
         ensure_contrast_all(
@@ -1378,6 +1395,10 @@ fn parse_toml_unicode_escape(
     char::from_u32(code).ok_or_else(|| format!("invalid Unicode scalar `U+{hex}`."))
 }
 
+fn is_prohibited_toml_raw_char(ch: char) -> bool {
+    matches!(ch, '\u{0000}'..='\u{0008}' | '\u{000A}'..='\u{001F}' | '\u{007F}')
+}
+
 fn parse_strict_toml_string_value(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Err("missing value.".into());
@@ -1406,6 +1427,11 @@ fn parse_strict_toml_string_value(raw: &str) -> Result<String, String> {
             } else if ch == '"' {
                 closed = true;
                 break;
+            } else if is_prohibited_toml_raw_char(ch) {
+                return Err(format!(
+                    "unescaped control character `U+{:04X}` is not allowed in TOML strings.",
+                    ch as u32
+                ));
             } else {
                 out.push(ch);
             }
@@ -1424,6 +1450,12 @@ fn parse_strict_toml_string_value(raw: &str) -> Result<String, String> {
             return Err("unclosed single-quoted string.".into());
         };
         let val = &rest[..end];
+        if let Some(bad) = val.chars().find(|&c| is_prohibited_toml_raw_char(c)) {
+            return Err(format!(
+                "unescaped control character `U+{:04X}` is not allowed in TOML strings.",
+                bad as u32
+            ));
+        }
         let trailing = rest[end + 1..].trim();
         if !trailing.is_empty() && !trailing.starts_with('#') {
             return Err("unexpected trailing tokens after string value.".into());
@@ -1537,18 +1569,134 @@ pub fn load_custom_theme(themes_dir: &Path, id: &str) -> Result<ResolvedTheme, S
 
 const MAX_CUSTOM_THEME_SCAN_ENTRIES: usize = MAX_CUSTOM_THEMES * 32;
 
-fn discover_custom_theme_stems(themes_dir: &Path, active_id: Option<&str>) -> Vec<String> {
+/// Outcome of scanning a local custom themes directory, preserving actionable directory-access
+/// or incomplete-scan warnings separately from a normal missing-directory first-run state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomThemeDiscovery {
+    pub entries: Vec<CustomThemeEntry>,
+    pub warning: Option<String>,
+}
+
+fn same_underlying_theme_file(dir: &quarry_core::ContainedDir, a: &str, b: &str) -> bool {
+    let Ok(fa) = dir.open_regular_file(Path::new(&format!("{a}.toml"))) else {
+        return false;
+    };
+    let Ok(fb) = dir.open_regular_file(Path::new(&format!("{b}.toml"))) else {
+        return false;
+    };
+    let (Ok(ma), Ok(mb)) = (fa.metadata(), fb.metadata()) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ma.dev() == mb.dev() && ma.ino() == mb.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        a.eq_ignore_ascii_case(b)
+            && ma.len() == mb.len()
+            && ma.modified().ok() == mb.modified().ok()
+    }
+}
+
+fn entry_from_load_result(
+    themes_dir: &Path,
+    id: String,
+    result: Result<&ResolvedTheme, &str>,
+) -> CustomThemeEntry {
+    let path = themes_dir.join(format!("{id}.toml"));
+    match result {
+        Ok(resolved) => {
+            let display = resolved
+                .source_label
+                .strip_prefix("Custom (")
+                .and_then(|s| s.strip_suffix(')'))
+                .unwrap_or(&id)
+                .to_owned();
+            CustomThemeEntry {
+                id,
+                name: display,
+                path,
+                appearance: Some(resolved.appearance),
+                error: None,
+            }
+        }
+        Err(error) => CustomThemeEntry {
+            name: id.clone(),
+            id,
+            path,
+            appearance: None,
+            error: Some(error.to_owned()),
+        },
+    }
+}
+
+/// Scans up to [`MAX_CUSTOM_THEMES`] lowercase `.toml` theme files inside `themes_dir`,
+/// validating each one, deduplicating case-only renames on case-insensitive volumes, optionally
+/// reusing `preloaded_active` for `active_id` so Reload never disagrees between the active
+/// palette and its list row, and reporting directory-access or incomplete-scan warnings.
+pub fn discover_custom_themes(
+    themes_dir: &Path,
+    active_id: Option<&str>,
+    preloaded_active: Option<&Result<ResolvedTheme, String>>,
+) -> CustomThemeDiscovery {
     use std::collections::BTreeSet;
 
-    // Require a real non-symlink themes directory before enumerating entries.
-    let Ok(dir) = quarry_core::ContainedDir::open_directory(themes_dir) else {
-        return Vec::new();
+    let dir = match quarry_core::ContainedDir::open_directory(themes_dir) {
+        Ok(dir) => dir,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return CustomThemeDiscovery {
+                entries: Vec::new(),
+                warning: None,
+            };
+        }
+        Err(err) => {
+            let msg = if is_symlink_or_nonregular_io_error(&err) {
+                format!(
+                    "Refused to list custom themes directory {}: path must be a real non-symlink directory.",
+                    themes_dir.display()
+                )
+            } else {
+                format!(
+                    "Could not open custom themes directory {}: {err}",
+                    themes_dir.display()
+                )
+            };
+            return CustomThemeDiscovery {
+                entries: Vec::new(),
+                warning: Some(msg),
+            };
+        }
     };
-    let Ok(read_dir) = std::fs::read_dir(dir.path()) else {
-        return Vec::new();
+    let read_dir = match std::fs::read_dir(dir.path()) {
+        Ok(rd) => rd,
+        Err(err) => {
+            return CustomThemeDiscovery {
+                entries: Vec::new(),
+                warning: Some(format!(
+                    "Could not read custom themes directory {}: {err}",
+                    themes_dir.display()
+                )),
+            };
+        }
     };
+
     let mut stems = BTreeSet::new();
-    for entry in read_dir.take(MAX_CUSTOM_THEME_SCAN_ENTRIES).flatten() {
+    let mut had_entry_error = false;
+    let mut scan_truncated = false;
+    for (scanned, entry_res) in read_dir.enumerate() {
+        if scanned >= MAX_CUSTOM_THEME_SCAN_ENTRIES {
+            scan_truncated = true;
+            break;
+        }
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(_) => {
+                had_entry_error = true;
+                continue;
+            }
+        };
         let file_name = entry.file_name();
         let Some(name_str) = file_name.to_str() else {
             continue;
@@ -1566,55 +1714,48 @@ fn discover_custom_theme_stems(themes_dir: &Path, active_id: Option<&str>) -> Ve
             let _ = stems.pop_last();
         }
     }
+
+    let mut matched_active_stem: Option<String> = None;
     if let Some(active) = active_id
         && is_valid_custom_theme_id(active)
-        && !stems.contains(active)
-        && dir
-            .open_regular_file(Path::new(&format!("{active}.toml")))
-            .is_ok()
     {
-        if stems.len() >= MAX_CUSTOM_THEMES {
-            let _ = stems.pop_last();
+        if stems.contains(active) {
+            matched_active_stem = Some(active.to_owned());
+        } else if let Some(alias) = stems
+            .iter()
+            .find(|s| s.eq_ignore_ascii_case(active) && same_underlying_theme_file(&dir, s, active))
+            .cloned()
+        {
+            matched_active_stem = Some(alias);
+        } else if preloaded_active.is_some_and(Result::is_ok)
+            || dir
+                .open_regular_file(Path::new(&format!("{active}.toml")))
+                .is_ok()
+        {
+            if stems.len() >= MAX_CUSTOM_THEMES {
+                let _ = stems.pop_last();
+            }
+            stems.insert(active.to_owned());
+            matched_active_stem = Some(active.to_owned());
         }
-        stems.insert(active.to_owned());
     }
-    stems.into_iter().collect()
-}
 
-/// Lists up to [`MAX_CUSTOM_THEMES`] lowercase `.toml` theme files inside `themes_dir`,
-/// validating each one and ensuring `active_id` (if valid and present) is always included.
-pub fn list_custom_themes_with_active(
-    themes_dir: &Path,
-    active_id: Option<&str>,
-) -> Vec<CustomThemeEntry> {
-    let stems = discover_custom_theme_stems(themes_dir, active_id);
     let mut entries: Vec<CustomThemeEntry> = stems
         .into_iter()
         .map(|id| {
-            let path = themes_dir.join(format!("{id}.toml"));
-            match load_custom_theme(themes_dir, &id) {
-                Ok(resolved) => {
-                    let display = resolved
-                        .source_label
-                        .strip_prefix("Custom (")
-                        .and_then(|s| s.strip_suffix(')'))
-                        .unwrap_or(&id)
-                        .to_owned();
-                    CustomThemeEntry {
-                        id,
-                        name: display,
-                        path,
-                        appearance: Some(resolved.appearance),
-                        error: None,
-                    }
-                }
-                Err(error) => CustomThemeEntry {
-                    name: id.clone(),
+            if let (Some(active_match), Some(preloaded)) =
+                (matched_active_stem.as_deref(), preloaded_active)
+                && id == active_match
+            {
+                return entry_from_load_result(
+                    themes_dir,
                     id,
-                    path,
-                    appearance: None,
-                    error: Some(error),
-                },
+                    preloaded.as_ref().map_err(String::as_str),
+                );
+            }
+            match load_custom_theme(themes_dir, &id) {
+                Ok(resolved) => entry_from_load_result(themes_dir, id, Ok(&resolved)),
+                Err(error) => entry_from_load_result(themes_dir, id, Err(&error)),
             }
         })
         .collect();
@@ -1624,7 +1765,31 @@ pub fn list_custom_themes_with_active(
             .cmp(&b.name.to_ascii_lowercase())
             .then_with(|| a.id.cmp(&b.id))
     });
-    entries
+
+    let warning = if had_entry_error {
+        Some(format!(
+            "Some entries in {} could not be read; the custom theme list may be incomplete.",
+            themes_dir.display()
+        ))
+    } else if scan_truncated {
+        Some(format!(
+            "Custom themes directory {} contains more than {MAX_CUSTOM_THEME_SCAN_ENTRIES} entries; only the first {MAX_CUSTOM_THEMES} themes were listed.",
+            themes_dir.display()
+        ))
+    } else {
+        None
+    };
+
+    CustomThemeDiscovery { entries, warning }
+}
+
+/// Lists up to [`MAX_CUSTOM_THEMES`] lowercase `.toml` theme files inside `themes_dir`,
+/// validating each one and ensuring `active_id` (if valid and present) is always included.
+pub fn list_custom_themes_with_active(
+    themes_dir: &Path,
+    active_id: Option<&str>,
+) -> Vec<CustomThemeEntry> {
+    discover_custom_themes(themes_dir, active_id, None).entries
 }
 
 /// Lists up to [`MAX_CUSTOM_THEMES`] lowercase `.toml` theme files inside `themes_dir`,
@@ -1649,12 +1814,27 @@ fn ensure_contained_themes_dir(themes_dir: &Path) -> Result<quarry_core::Contain
     })
 }
 
-fn count_existing_custom_themes_capped(themes_dir: &Path) -> usize {
-    let Ok(read_dir) = std::fs::read_dir(themes_dir) else {
-        return 0;
-    };
+fn count_existing_custom_themes_capped(themes_dir: &Path) -> Result<usize, String> {
+    let read_dir = std::fs::read_dir(themes_dir).map_err(|error| {
+        format!(
+            "Could not inspect custom themes directory {} to verify capacity: {error}",
+            themes_dir.display()
+        )
+    })?;
     let mut count = 0usize;
-    for entry in read_dir.take(MAX_CUSTOM_THEME_SCAN_ENTRIES).flatten() {
+    for (scanned, entry_res) in read_dir.enumerate() {
+        if scanned >= MAX_CUSTOM_THEME_SCAN_ENTRIES {
+            return Err(format!(
+                "Could not verify custom theme capacity in {}: directory contains more than {MAX_CUSTOM_THEME_SCAN_ENTRIES} entries.",
+                themes_dir.display()
+            ));
+        }
+        let entry = entry_res.map_err(|error| {
+            format!(
+                "Could not verify custom theme capacity in {}: {error}",
+                themes_dir.display()
+            )
+        })?;
         let file_name = entry.file_name();
         let Some(name_str) = file_name.to_str() else {
             continue;
@@ -1665,11 +1845,11 @@ fn count_existing_custom_themes_capped(themes_dir: &Path) -> usize {
         if is_valid_custom_theme_id(stem) {
             count += 1;
             if count >= MAX_CUSTOM_THEMES {
-                break;
+                return Ok(count);
             }
         }
     }
-    count
+    Ok(count)
 }
 
 /// Creates a working sample custom theme (`tokyo-night.toml`) inside `themes_dir` using atomic
@@ -1769,7 +1949,7 @@ pub fn import_custom_theme_file(source: &Path, themes_dir: &Path) -> Result<Stri
     parse_custom_theme_toml(&id, &content)?;
 
     let dir = ensure_contained_themes_dir(themes_dir)?;
-    if count_existing_custom_themes_capped(dir.path()) >= MAX_CUSTOM_THEMES {
+    if count_existing_custom_themes_capped(dir.path())? >= MAX_CUSTOM_THEMES {
         return Err(format!(
             "Custom themes folder already contains the maximum of {MAX_CUSTOM_THEMES} themes. Remove an unused .toml file before importing another."
         ));
@@ -2393,7 +2573,7 @@ fn parse_omarchy_palette(
         base.on_accent,
         4.5,
     );
-    let accent_text = ensure_contrast(accent, canvas, text, 4.5);
+    let accent_text = ensure_contrast_all(accent, &[canvas, chrome, header_fill], text, 4.5);
 
     let raw_red = color(&["bright_red", "red", "color1", "color9"]).unwrap_or(base.error_text);
     let raw_yellow =
@@ -3516,5 +3696,80 @@ warning_text = "#000000"
             "expected import symlinked themes dir refusal, got: {err}"
         );
         assert!(!outside_target.path().join("valid.toml").exists());
+
+        // Intermediate symlinked parent (`quarry -> outside`) must also be refused when creating `themes`.
+        let linked_parent = dir.path().join("quarry");
+        symlink(outside_target.path(), &linked_parent).unwrap();
+        let nested_themes = linked_parent.join("themes");
+        let err = install_sample_custom_theme(&nested_themes).unwrap_err();
+        assert!(
+            err.contains("non-symlink directory"),
+            "expected intermediate symlink refusal, got: {err}"
+        );
+        assert!(!outside_target.path().join("themes").exists());
+
+        // Discovery on a symlinked themes directory must surface an actionable warning.
+        let disc = discover_custom_themes(&linked_themes_dir, None, None);
+        assert!(disc.entries.is_empty());
+        assert!(
+            disc.warning
+                .as_deref()
+                .is_some_and(|w| w.contains("non-symlink directory"))
+        );
+    }
+
+    #[test]
+    fn custom_toml_coderabbit_regressions_name_controls_midgray_and_header_accent() {
+        // 1. Duplicate `name` even when first is empty must be rejected.
+        let dup_empty_name =
+            "name = \"\"\nname = \"Second\"\n[colors]\ncanvas = \"#ffffff\"\ntext = \"#000000\"\n";
+        assert!(
+            parse_custom_theme_toml("dup-name", dup_empty_name)
+                .unwrap_err()
+                .contains("duplicate `name`")
+        );
+
+        // 2. Raw control characters (e.g. U+0001) inside quoted TOML strings must be rejected.
+        let raw_ctrl_basic =
+            "name = \"Bad\u{0001}Name\"\n[colors]\ncanvas = \"#ffffff\"\ntext = \"#000000\"\n";
+        assert!(
+            parse_custom_theme_toml("ctrl1", raw_ctrl_basic)
+                .unwrap_err()
+                .contains("control character")
+        );
+        let raw_ctrl_lit =
+            "name = 'Bad\u{0001}Name'\n[colors]\ncanvas = \"#ffffff\"\ntext = \"#000000\"\n";
+        assert!(
+            parse_custom_theme_toml("ctrl2", raw_ctrl_lit)
+                .unwrap_err()
+                .contains("control character")
+        );
+
+        // 3. Mid-gray `selection_strong = "#777777"` with omitted `on_accent` derives pure black (4.69:1).
+        let midgray =
+            "[colors]\ncanvas = \"#ffffff\"\ntext = \"#000000\"\nselection_strong = \"#777777\"\n";
+        let (_, _, palette) = parse_custom_theme_toml("midgray", midgray).unwrap();
+        assert_eq!(palette.on_accent, Rgba::rgb(0, 0, 0));
+        assert!(validate_palette_wcag_aa(&palette).is_ok());
+
+        // 4. `accent_text` matching `header_fill` (1:1 on frozen preamble H1 gutter) must fail WCAG AA.
+        let bad_header_accent = "[colors]\ncanvas = \"#000000\"\nchrome = \"#000000\"\ntext = \"#ffffff\"\nheader_fill = \"#767676\"\naccent_text = \"#767676\"\n";
+        let err = parse_custom_theme_toml("bad-hdr-accent", bad_header_accent).unwrap_err();
+        assert!(
+            err.contains("accent_text on header_fill") || err.contains("text on header_fill"),
+            "expected header_fill contrast failure, got: {err}"
+        );
+
+        // 5. Light Omarchy theme with boundary accent `#767676` derives readable `accent_text` on chrome & header_fill.
+        let home = tempfile::tempdir().unwrap();
+        let theme_dir = home.path().join(".config/omarchy/current/theme");
+        std::fs::create_dir_all(&theme_dir).unwrap();
+        std::fs::write(
+            theme_dir.join("colors.toml"),
+            "mode = \"light\"\nbackground = \"#ffffff\"\nforeground = \"#000000\"\naccent = \"#767676\"\n",
+        )
+        .unwrap();
+        let resolved = load_omarchy_theme_from_home(home.path(), ThemeAppearance::Light).unwrap();
+        assert!(validate_palette_wcag_aa(&resolved.palette).is_ok());
     }
 }

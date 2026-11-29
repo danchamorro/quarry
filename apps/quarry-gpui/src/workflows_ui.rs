@@ -2492,21 +2492,40 @@ pub fn open_custom_themes_dialog(
                                             });
                                             let c_import = c_import.clone();
                                             cx.spawn(async move |cx| {
-                                                if let Ok(Ok(Some(paths))) = sel.await
-                                                    && let Some(path) = paths.into_iter().next()
-                                                {
-                                                    cx.update(|cx| {
-                                                        if let Ok(resolved) =
-                                                            c_import.update(cx, |c, cx| {
-                                                                c.import_custom_theme(&path, cx)
-                                                            })
+                                                match sel.await {
+                                                    Ok(Ok(Some(paths))) => {
+                                                        if let Some(path) = paths.into_iter().next()
                                                         {
-                                                            crate::apply_resolved_theme(
-                                                                &resolved, cx,
-                                                            );
-                                                            cx.refresh_windows();
+                                                            cx.update(|cx| {
+                                                                if let Ok(resolved) =
+                                                                    c_import.update(cx, |c, cx| {
+                                                                        c.import_custom_theme(
+                                                                            &path, cx,
+                                                                        )
+                                                                    })
+                                                                {
+                                                                    crate::apply_resolved_theme(
+                                                                        &resolved, cx,
+                                                                    );
+                                                                    cx.refresh_windows();
+                                                                }
+                                                            });
                                                         }
-                                                    });
+                                                    }
+                                                    Ok(Ok(None)) => {}
+                                                    Ok(Err(error)) => {
+                                                        cx.update(|cx| {
+                                                            c_import.update(cx, |c, cx| {
+                                                                c.set_theme_error(
+                                                                    format!(
+                                                                        "Could not open theme file picker: {error}"
+                                                                    ),
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        });
+                                                    }
+                                                    Err(_) => {}
                                                 }
                                             })
                                             .detach();
