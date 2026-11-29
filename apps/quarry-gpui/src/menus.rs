@@ -160,18 +160,10 @@ fn action_for_keymap(action: KeymapAction) -> Box<dyn Action> {
 
 /// Replaces Quarry's active GPUI keybindings with `keymap` while preserving all base
 /// `gpui-component` bindings captured on initial startup and keeping `QuitApp` fixed.
-pub fn apply_keymap_bindings(keymap: &ResolvedKeymap, cx: &mut App) {
-    let base_bindings = if let Some(saved) = cx.try_global::<BaseKeyBindings>() {
-        saved.0.clone()
-    } else {
-        let captured: Vec<KeyBinding> = cx.key_bindings().borrow().bindings().cloned().collect();
-        cx.set_global(BaseKeyBindings(captured.clone()));
-        captured
-    };
-
-    cx.clear_key_bindings();
-    cx.bind_keys(base_bindings);
-
+///
+/// Validates every replacement binding before clearing the live keymap so a parse error can never
+/// leave Quarry with partial or empty bindings.
+pub fn apply_keymap_bindings(keymap: &ResolvedKeymap, cx: &mut App) -> Result<(), String> {
     let mut quarry_bindings = Vec::with_capacity(keymap.entries.len() + 2);
     #[cfg(target_os = "macos")]
     quarry_bindings.push(KeyBinding::new("cmd-q", QuitApp, None));
@@ -195,26 +187,42 @@ pub fn apply_keymap_bindings(keymap: &ResolvedKeymap, cx: &mut App) {
         };
         for chord in &entry.chords {
             let stroke = chord.to_gpui_string();
-            if let Ok(binding) = KeyBinding::load(
+            let binding = KeyBinding::load(
                 &stroke,
                 action_for_keymap(entry.action),
                 context.clone(),
                 false,
                 None,
                 cx,
-            ) {
-                quarry_bindings.push(binding);
-            }
+            )
+            .map_err(|err| {
+                format!(
+                    "Could not bind `{stroke}` to `{}`: {err}",
+                    entry.action.id()
+                )
+            })?;
+            quarry_bindings.push(binding);
         }
     }
 
+    let base_bindings = if let Some(saved) = cx.try_global::<BaseKeyBindings>() {
+        saved.0.clone()
+    } else {
+        let captured: Vec<KeyBinding> = cx.key_bindings().borrow().bindings().cloned().collect();
+        cx.set_global(BaseKeyBindings(captured.clone()));
+        captured
+    };
+
+    cx.clear_key_bindings();
+    cx.bind_keys(base_bindings);
     cx.bind_keys(quarry_bindings);
+    Ok(())
 }
 
 #[cfg(test)]
 pub fn bind_shortcuts(cx: &mut App) {
     let defaults = ResolvedKeymap::defaults_at(None, cfg!(target_os = "macos"));
-    apply_keymap_bindings(&defaults, cx);
+    apply_keymap_bindings(&defaults, cx).expect("built-in default keymap must bind");
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -241,6 +241,33 @@ impl KeyChord {
         }
     }
 
+    /// Returns an explanation when this chord is a standard focused text-input editing shortcut
+    /// (`Copy`, `Cut`, `Paste`, `Select All`, `Undo`, `Redo`) that must not be shadowed by a
+    /// `Global` or `Window`-scoped action while a text field is focused.
+    pub fn input_reserved_reason(&self, is_macos: bool) -> Option<&'static str> {
+        let m = self.modifiers;
+        let primary_only = if is_macos {
+            m.platform && !m.control && !m.alt && !m.shift
+        } else {
+            !m.platform && m.control && !m.alt && !m.shift
+        };
+        let primary_shift = if is_macos {
+            m.platform && !m.control && !m.alt && m.shift
+        } else {
+            !m.platform && m.control && !m.alt && m.shift
+        };
+        match self.key.as_str() {
+            "c" if primary_only => Some("Copy in text inputs"),
+            "x" if primary_only => Some("Cut in text inputs"),
+            "v" if primary_only => Some("Paste in text inputs"),
+            "a" if primary_only => Some("Select All in text inputs"),
+            "z" if primary_only => Some("Undo in text inputs"),
+            "z" if primary_shift => Some("Redo in text inputs"),
+            "y" if !is_macos && primary_only => Some("Redo in text inputs"),
+            _ => None,
+        }
+    }
+
     /// Formats the chord in GPUI `Keystroke::parse_with_os` syntax (`[ctrl-][alt-][shift-][cmd-]key`).
     pub fn to_gpui_string(&self) -> String {
         let mut out = String::new();
@@ -883,8 +910,195 @@ pub fn sample_keymap_toml() -> &'static str {
     )
 }
 
+fn is_prohibited_toml_doc_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0000}'..='\u{0008}' | '\u{000B}' | '\u{000C}' | '\u{000E}'..='\u{001F}' | '\u{007F}'
+    )
+}
+
 fn is_prohibited_toml_raw_char(ch: char) -> bool {
     matches!(ch, '\u{0000}'..='\u{0008}' | '\u{000A}'..='\u{001F}' | '\u{007F}')
+}
+
+fn is_toml_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t')
+}
+
+fn trim_toml_ws(s: &str) -> &str {
+    s.trim_matches(|c| matches!(c, ' ' | '\t'))
+}
+
+fn validate_toml_document_chars(content: &str) -> Result<(), String> {
+    let bytes = content.as_bytes();
+    let mut line_no = 1usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = content[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if ch == '\r' {
+            if bytes.get(i + 1) != Some(&b'\n') {
+                return Err(format!(
+                    "keymap.toml line {line_no}: bare carriage return (`\\r`) is not valid TOML."
+                ));
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '\n' {
+            line_no += 1;
+            i += 1;
+            continue;
+        }
+        if is_prohibited_toml_doc_char(ch) {
+            return Err(format!(
+                "keymap.toml line {line_no}: prohibited control character `U+{:04X}` is not allowed in TOML.",
+                ch as u32
+            ));
+        }
+        i += ch_len;
+    }
+    Ok(())
+}
+
+struct TomlCursor<'a> {
+    src: &'a str,
+    pos: usize,
+    line: usize,
+}
+
+impl<'a> TomlCursor<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            pos: 0,
+            line: 1,
+        }
+    }
+
+    fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+
+    fn peek_byte(&self) -> Option<u8> {
+        self.src.as_bytes().get(self.pos).copied()
+    }
+
+    fn skip_horizontal_ws(&mut self) {
+        while let Some(b) = self.peek_byte() {
+            if is_toml_ws(b) {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn skip_comment(&mut self) {
+        if self.peek_byte() == Some(b'#') {
+            while let Some(b) = self.peek_byte() {
+                if b == b'\n' || b == b'\r' {
+                    break;
+                }
+                self.pos += 1;
+            }
+        }
+    }
+
+    fn consume_newline(&mut self) -> bool {
+        match self.peek_byte() {
+            Some(b'\n') => {
+                self.pos += 1;
+                self.line += 1;
+                true
+            }
+            Some(b'\r') if self.src.as_bytes().get(self.pos + 1) == Some(&b'\n') => {
+                self.pos += 2;
+                self.line += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn skip_ws_comments_and_newlines(&mut self) {
+        loop {
+            self.skip_horizontal_ws();
+            self.skip_comment();
+            if !self.consume_newline() {
+                break;
+            }
+        }
+    }
+
+    fn expect_end_of_line_or_eof(&mut self) -> Result<(), String> {
+        self.skip_horizontal_ws();
+        self.skip_comment();
+        if self.peek_byte().is_none() || self.consume_newline() {
+            Ok(())
+        } else {
+            Err("unexpected trailing tokens after value.".into())
+        }
+    }
+
+    fn parse_quoted_string(&mut self) -> Result<String, String> {
+        let before = self.rest();
+        let (decoded, after) = parse_quoted_toml_string_prefix(before)?;
+        let consumed = before.len() - after.len();
+        self.pos += consumed;
+        Ok(decoded)
+    }
+
+    fn parse_keymap_value(&mut self) -> Result<Vec<String>, String> {
+        self.skip_horizontal_ws();
+        match self.peek_byte() {
+            None | Some(b'\n') | Some(b'\r') | Some(b'#') => Err("missing value.".into()),
+            Some(b'[') => {
+                self.pos += 1;
+                let mut items = Vec::new();
+                loop {
+                    self.skip_ws_comments_and_newlines();
+                    if self.peek_byte() == Some(b']') {
+                        self.pos += 1;
+                        self.expect_end_of_line_or_eof()?;
+                        return Ok(items);
+                    }
+                    if self.peek_byte().is_none() {
+                        return Err("unclosed shortcut array `[`.".into());
+                    }
+                    let value = self.parse_quoted_string()?;
+                    if trim_toml_ws(&value).is_empty() {
+                        return Err(
+                            "empty string is not allowed inside a shortcut array (use `[]` or `\"\"` to unbind)."
+                                .into(),
+                        );
+                    }
+                    items.push(value);
+                    self.skip_ws_comments_and_newlines();
+                    match self.peek_byte() {
+                        Some(b',') => {
+                            self.pos += 1;
+                        }
+                        Some(b']') => {
+                            self.pos += 1;
+                            self.expect_end_of_line_or_eof()?;
+                            return Ok(items);
+                        }
+                        _ => return Err("expected `,` or `]` in shortcut array.".into()),
+                    }
+                }
+            }
+            Some(_) => {
+                let value = self.parse_quoted_string()?;
+                self.expect_end_of_line_or_eof()?;
+                if trim_toml_ws(&value).is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    Ok(vec![value])
+                }
+            }
+        }
+    }
 }
 
 fn parse_toml_unicode_escape(
@@ -965,92 +1179,51 @@ fn parse_quoted_toml_string_prefix(input: &str) -> Result<(String, &str), String
     Err("expected a quoted TOML string (`\"...\"` or `'...'`) or string array (`[...]`).".into())
 }
 
-fn ensure_trailing_comment_or_empty(trailing: &str) -> Result<(), String> {
-    let trimmed = trailing.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') {
-        Ok(())
-    } else {
-        Err("unexpected trailing tokens after value.".into())
-    }
-}
-
-fn parse_keymap_value(raw: &str) -> Result<Vec<String>, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("missing value.".into());
-    }
-    if let Some(mut rest) = trimmed.strip_prefix('[') {
-        let mut items = Vec::new();
-        loop {
-            rest = rest.trim_start();
-            if let Some(after_close) = rest.strip_prefix(']') {
-                ensure_trailing_comment_or_empty(after_close)?;
-                return Ok(items);
-            }
-            let (value, after_str) = parse_quoted_toml_string_prefix(rest)?;
-            if value.trim().is_empty() {
-                return Err(
-                    "empty string is not allowed inside a shortcut array (use `[]` or `\"\"` to unbind)."
-                        .into(),
-                );
-            }
-            items.push(value);
-            rest = after_str.trim_start();
-            if let Some(after_comma) = rest.strip_prefix(',') {
-                rest = after_comma;
-                continue;
-            }
-            if let Some(after_close) = rest.strip_prefix(']') {
-                ensure_trailing_comment_or_empty(after_close)?;
-                return Ok(items);
-            }
-            return Err("expected `,` or `]` in shortcut array.".into());
-        }
-    }
-
-    let (value, trailing) = parse_quoted_toml_string_prefix(trimmed)?;
-    ensure_trailing_comment_or_empty(trailing)?;
-    if value.trim().is_empty() {
-        Ok(Vec::new())
-    } else {
-        Ok(vec![value])
-    }
-}
-
 /// Parses and validates `keymap.toml` contents into a [`ResolvedKeymap`].
 ///
-/// Rejects unknown sections, duplicate sections/keys, unknown actions, raw control characters,
-/// malformed chords, unmodified non-function keys, OS-reserved chords, and duplicate chords
-/// colliding across distinct active actions.
+/// Supports single-line and multi-line TOML string arrays under `[bindings]`, rejects unknown
+/// sections, duplicate sections/keys, unknown actions, prohibited control characters (anywhere in
+/// the document including comments), bare carriage returns, non-TOML whitespace, malformed chords,
+/// unmodified non-function keys, OS-reserved chords, text-input editing chords on global/window
+/// actions, and duplicate chords colliding across distinct active actions.
 pub fn parse_keymap_toml(
     content: &str,
     path: Option<PathBuf>,
     is_macos: bool,
 ) -> Result<ResolvedKeymap, String> {
+    validate_toml_document_chars(content)?;
+
+    let mut cursor = TomlCursor::new(content);
     let mut in_bindings = false;
     let mut saw_bindings = false;
     let mut seen_keys: BTreeSet<KeymapAction> = BTreeSet::new();
     let mut overrides: BTreeMap<KeymapAction, Vec<KeyChord>> = BTreeMap::new();
 
-    for (line_idx, raw_line) in content.lines().enumerate() {
-        let line_no = line_idx + 1;
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with('[') {
-            let Some(close_idx) = line.find(']') else {
+    loop {
+        cursor.skip_ws_comments_and_newlines();
+        let Some(next) = cursor.peek_byte() else {
+            break;
+        };
+        let line_no = cursor.line;
+        if next == b'[' {
+            cursor.pos += 1;
+            let start = cursor.pos;
+            while let Some(b) = cursor.peek_byte() {
+                if b == b']' || b == b'\n' || b == b'\r' {
+                    break;
+                }
+                cursor.pos += 1;
+            }
+            if cursor.peek_byte() != Some(b']') {
                 return Err(format!(
                     "keymap.toml line {line_no}: unclosed section header."
                 ));
-            };
-            let section = line[1..close_idx].trim();
-            let trailing = line[close_idx + 1..].trim();
-            if !trailing.is_empty() && !trailing.starts_with('#') {
-                return Err(format!(
-                    "keymap.toml line {line_no}: unexpected text after section header."
-                ));
             }
+            let section = trim_toml_ws(&cursor.src[start..cursor.pos]);
+            cursor.pos += 1;
+            cursor.expect_end_of_line_or_eof().map_err(|_| {
+                format!("keymap.toml line {line_no}: unexpected text after section header.")
+            })?;
             if section != "bindings" {
                 return Err(format!(
                     "keymap.toml line {line_no}: unsupported section `[{section}]` (only `[bindings]` is supported)."
@@ -1072,12 +1245,20 @@ pub fn parse_keymap_toml(
             ));
         }
 
-        let Some((raw_key, raw_val)) = line.split_once('=') else {
+        let key_start = cursor.pos;
+        while let Some(b) = cursor.peek_byte() {
+            if b == b'=' || b == b'\n' || b == b'\r' {
+                break;
+            }
+            cursor.pos += 1;
+        }
+        if cursor.peek_byte() != Some(b'=') {
             return Err(format!(
                 "keymap.toml line {line_no}: expected `action = \"shortcut\"`."
             ));
-        };
-        let key = raw_key.trim();
+        }
+        let key = trim_toml_ws(&cursor.src[key_start..cursor.pos]);
+        cursor.pos += 1;
         if key.is_empty() {
             return Err(format!("keymap.toml line {line_no}: missing action name."));
         }
@@ -1092,7 +1273,8 @@ pub fn parse_keymap_toml(
             ));
         }
 
-        let raw_chords = parse_keymap_value(raw_val)
+        let raw_chords = cursor
+            .parse_keymap_value()
             .map_err(|err| format!("keymap.toml line {line_no} (`{key}`): {err}"))?;
         if raw_chords.len() > MAX_CHORDS_PER_ACTION {
             return Err(format!(
@@ -1105,6 +1287,15 @@ pub fn parse_keymap_toml(
         for spec in raw_chords {
             let chord = KeyChord::parse(&spec, is_macos)
                 .map_err(|err| format!("keymap.toml line {line_no} (`{key}`): {err}"))?;
+            if action.context() != KeymapContext::GridNoInput
+                && let Some(input_reason) = chord.input_reserved_reason(is_macos)
+            {
+                return Err(format!(
+                    "keymap.toml line {line_no} (`{key}`): shortcut `{}` ({}) is reserved for {input_reason} and cannot be bound to `{key}`.",
+                    chord.to_display_label(is_macos),
+                    chord.to_gpui_string(),
+                ));
+            }
             if !per_action_seen.insert(chord.clone()) {
                 return Err(format!(
                     "keymap.toml line {line_no} (`{key}`): duplicate shortcut `{}`.",
@@ -1193,7 +1384,7 @@ fn is_symlink_or_nonregular_io_error(error: &std::io::Error) -> bool {
         .contains("symbolic link")
 }
 
-fn split_keymap_parent_and_name(path: &Path) -> Result<(&Path, &str), String> {
+fn split_keymap_root_components_and_name(path: &Path) -> Result<(&Path, Vec<&str>, &str), String> {
     if !path.is_absolute() {
         return Err(format!("Keymap path {} is not absolute.", path.display()));
     }
@@ -1206,23 +1397,48 @@ fn split_keymap_parent_and_name(path: &Path) -> Result<(&Path, &str), String> {
         .and_then(|n| n.to_str())
         .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\'))
         .ok_or_else(|| format!("Keymap path {} has an invalid file name.", path.display()))?;
-    Ok((parent, file_name))
+
+    // Pin the trusted config/home ancestor and walk the Quarry-managed tail (`quarry` or
+    // `.config/quarry`) component-by-component with `openat(..., O_DIRECTORY | O_NOFOLLOW)` so an
+    // intermediate symlink (such as a symlinked `.config` directory) is rejected on both reads and
+    // sample creation.
+    if let Some(parent_name) = parent.file_name().and_then(|n| n.to_str())
+        && let Some(grandparent) = parent.parent()
+    {
+        if parent_name == "quarry"
+            && grandparent.file_name().and_then(|n| n.to_str()) == Some(".config")
+            && let Some(home_root) = grandparent.parent()
+        {
+            return Ok((home_root, vec![".config", "quarry"], file_name));
+        }
+        if !grandparent.as_os_str().is_empty() {
+            return Ok((grandparent, vec![parent_name], file_name));
+        }
+    }
+
+    Ok((parent, Vec::new(), file_name))
 }
 
-/// Loads `keymap.toml` from `path` with strict non-symlink containment and a 64 KiB cap.
+/// Loads `keymap.toml` from `path` with strict component-by-component non-symlink containment and
+/// a 64 KiB cap.
 ///
 /// - When `path` (or its parent directory) does not exist, returns clean platform defaults with
 ///   no warning.
-/// - On any symlink, size, UTF-8, syntax, OS-reserved, or conflict error, safely falls back to
-///   platform defaults with an actionable `warning`.
+/// - On any symlink (leaf or intermediate managed directory), size, UTF-8, syntax, OS-reserved,
+///   text-input collision, or conflict error, safely falls back to platform defaults with an
+///   actionable `warning`.
 pub fn load_keymap(path: &Path, is_macos: bool) -> ResolvedKeymap {
     let owned_path = Some(path.to_path_buf());
-    let (parent, file_name) = match split_keymap_parent_and_name(path) {
+    let (trusted_root, rel_dirs, file_name) = match split_keymap_root_components_and_name(path) {
         Ok(parts) => parts,
         Err(err) => return ResolvedKeymap::fallback(owned_path, err, is_macos),
     };
+    let parent_display = path
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| trusted_root.display().to_string());
 
-    let root = match quarry_core::ContainedDir::open_directory(parent) {
+    let root = match quarry_core::ContainedDir::open_directory_under_root(trusted_root, &rel_dirs) {
         Ok(dir) => dir,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return ResolvedKeymap::defaults_at(owned_path, is_macos);
@@ -1231,8 +1447,7 @@ pub fn load_keymap(path: &Path, is_macos: bool) -> ResolvedKeymap {
             return ResolvedKeymap::fallback(
                 owned_path,
                 format!(
-                    "Refused to load keymap: config directory {} must be a real non-symlink directory.",
-                    parent.display()
+                    "Refused to load keymap: config directory {parent_display} must not traverse symbolic links."
                 ),
                 is_macos,
             );
@@ -1240,10 +1455,7 @@ pub fn load_keymap(path: &Path, is_macos: bool) -> ResolvedKeymap {
         Err(err) => {
             return ResolvedKeymap::fallback(
                 owned_path,
-                format!(
-                    "Could not open keymap directory {}: {err}",
-                    parent.display()
-                ),
+                format!("Could not open keymap directory {parent_display}: {err}"),
                 is_macos,
             );
         }
@@ -1258,9 +1470,7 @@ pub fn load_keymap(path: &Path, is_macos: bool) -> ResolvedKeymap {
             return ResolvedKeymap::fallback(
                 owned_path,
                 format!(
-                    "Refused to load keymap: {} must be a regular non-symlink file inside {}.",
-                    file_name,
-                    parent.display()
+                    "Refused to load keymap: {file_name} must be a regular non-symlink file inside {parent_display}."
                 ),
                 is_macos,
             );
@@ -1356,20 +1566,23 @@ pub fn load_keymap_for_current_user(is_macos: bool) -> ResolvedKeymap {
 /// `keymap.toml` already existed (never overwriting existing user configuration). Refuses
 /// symlinked parent directories or symlinked targets.
 pub fn install_sample_keymap(path: &Path) -> Result<bool, String> {
-    let (parent, file_name) = split_keymap_parent_and_name(path)?;
-    let dir = quarry_core::ContainedDir::ensure_directory(parent).map_err(|err| {
-        if is_symlink_or_nonregular_io_error(&err) {
-            format!(
-                "Refused to create keymap: directory {} must not traverse symbolic links.",
-                parent.display()
-            )
-        } else {
-            format!(
-                "Could not prepare keymap directory {}: {err}",
-                parent.display()
-            )
-        }
-    })?;
+    let (trusted_root, rel_dirs, file_name) = split_keymap_root_components_and_name(path)?;
+    let parent_display = path
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| trusted_root.display().to_string());
+    let dir =
+        quarry_core::ContainedDir::ensure_directory_under_root(trusted_root, &rel_dirs).map_err(
+            |err| {
+                if is_symlink_or_nonregular_io_error(&err) {
+                    format!(
+                        "Refused to create keymap: directory {parent_display} must not traverse symbolic links."
+                    )
+                } else {
+                    format!("Could not prepare keymap directory {parent_display}: {err}")
+                }
+            },
+        )?;
 
     match dir.write_new_regular_file_atomically(file_name, sample_keymap_toml().as_bytes()) {
         Ok(()) => Ok(true),
@@ -1645,5 +1858,94 @@ command_palette = "primary-f"
             unix_config_dir(Some(PathBuf::from("/custom/xdg")), Some(home)),
             Some(PathBuf::from("/custom/xdg/quarry"))
         );
+    }
+
+    #[test]
+    fn supports_multiline_arrays_and_rejects_control_chars_in_comments_bare_cr_and_nbsp() {
+        let multiline = concat!(
+            "[bindings]\n",
+            "toggle_focus_mode = [\n",
+            "  \"primary-shift-enter\", # primary focus chord\n",
+            "  \"f12\",\n",
+            "] # trailing comment\n",
+            "command_palette = \"primary-p\"\r\n",
+        );
+        let resolved = parse_keymap_toml(multiline, None, true)
+            .expect("valid multiline array with comments and CRLF must parse");
+        assert_eq!(resolved.override_count, 2);
+        assert_eq!(
+            resolved.display_shortcut_for_command(CommandId::ToggleFocusMode, true),
+            Some(Some("⇧⌘↩ / F12".to_owned()))
+        );
+
+        let ctrl_in_comment = "[bindings]\n# bad\x07comment\ncommand_palette = \"primary-p\"\n";
+        assert!(
+            parse_keymap_toml(ctrl_in_comment, None, true)
+                .unwrap_err()
+                .contains("control character")
+        );
+
+        let bare_cr = "[bindings]\rcommand_palette = \"primary-p\"\n";
+        assert!(
+            parse_keymap_toml(bare_cr, None, true)
+                .unwrap_err()
+                .contains("bare carriage return")
+        );
+
+        let nbsp = "[bindings]\ncommand_palette\u{00A0}= \"primary-p\"\n";
+        assert!(parse_keymap_toml(nbsp, None, true).is_err());
+    }
+
+    #[test]
+    fn rejects_global_and_window_overrides_that_shadow_text_input_editing_chords() {
+        for (toml, is_macos) in [
+            ("[bindings]\nnew_window = \"primary-v\"\n", true),
+            ("[bindings]\nnew_window = \"primary-v\"\n", false),
+            ("[bindings]\ncommand_palette = \"primary-a\"\n", true),
+            ("[bindings]\nfind = \"primary-x\"\n", false),
+            ("[bindings]\nopen_file = \"ctrl-y\"\n", false),
+        ] {
+            let err = parse_keymap_toml(toml, None, is_macos)
+                .expect_err("global/window action must not hijack text input shortcuts");
+            assert!(
+                err.contains("text inputs"),
+                "expected text input protection message, got: {err}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_intermediate_config_symlink_on_load_and_sample_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside_cfg = tmp.path().join("outside-cfg");
+        let outside_quarry = outside_cfg.join("quarry");
+        std::fs::create_dir_all(&outside_quarry).unwrap();
+        std::fs::write(
+            outside_quarry.join("keymap.toml"),
+            "[bindings]\ncommand_palette = \"primary-p\"\n",
+        )
+        .unwrap();
+
+        let fake_home = tmp.path().join("home");
+        std::fs::create_dir_all(&fake_home).unwrap();
+        std::os::unix::fs::symlink(&outside_cfg, fake_home.join(".config")).unwrap();
+
+        let keymap_path = fake_home.join(".config/quarry/keymap.toml");
+        let loaded = load_keymap(&keymap_path, true);
+        assert!(loaded.using_fallback);
+        assert!(
+            loaded
+                .warning
+                .as_deref()
+                .unwrap_or("")
+                .contains("symbolic links"),
+            "got: {:?}",
+            loaded.warning
+        );
+
+        let err = install_sample_keymap(&keymap_path)
+            .expect_err("sample install must refuse symlinked intermediate .config");
+        assert!(err.contains("symbolic links"), "got: {err}");
     }
 }

@@ -29,32 +29,69 @@ pub(crate) fn open_regular_file(path: &Path) -> io::Result<File> {
 }
 
 /// Opens a regular file without blocking on FIFOs/devices (`O_NONBLOCK`) and without
-/// following a final symlink (`O_NOFOLLOW` on Unix), rejecting non-regular files.
+/// following a final symlink (`O_NOFOLLOW` on Unix; `FILE_FLAG_OPEN_REPARSE_POINT` handle
+/// validation on Windows), rejecting symlinks, reparse points, and non-regular files.
 pub fn open_regular_file_nofollow(path: &Path) -> io::Result<File> {
-    if !std::fs::symlink_metadata(path)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Path is not a regular file.",
-        ));
-    }
     #[cfg(unix)]
-    let file = File::from(rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::NONBLOCK
-            | rustix::fs::OFlags::CLOEXEC
-            | rustix::fs::OFlags::NOFOLLOW,
-        rustix::fs::Mode::empty(),
-    )?);
-    #[cfg(not(unix))]
-    let file = File::open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Path is not a regular file.",
-        ));
+    {
+        let file = File::from(rustix::fs::open(
+            path,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::NONBLOCK
+                | rustix::fs::OFlags::CLOEXEC
+                | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )?);
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Path is not a regular file.",
+            ));
+        }
+        Ok(file)
     }
-    Ok(file)
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let meta = file.metadata()?;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Path is a symbolic link or reparse point.",
+            ));
+        }
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Path is not a regular file.",
+            ));
+        }
+        Ok(file)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        if !std::fs::symlink_metadata(path)?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Path is not a regular file.",
+            ));
+        }
+        let file = File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Path is not a regular file.",
+            ));
+        }
+        Ok(file)
+    }
 }
 
 /// A validated directory handle that keeps relative opens pinned to the originally verified
@@ -126,6 +163,68 @@ impl ContainedDir {
             _dir_handle,
             path: path.to_path_buf(),
         })
+    }
+
+    /// Pins an existing `trusted_root` directory (canonicalizing OS-level root aliases such as
+    /// macOS `/var` -> `/private/var` only on `trusted_root` itself) and opens each existing
+    /// single-component child in `relative_components` strictly relative to the pinned handle
+    /// without following symlinks (`openat(..., O_DIRECTORY | O_NOFOLLOW)` on Unix).
+    pub fn open_directory_under_root(
+        trusted_root: &Path,
+        relative_components: &[&str],
+    ) -> io::Result<Self> {
+        use std::path::Component;
+
+        if !trusted_root.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Trusted root path must be absolute.",
+            ));
+        }
+        for seg in relative_components {
+            let mut comps = Path::new(seg).components();
+            match (comps.next(), comps.next()) {
+                (Some(Component::Normal(_)), None) => {}
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Subdirectory segment must be a single relative path component.",
+                    ));
+                }
+            }
+        }
+        let canon_root = std::fs::canonicalize(trusted_root)?;
+        let mut current = Self::open_directory(&canon_root)?;
+
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Mode, OFlags, openat};
+            let mut cur_path = canon_root;
+            for seg in relative_components {
+                let next_fd = openat(
+                    &current.fd,
+                    *seg,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                    Mode::empty(),
+                )?;
+                cur_path.push(seg);
+                current = Self {
+                    fd: next_fd,
+                    path: cur_path.clone(),
+                };
+            }
+            Ok(current)
+        }
+
+        #[cfg(not(unix))]
+        {
+            let mut cur_path = canon_root;
+            for seg in relative_components {
+                cur_path.push(seg);
+                current = Self::open_directory(&cur_path)?;
+            }
+            Ok(current)
+        }
     }
 
     /// Pins an existing `trusted_root` directory (canonicalizing OS-level root aliases such as

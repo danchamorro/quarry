@@ -889,6 +889,11 @@ impl QuarryWindow {
         self.current_menu_state(cx)
     }
 
+    #[cfg(test)]
+    pub(crate) fn last_menu_state_for_test(&self) -> MenuCheckState {
+        self.last_menu_state
+    }
+
     fn command_enabled(&self, command: CommandId, cx: &App) -> bool {
         self.controller
             .read(cx)
@@ -2913,13 +2918,16 @@ impl QuarryWindow {
             self.close_grid_context_menu(cx);
         }
         let announcement = if self.focus_mode {
-            #[cfg(target_os = "macos")]
-            {
-                "Focus Mode on — press Cmd+Shift+Enter or F11 to exit.".to_owned()
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                "Focus Mode on — press Ctrl+Shift+Enter or F11 to exit.".to_owned()
+            let is_macos = cfg!(target_os = "macos");
+            let exit_hint = self
+                .controller
+                .read(cx)
+                .resolved_keymap()
+                .entry(quarry_workbench::KeymapAction::ToggleFocusMode)
+                .and_then(|e| e.active_display(is_macos));
+            match exit_hint {
+                Some(shortcut) => format!("Focus Mode on — press {shortcut} to exit."),
+                None => "Focus Mode on — choose View → Focus Mode to exit.".to_owned(),
             }
         } else {
             "Focus Mode off.".to_owned()
@@ -5853,11 +5861,12 @@ impl QuarryWindow {
         self.set_editing(true, cx);
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let initial = self.controller.update(cx, |c, cx| c.reload_keymap(cx));
-        apply_keymap_bindings(&initial, cx);
+        apply_keymap_or_fallback(&self.controller, &initial, cx);
         self.sync_app_menus_force(cx);
         let view = cx.entity().downgrade();
+        let ctrl_for_apply = self.controller.clone();
         let on_keymap_applied = move |resolved: &quarry_workbench::ResolvedKeymap, cx: &mut App| {
-            apply_keymap_bindings(resolved, cx);
+            apply_keymap_or_fallback(&ctrl_for_apply, resolved, cx);
             let view = view.clone();
             cx.defer(move |cx| {
                 if let Some(view) = view.upgrade() {
@@ -7280,11 +7289,23 @@ impl QuarryWindow {
                     )
                 }
             } else {
-                #[cfg(target_os = "macos")]
-                let hint = "⌘O to open · ⌘N new window";
-                #[cfg(not(target_os = "macos"))]
-                let hint = "Ctrl+O to open · Ctrl+N new window";
-                (hint.into(), None, None, false)
+                let is_macos = cfg!(target_os = "macos");
+                let keymap = self.controller.read(cx).resolved_keymap();
+                let open_hint = match keymap
+                    .entry(quarry_workbench::KeymapAction::OpenFile)
+                    .and_then(|e| e.active_display(is_macos))
+                {
+                    Some(sc) => format!("{sc} to open"),
+                    None => "File → Open…".to_owned(),
+                };
+                let new_win_hint = match keymap
+                    .entry(quarry_workbench::KeymapAction::NewWindow)
+                    .and_then(|e| e.active_display(is_macos))
+                {
+                    Some(sc) => format!("{sc} new window"),
+                    None => "File → New Window".to_owned(),
+                };
+                (format!("{open_hint} · {new_win_hint}"), None, None, false)
             };
 
         let (hud_memory, hud_volumes) = self
@@ -8447,6 +8468,17 @@ fn open_quarry_window(
     }
 }
 
+fn apply_keymap_or_fallback(
+    controller: &Entity<WorkbenchController>,
+    keymap: &quarry_workbench::ResolvedKeymap,
+    cx: &mut App,
+) {
+    if let Err(err) = apply_keymap_bindings(keymap, cx) {
+        let fallback = controller.update(cx, |c, cx| c.fallback_keymap_with_warning(err, cx));
+        let _ = apply_keymap_bindings(&fallback, cx);
+    }
+}
+
 fn main() {
     #[cfg(target_os = "macos")]
     let _install_lock = match quarry_core::acquire_macos_install_lock(APP_ID) {
@@ -8499,7 +8531,7 @@ fn main() {
         gpui_kit::init(cx);
         let controller = WorkbenchController::init(cx);
         let initial_keymap = controller.read(cx).resolved_keymap().clone();
-        apply_keymap_bindings(&initial_keymap, cx);
+        apply_keymap_or_fallback(&controller, &initial_keymap, cx);
         install_menus(cx);
         let initial_theme = controller.read(cx).resolved_theme().clone();
         apply_resolved_theme(&initial_theme, cx);

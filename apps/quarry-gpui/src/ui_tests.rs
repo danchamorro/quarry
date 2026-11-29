@@ -9174,7 +9174,7 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
             Some(keymap_path.clone()),
         );
         let initial = controller.read(cx).resolved_keymap().clone();
-        crate::menus::apply_keymap_bindings(&initial, cx);
+        crate::menus::apply_keymap_bindings(&initial, cx).expect("initial defaults must bind");
         install_menus(cx);
         controller
     });
@@ -9182,6 +9182,7 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
     let (handle2, view2) = open_test_window(cx, &controller);
 
     cx.update_window(handle.into(), |_, window, cx| {
+        window.activate_window();
         view.update(cx, |q, cx| {
             q.open_paths_direct(
                 vec![sample_csv.clone()],
@@ -9209,15 +9210,18 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
         "expected base + Quarry bindings, got {base_count}"
     );
 
-    // 2. Open the Keybindings dialog and verify it renders cleanly.
+    // 2. Open the Keybindings dialog and verify it renders cleanly, then close it.
     cx.update_window(handle.into(), |_, window, cx| {
         view.update(cx, |q, cx| {
             q.open_keybindings_action(&crate::menus::OpenKeybindings, window, cx);
         });
         window.render_frame(cx);
         assert!(view.read(cx).editing);
+        window.close_dialog(cx);
+        window.render_frame(cx);
     })
     .unwrap();
+    cx.run_until_parked();
 
     // 3. Create sample keymap.toml without overwriting existing content.
     cx.update_window(handle.into(), |_, window, cx| {
@@ -9226,7 +9230,7 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
             .expect("sample keymap creation should succeed");
         assert!(created);
         assert_eq!(resolved.override_count, 0);
-        crate::menus::apply_keymap_bindings(&resolved, cx);
+        crate::menus::apply_keymap_bindings(&resolved, cx).expect("sample defaults must bind");
         window.render_frame(cx);
         let (created_again, _) = controller
             .update(cx, |c, cx| c.install_sample_keymap(cx))
@@ -9236,26 +9240,24 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
     .unwrap();
     assert!(keymap_path.exists());
 
-    // 4. Write custom overrides, reload, and verify GPUI keymap, Command Palette hints, and multi-window menu sync.
+    // 4. Write custom overrides, open Keybindings dialog (which triggers reload + menu sync),
+    //    close dialog, and verify live keystroke dispatch + actual Window 2 menu sync!
     std::fs::write(
         &keymap_path,
         "[bindings]\ncommand_palette = \"primary-p\"\ntoggle_word_wrap = \"alt-w\"\ngo_to_row_or_column = \"\"\n",
     )
     .unwrap();
-    let gen_before = cx.update(|cx| {
-        view.read(cx)
-            .menu_check_state_for_test(cx)
-            .keymap_generation
-    });
+    let gen_before = cx.update(|cx| view2.read(cx).last_menu_state_for_test().keymap_generation);
     cx.update_window(handle.into(), |_, window, cx| {
-        let resolved = controller.update(cx, |c, cx| c.reload_keymap(cx));
+        window.activate_window();
+        view.update(cx, |q, cx| {
+            q.open_keybindings_action(&crate::menus::OpenKeybindings, window, cx);
+        });
+        window.render_frame(cx);
+        let resolved = controller.read(cx).resolved_keymap().clone();
         assert_eq!(resolved.override_count, 3);
         assert!(!resolved.using_fallback);
         assert!(resolved.warning.is_none());
-        crate::menus::apply_keymap_bindings(&resolved, cx);
-        view.update(cx, |q, cx| q.sync_app_menus_force(cx));
-        window.render_frame(cx);
-
         assert!(has_action_key(cx, palette_action_name, "p"));
         assert!(!has_action_key(cx, palette_action_name, "k"));
         assert!(has_action_key(cx, quit_action_name, "q"));
@@ -9273,47 +9275,107 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
             ),
             Some(None)
         );
-        assert!(
-            view.read(cx)
-                .menu_check_state_for_test(cx)
-                .keymap_generation
-                > gen_before
-        );
+        window.close_dialog(cx);
+        window.render_frame(cx);
     })
     .unwrap();
+    cx.run_until_parked();
+
+    // Real keystroke dispatch on Window 1: old primary-k must NOT open palette; new primary-p MUST!
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.activate_window();
+        view.read(cx).focus_handle.focus(window, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(handle.into(), &format!("{PRIMARY_MOD}-k"));
+    cx.run_until_parked();
+    assert!(
+        !cx.update(|cx| view.read(cx).command_palette.read(cx).is_open()),
+        "old default primary-k must not open Command Palette after rebind"
+    );
+    cx.simulate_keystrokes(handle.into(), &format!("{PRIMARY_MOD}-p"));
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| view.read(cx).command_palette.read(cx).is_open()),
+        "rebound primary-p must open Command Palette live"
+    );
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        view.update(cx, |q, cx| {
+            q.command_palette.update(cx, |p, cx| p.close(cx));
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // Activate Window 2 and render: its synced `last_menu_state` must advance `keymap_generation`.
     cx.update_window(handle2.into(), |_, window, cx| {
+        window.activate_window();
         window.render_frame(cx);
         assert!(
-            view2
-                .read(cx)
-                .menu_check_state_for_test(cx)
-                .keymap_generation
-                > gen_before
+            view2.read(cx).last_menu_state_for_test().keymap_generation > gen_before,
+            "Window 2 must actually re-sync its menu state on activation after keymap reload"
         );
     })
     .unwrap();
 
-    // 5. Write a conflicting keymap.toml and verify safe fallback to defaults with actionable warning.
+    // 5. Reject a global override that would shadow Paste in text inputs and safely fall back.
+    std::fs::write(&keymap_path, "[bindings]\nnew_window = \"primary-v\"\n").unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.activate_window();
+        view.update(cx, |q, cx| {
+            q.open_keybindings_action(&crate::menus::OpenKeybindings, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(controller.read(cx).resolved_keymap().using_fallback);
+        assert!(
+            controller
+                .read(cx)
+                .keymap_warning()
+                .is_some_and(|w| w.contains("text inputs"))
+        );
+        window.close_dialog(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // 6. Write a conflicting keymap.toml, reload, verify safe fallback warning + restored primary-k dispatch.
     std::fs::write(
         &keymap_path,
         "[bindings]\ncommand_palette = \"primary-f\"\n",
     )
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
-        let fallback = controller.update(cx, |c, cx| c.reload_keymap(cx));
-        assert!(fallback.using_fallback);
+        window.activate_window();
+        view.update(cx, |q, cx| {
+            q.open_keybindings_action(&crate::menus::OpenKeybindings, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(controller.read(cx).resolved_keymap().using_fallback);
         assert!(
             controller
                 .read(cx)
                 .keymap_warning()
                 .is_some_and(|w| w.contains("Keymap conflict"))
         );
-        crate::menus::apply_keymap_bindings(&fallback, cx);
-        view.update(cx, |q, cx| q.sync_app_menus_force(cx));
-        window.render_frame(cx);
-
         assert!(has_action_key(cx, palette_action_name, "k"));
         assert!(!has_action_key(cx, palette_action_name, "p"));
+        window.close_dialog(cx);
+        window.render_frame(cx);
     })
     .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.read(cx).focus_handle.focus(window, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(handle.into(), &format!("{PRIMARY_MOD}-k"));
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| view.read(cx).command_palette.read(cx).is_open()),
+        "restored default primary-k must open Command Palette after conflict fallback"
+    );
 }

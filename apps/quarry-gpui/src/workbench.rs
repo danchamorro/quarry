@@ -722,6 +722,19 @@ impl WorkbenchController {
         }
     }
 
+    pub fn fallback_keymap_with_warning(
+        &mut self,
+        warning: String,
+        cx: &mut Context<Self>,
+    ) -> ResolvedKeymap {
+        self.keymap_error = None;
+        self.resolved_keymap =
+            ResolvedKeymap::fallback(self.keymap_path.clone(), warning, cfg!(target_os = "macos"));
+        self.keymap_generation = self.keymap_generation.wrapping_add(1);
+        cx.notify();
+        self.resolved_keymap.clone()
+    }
+
     pub fn reload_keymap(&mut self, cx: &mut Context<Self>) -> ResolvedKeymap {
         let is_macos = cfg!(target_os = "macos");
         self.keymap_error = None;
