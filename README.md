@@ -25,11 +25,11 @@ Quarry opens, searches, filters, cleans, sorts, deduplicates, joins, splices, an
 
 ## Download & Install
 
-Prebuilt releases for **macOS (Apple Silicon)** and **Linux / Omarchy (`x86_64` & `arm64`)** are available on [GitHub Releases](https://github.com/danchamorro/quarry/releases) (latest: **[v0.2.0-beta.4](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.4)**)—no Rust toolchain required. Save open work and quit Quarry before updating an existing installation.
+Prebuilt releases for **macOS (Apple Silicon)** and **Linux / Omarchy (`x86_64` & `arm64`)** are available on [GitHub Releases](https://github.com/danchamorro/quarry/releases) (latest: **[v0.2.0-beta.5](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.5)**)—no Rust toolchain required. Save open work and quit Quarry before updating an existing installation.
 
 ### macOS (Apple Silicon)
 
-1. Download **`Quarry-v0.2.0-beta.4-macos-arm64.dmg`** (or `.zip`) from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.4).
+1. Download **`Quarry-v0.2.0-beta.5-macos-arm64.dmg`** (or `.zip`) from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.5).
 2. Open the `.dmg` and drag **Quarry** into **Applications** (or if you downloaded the `.zip`, extract it and move `Quarry.app` into **Applications**).
 3. Launch **Quarry**—official releases are Developer ID signed, Apple-notarized, and stapled.
 
@@ -43,12 +43,12 @@ Use `\.zip$` for the ZIP archive, and continue when the downloaded filename is r
 
 ### Linux & Omarchy (`x86_64` & `arm64`)
 
-1. Download **`Quarry-v0.2.0-beta.4-linux-x86_64.tar.gz`** (most desktops/laptops) or **`Quarry-v0.2.0-beta.4-linux-arm64.tar.gz`** along with its matching `SHA256SUMS-linux-*.txt` from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.4).
+1. Download **`Quarry-v0.2.0-beta.5-linux-x86_64.tar.gz`** (most desktops/laptops) or **`Quarry-v0.2.0-beta.5-linux-arm64.tar.gz`** along with its matching `SHA256SUMS-linux-*.txt` from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.5).
 2. From the directory containing the downloaded files, verify, extract, and run the included user installer (no `sudo` required):
 
 ```bash
 ARCH="x86_64" # or "arm64"
-ARCHIVE="Quarry-v0.2.0-beta.4-linux-${ARCH}.tar.gz"
+ARCHIVE="Quarry-v0.2.0-beta.5-linux-${ARCH}.tar.gz"
 awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
   tar -xzf "$ARCHIVE" &&
   cd "${ARCHIVE%.tar.gz}" &&
@@ -97,14 +97,14 @@ See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for Wayland/Hyprland,
 | **Multi-Window & Scale** | Single-process multi-window workbench supporting **up to 200 open tabs** with automatic idle-tab dormancy (preserving edits on dirty tabs under explicit overlay/scratch caps) and an internal `< 128` open-file-descriptor reservation budget. |
 | **Engine & Indexing** | Parallel positional `pread`/`seek_read` I/O (no `mmap` on user source files, preventing `SIGBUS` on external truncation), 64-byte SIMD (Apple Silicon NEON / x86_64 AVX2) structural indexing, and an optional privacy-preserving **persistent sidecar index cache** (owner-only `0700`/`0600`, stores file identity metadata, offsets, and hashes—never filenames or cell text). |
 | **Large-File Control, Sections & Live Watch** | **Pause / Resume Indexing** without blocking background threads, a **Live Resource HUD** (`phys_footprint` / `VmRSS` and per-volume free disk), **Open Section…** (`Bytes`–`TiB`, verified on a 20 TiB sparse file) with outward line-boundary snapping, `Verified` vs `Speculative` trust badges, **Verify Section Boundary**, **Save Section As New File**, `Verified`-only **Guarded Section Splice-Save** (APFS CoW / Linux `FICLONE` with streaming fallback), and opt-in **Live Watch Mode** (`Cmd/Ctrl+Shift+L`) to stream appended rows from active writers. |
-| **Navigation, Bookmarks & Command Palette** | Native arrow-key grid cursor navigation, opt-in persisted **Vim Motions** (`hjkl`, `gg`, `G`, `0`, `$`, `n`/`N`), fuzzy **Command Palette** (`Cmd/Ctrl+K`), **Go to Row / Column** (`Cmd/Ctrl+L` or `#` prefix), and **Session Row Bookmarks** (up to 10,000 bookmarks per document, `#` gutter markers, `Bookmarks` popover, `Cmd/Ctrl+B`, `Cmd/Ctrl+]`, `Cmd/Ctrl+[`, preserved across edits, filters, and tab dormancy). |
+| **Navigation, Keybindings, Bookmarks & Command Palette** | Native arrow-key grid cursor navigation, opt-in persisted **Vim Motions** (`hjkl`, `gg`, `G`, `0`, `$`, `n`/`N`), local TOML **Custom Keybindings** (`View → Keybindings…`, `keymap.toml`, with conflict diagnostics and OS/input-shortcut guards), fuzzy **Command Palette** (`Cmd/Ctrl+K`), **Go to Row / Column** (`Cmd/Ctrl+L` or `#` prefix), and **Session Row Bookmarks** (up to 10,000 bookmarks per document, `#` gutter markers, `Bookmarks` popover, `Cmd/Ctrl+B`, `Cmd/Ctrl+]`, `Cmd/Ctrl+[`, preserved across edits, filters, and tab dormancy). |
 | **Cell Inspection, Selection & Smart Copy** | Docked **Cell Inspector** drawer (`Cmd/Ctrl+I`) with streaming Pretty JSON, stack-trace, and Markdown highlighting, lazy **Hover-to-Peek** tooltips for truncated and multiline cells, display-space rectangular cell-range selection (`Shift+Click` / `Shift+Arrow`), and **Smart Copy** (`Edit → Copy As`: TSV, CSV, JSON, SQL IN, Markdown). |
 | **Editing & Safety** | Direct cell editing (including multiline values), header renaming, **Undo / Redo**, atomic **Save / Save As / Save As UTF-8**, **Discard Changes**, source-modification conflict detection, and **Inspect File & Recovery…** for broken or malformed records. |
 | **Search, Query Bar & Filtering** | Inline **Query Bar** (`Cmd/Ctrl+Shift+F`, `/` Quick Filter) with SQL-like `AND` / `OR` expressions, ranges, and bounded opt-in regular expressions synced two-way with the **Filters** popover (plus CLI `quarry filter` / `quarry export --where`); overlay-aware literal **Find**, **Replace in Cell**, and **Replace All** (plus CLI `quarry search --regex`), exact arbitrary-precision decimal numeric rules, and **Export Filtered…**. |
 | **Out-of-Core Transforms** | Adaptive **300 MB** in-RAM fast path with automatic bounded out-of-core disk spilling and a persisted scratch directory (`File → Temporary Storage…`). Stable multi-column **Sort** (1–16 levels: Text, exact Number, Natural, Date / time, Character count, Word count, Shuffle, Reverse), **Find & Remove Duplicates** (selected columns or whole rows), **Clean Selected Columns** (Trim, Collapse spaces, Uppercase, Lowercase, Fill empty), **Split**, **Combine**, **Move**, **Insert**, and **Delete** rows or columns. |
 | **Multi-File & Formats** | **Combine Files…** (exact-schema streaming append), **Join Files…** (Inner, Left, Right, Full with preview and partitioned multi-threaded hash-join + sort-merge skew fallback), direct read-only **`.csv.gz`** reading, and **UTF-8**, **UTF-16 LE/BE**, **Windows-1252**, and **ISO-8859-1** encodings. |
 
-> **Note:** All capabilities listed above are included in **[v0.2.0-beta.4](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.4)**. See the [User Guide](docs/USER_GUIDE.md) for usage details.
+> **Note:** All capabilities listed above are included in **[v0.2.0-beta.5](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.5)**. See the [User Guide](docs/USER_GUIDE.md) for usage details.
 
 ---
 
