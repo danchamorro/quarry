@@ -1231,6 +1231,7 @@ impl WorkbenchScheduler {
 
         let delimiter_mode = crate::tab::DelimiterMode::from_delimiter(options.open.delimiter);
         let header_mode = options.open.header_mode;
+        let header_offset_rows = options.open.header_offset_rows;
         let encoding_mode = options.encoding;
         let mut doc = match Document::prepare_section(&path, byte_window, options) {
             Ok(doc) => doc,
@@ -1268,6 +1269,7 @@ impl WorkbenchScheduler {
         let mut tab = WorkbenchTab::new(id.raw());
         tab.delimiter_mode = delimiter_mode;
         tab.header_mode = header_mode;
+        tab.header_offset_rows = header_offset_rows;
         tab.encoding_mode = encoding_mode;
         tab.document = Some(doc);
         let tick = self.next_tick();
@@ -1524,6 +1526,7 @@ impl WorkbenchScheduler {
         let mut tab = WorkbenchTab::new(id.raw());
         tab.delimiter_mode = crate::tab::DelimiterMode::from_delimiter(options.delimiter);
         tab.header_mode = options.header_mode;
+        tab.header_offset_rows = options.header_offset_rows;
         tab.encoding_mode = encoding;
         let stub = LazyDocumentStub {
             logical_path: path,
@@ -2577,21 +2580,32 @@ impl WorkbenchScheduler {
             let new_residency = if let Some(sec_spec) = replacement_section {
                 let view = match &slot.residency {
                     SlotResidency::Dormant(dormant) => {
-                        let (prev_bounds, prev_delimiter, prev_encoding) = match &dormant.kind {
-                            DormantKind::CleanPlain {
-                                section: Some(s), ..
-                            } => (Some(s.bounds), Some(s.delimiter), Some(s.encoding)),
-                            DormantKind::Dirty(d) => (
-                                d.verified_bounds_override
-                                    .or_else(|| d.session.section_bounds()),
-                                Some(d.session.dialect.delimiter),
-                                Some(d.session.encoding()),
-                            ),
-                            _ => (None, None, None),
-                        };
+                        let (prev_bounds, prev_delimiter, prev_encoding, prev_header_offset_rows) =
+                            match &dormant.kind {
+                                DormantKind::CleanPlain {
+                                    open_options,
+                                    section: Some(s),
+                                    ..
+                                } => (
+                                    Some(s.bounds),
+                                    Some(s.delimiter),
+                                    Some(s.encoding),
+                                    Some(open_options.header_offset_rows),
+                                ),
+                                DormantKind::Dirty(d) => (
+                                    d.verified_bounds_override
+                                        .or_else(|| d.session.section_bounds()),
+                                    Some(d.session.dialect.delimiter),
+                                    Some(d.session.encoding()),
+                                    Some(d.session.header_offset_rows()),
+                                ),
+                                _ => (None, None, None, None),
+                            };
                         let format_changed = source_reloaded
                             || dormant.source_changed
                             || old_header_mode != options.header_mode
+                            || old_header_offset_rows != options.header_offset_rows
+                            || prev_header_offset_rows != Some(options.header_offset_rows)
                             || old_encoding_mode != encoding
                             || dormant.view.data_start != replacement_view.data_start
                             || prev_bounds.map(|b| b.snapped) != Some(sec_spec.bounds.snapped)

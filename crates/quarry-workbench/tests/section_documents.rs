@@ -1770,3 +1770,118 @@ fn delete_selected_rows_command_respects_section_verification() {
 
     let _ = fs::remove_file(&path);
 }
+
+#[test]
+fn dormant_interior_section_reopen_invalidates_view_when_header_offset_changes() {
+    let content = b"Report,Q4\nid,name\n1,Alice\n2,Bob\n3,Carol\n";
+    let path = temp_csv("dormant-section-offset", content);
+    let other_path = temp_csv("dormant-section-offset-other", b"a,b\n1,2\n");
+
+    let mut scheduler = WorkbenchScheduler::new(WorkbenchSchedulerConfig {
+        max_hydrated_tabs: 1,
+        ..WorkbenchSchedulerConfig::default()
+    });
+    scheduler.register_window(WindowId::PRIMARY);
+
+    let data_start_byte = "Report,Q4\nid,name\n".len() as u64;
+    let window = ByteWindow::new(data_start_byte, content.len() as u64 - data_start_byte).unwrap();
+    let sec_id = match scheduler
+        .open_section(
+            WindowId::PRIMARY,
+            path.clone(),
+            window,
+            SectionOpenOptions {
+                open: OpenOptions {
+                    delimiter: Some(b','),
+                    header_mode: quarry_core::HeaderMode::FirstRow,
+                    header_offset_rows: 0,
+                    ..OpenOptions::default()
+                },
+                ..SectionOpenOptions::default()
+            },
+        )
+        .unwrap()
+    {
+        WakeOutcome::Ready { document_id, .. } => document_id,
+        other => panic!("unexpected section open: {other:?}"),
+    };
+    wait_for_index(&mut scheduler, sec_id);
+    assert_eq!(
+        scheduler
+            .tab(sec_id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .headers,
+        vec!["Report", "Q4"]
+    );
+
+    // Evict the section tab to Dormant by opening another file under max_hydrated_tabs = 1.
+    let other_id = match scheduler
+        .open_path(
+            WindowId::PRIMARY,
+            other_path.clone(),
+            OpenOptions::default(),
+            None,
+        )
+        .unwrap()
+    {
+        WakeOutcome::Ready { document_id, .. } => document_id,
+        other => panic!("unexpected other open: {other:?}"),
+    };
+    wait_for_index(&mut scheduler, other_id);
+    assert!(scheduler.tab(sec_id).unwrap().document.is_none());
+
+    // Reopen the dormant interior section with header_offset_rows = 1 (data_start remains 0).
+    scheduler
+        .reopen_tab(
+            WindowId::PRIMARY,
+            sec_id,
+            OpenOptions {
+                delimiter: Some(b','),
+                header_mode: quarry_core::HeaderMode::FirstRow,
+                header_offset_rows: 1,
+                ..OpenOptions::default()
+            },
+            None,
+        )
+        .unwrap();
+    wait_for_index(&mut scheduler, sec_id);
+    let tab = scheduler.tab(sec_id).unwrap();
+    assert_eq!(tab.header_offset_rows, 1);
+    let doc = tab.document.as_ref().unwrap();
+    assert_eq!(doc.session.header_offset_rows(), 1);
+    assert_eq!(doc.data_start, 0);
+    assert_eq!(
+        doc.headers,
+        vec!["id", "name"],
+        "reopening dormant interior section with new header offset must replace obsolete headers"
+    );
+
+    // Evict again and reopen back to header_offset_rows = 0.
+    scheduler.activate_tab(WindowId::PRIMARY, other_id).unwrap();
+    assert!(scheduler.tab(sec_id).unwrap().document.is_none());
+    scheduler
+        .reopen_tab(
+            WindowId::PRIMARY,
+            sec_id,
+            OpenOptions {
+                delimiter: Some(b','),
+                header_mode: quarry_core::HeaderMode::FirstRow,
+                header_offset_rows: 0,
+                ..OpenOptions::default()
+            },
+            None,
+        )
+        .unwrap();
+    wait_for_index(&mut scheduler, sec_id);
+    let tab = scheduler.tab(sec_id).unwrap();
+    assert_eq!(tab.header_offset_rows, 0);
+    let doc = tab.document.as_ref().unwrap();
+    assert_eq!(doc.session.header_offset_rows(), 0);
+    assert_eq!(doc.headers, vec!["Report", "Q4"]);
+
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(&other_path);
+}
