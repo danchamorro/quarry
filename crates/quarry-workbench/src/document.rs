@@ -4647,13 +4647,96 @@ impl Document {
         match job.wait() {
             Ok(VerifyBoundaryOutcome::Verified {
                 bounds,
-                boundary_changed,
+                mut boundary_changed,
             }) => {
-                if !boundary_changed {
+                let upgraded = (!boundary_changed)
+                    .then(|| self.session.with_verified_section_bounds(bounds).ok())
+                    .flatten();
+                if let Some(ref upgraded) = upgraded
+                    && upgraded.data_start_row() != self.data_start
+                    && self
+                        .cell_edits
+                        .keys()
+                        .any(|&(row, _)| row < upgraded.data_start_row())
+                {
+                    boundary_changed = true;
+                } else if let Some(upgraded) = upgraded {
                     self.verified_bounds_override = Some(bounds);
                     self.pending_verified_reopen = None;
-                    if let Ok(upgraded) = self.session.with_verified_section_bounds(bounds) {
-                        self.session = Arc::new(upgraded);
+                    let prev_data_start = self.data_start;
+                    let new_data_start = upgraded.data_start_row();
+                    self.session = Arc::new(upgraded);
+                    if new_data_start != prev_data_start {
+                        self.data_start = new_data_start;
+                        self.header_revision = self.header_revision.wrapping_add(1);
+                        if self
+                            .cell_edit
+                            .as_ref()
+                            .is_some_and(|edit| edit.row < new_data_start)
+                        {
+                            self.cell_edit = None;
+                        }
+                        if self
+                            .selection
+                            .is_some_and(|selection| selection.row() < new_data_start)
+                        {
+                            self.selection = None;
+                        }
+                        self.clear_cell_range();
+                        if self
+                            .reveal_cell
+                            .is_some_and(|(row, _)| row < new_data_start)
+                        {
+                            self.reveal_cell = None;
+                        }
+                        if self
+                            .cursor
+                            .active()
+                            .is_some_and(|cell| cell.row < new_data_start)
+                            || self
+                                .cursor
+                                .anchor()
+                                .is_some_and(|cell| cell.row < new_data_start)
+                        {
+                            self.cursor.clear();
+                        }
+                        self.clear_row_selection();
+                        for row in prev_data_start..new_data_start {
+                            self.bookmarks.remove_row(row);
+                        }
+                        if self.search_job.is_some() {
+                            self.cancel_search();
+                            self.search_job = None;
+                        }
+                        if self.last_match.is_some_and(|m| m.row < new_data_start)
+                            || self.search_history.iter().any(|m| m.row < new_data_start)
+                        {
+                            self.last_match = None;
+                            self.search_history.clear();
+                            self.search_history_limits.clear();
+                            self.search_history_index = None;
+                            self.search_status = None;
+                            self.search_paused_row_limit = None;
+                        }
+                        if self.filter_active() {
+                            self.queue_filter_refresh();
+                        }
+                        self.refresh_column_headers();
+                        let prev_viewport = self.viewport_start;
+                        let max_start = self.data_start.saturating_add(max_viewport_start(
+                            self.available_data_rows(),
+                            self.visible_rows,
+                        ));
+                        self.viewport_start =
+                            self.viewport_start.max(new_data_start).min(max_start);
+                        if self.viewport_start != prev_viewport {
+                            self.scroll_points = 0.0;
+                        }
+                        self.buffer_start = self.viewport_start;
+                        self.buffered_rows.clear();
+                        self.whitespace.invalidate_rows();
+                        self.bump_view_revision();
+                        let _ = self.load_buffer(self.viewport_start);
                     }
                     if let Some(orig) = self.original_session.as_mut()
                         && let Ok(upgraded) = orig.with_verified_section_bounds(bounds)
@@ -4671,7 +4754,27 @@ impl Document {
                             "Section boundaries verified.".into()
                         },
                     );
-                } else {
+                } else if !boundary_changed {
+                    self.verified_bounds_override = Some(bounds);
+                    self.pending_verified_reopen = None;
+                    if let Some(orig) = self.original_session.as_mut()
+                        && let Ok(upgraded) = orig.with_verified_section_bounds(bounds)
+                    {
+                        *orig = upgraded;
+                    }
+                    self.refresh_bookmark_global_ordinals();
+                    self.section_verify_status = Some(
+                        if let Some(first) = self.global_data_row_number(self.data_start) {
+                            format!(
+                                "Section boundaries verified (starts at row {}).",
+                                group_digits(first)
+                            )
+                        } else {
+                            "Section boundaries verified.".into()
+                        },
+                    );
+                }
+                if boundary_changed {
                     self.pending_verified_reopen = Some(bounds);
                     self.section_verify_status = Some(if self.is_dirty() {
                         "Verified boundaries shifted. Save your draft as a new file first, or reopen at the verified bounds."
@@ -9875,5 +9978,105 @@ mod tests {
         assert_eq!(doc.headers[0], "B");
         assert_eq!(doc.headers[1], "A_renamed");
         let _ = scheduler.close_window(win);
+    }
+
+    #[test]
+    fn poll_section_verify_refreshes_data_start_and_guards_pre_boundary_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mid_band_section.csv");
+        let row0 = "# Report,Q4\n";
+        let content = format!("{row0}# Generated,2026\nid,name\n1,Alice\n2,Bob\n3,Carol\n");
+        std::fs::write(&path, &content).unwrap();
+
+        let window = ByteWindow::new(row0.len() as u64, content.len() as u64).unwrap();
+        let section_opts = SectionOpenOptions {
+            open: OpenOptions {
+                delimiter: Some(b','),
+                header_mode: HeaderMode::FirstRow,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+            ..SectionOpenOptions::default()
+        };
+
+        // 1. Clean speculative interior section starting at global row 1 (inside frozen band).
+        let mut doc = Document::prepare_section(&path, window, section_opts.clone()).unwrap();
+        doc.start_indexing().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !doc.progress.done {
+            assert!(Instant::now() < deadline);
+            doc.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(doc.data_start, 0);
+        assert_eq!(doc.viewport_start, 0);
+        assert_eq!(
+            doc.buffered_rows[0].fields[0].as_slice(),
+            b"# Generated",
+            "before verification, speculative section starts at local row 0"
+        );
+        doc.selection = Some(GridSelection::Cell { row: 0, column: 0 });
+        doc.toggle_bookmark_row(0).unwrap();
+        assert!(doc.bookmarks.contains_row(0));
+
+        doc.start_verify_section_boundary(None).unwrap();
+        let outcome = loop {
+            assert!(Instant::now() < deadline);
+            if let Some(res) = doc.poll_section_verify() {
+                break res.unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(matches!(
+            outcome,
+            VerifyBoundaryOutcome::Verified {
+                boundary_changed: false,
+                ..
+            }
+        ));
+        assert_eq!(doc.session.data_start_row(), 2);
+        assert_eq!(doc.data_start, 2);
+        assert_eq!(doc.viewport_start, 2);
+        assert_eq!(doc.buffer_start, 2);
+        assert!(doc.selection.is_none());
+        assert!(!doc.bookmarks.contains_row(0));
+        assert_eq!(
+            doc.buffered_rows[0].fields[0].as_slice(),
+            b"1",
+            "after verification, first buffered data row must skip remaining preamble and header"
+        );
+
+        // 2. If the user edited local row 0 before verification revealed it lies in the frozen band,
+        // verification must not drop or orphan the edit; it must surface pending_verified_reopen.
+        let mut dirty_doc = Document::prepare_section(&path, window, section_opts).unwrap();
+        dirty_doc.start_indexing().unwrap();
+        while !dirty_doc.progress.done {
+            assert!(Instant::now() < deadline);
+            dirty_doc.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        dirty_doc.record_value_edit(EditTarget::Cell(0, 1), Some(b"2027".to_vec()));
+        assert!(dirty_doc.is_dirty());
+        dirty_doc.start_verify_section_boundary(None).unwrap();
+        let dirty_outcome = loop {
+            assert!(Instant::now() < deadline);
+            if let Some(res) = dirty_doc.poll_section_verify() {
+                break res.unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(matches!(
+            dirty_outcome,
+            VerifyBoundaryOutcome::Verified {
+                boundary_changed: true,
+                ..
+            }
+        ));
+        assert!(dirty_doc.pending_verified_reopen.is_some());
+        assert_eq!(dirty_doc.data_start, 0);
+        assert_eq!(
+            dirty_doc.cell_edits.get(&(0, 1)).map(|v| v.as_slice()),
+            Some(b"2027".as_slice())
+        );
     }
 }

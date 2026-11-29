@@ -1195,6 +1195,8 @@ struct RawGzipDecompression {
     _slot: DecompressionSlot,
 }
 
+const INSPECT_HEADER_OFFSET_UNSUPPORTED: &str = "Inspect File & Recovery is not supported for tabs with frozen header preamble rows. Reopen with Header offset set to 0 first.";
+
 /// UI-neutral controller for file inspection, source previews, location jumps, and recovery copies.
 pub struct InspectWorkflow {
     pub path: Option<PathBuf>,
@@ -1203,6 +1205,7 @@ pub struct InspectWorkflow {
     pub delimiter: DelimiterMode,
     pub header_mode: HeaderMode,
     pub encoding: Option<Encoding>,
+    header_offset_rows: usize,
     pub options: InspectionOptions,
     edits: InspectionEdits,
     session_for_compressed_guard: Option<Arc<Session>>,
@@ -1240,6 +1243,7 @@ impl InspectWorkflow {
             delimiter: DelimiterMode::Auto,
             header_mode: HeaderMode::Auto,
             encoding: None,
+            header_offset_rows: 0,
             options: InspectionOptions::default(),
             edits: InspectionEdits::default(),
             session_for_compressed_guard: None,
@@ -1312,6 +1316,10 @@ impl InspectWorkflow {
             .or_else(|| self.recovery.as_ref().map(RecoveryJob::progress))
     }
 
+    pub fn header_offset_unsupported(&self) -> bool {
+        self.header_offset_rows > 0
+    }
+
     pub fn clear_report(&mut self) {
         self.report = None;
         self.selected.clear();
@@ -1321,7 +1329,8 @@ impl InspectWorkflow {
         if self.recovery.is_none() {
             self.recovery_destination = None;
         }
-        self.message = None;
+        self.message =
+            (self.header_offset_rows > 0).then(|| INSPECT_HEADER_OFFSET_UNSUPPORTED.to_owned());
     }
 
     /// Cancels and detaches any in-flight inspection, recovery, or raw decompression job so
@@ -1360,6 +1369,7 @@ impl InspectWorkflow {
 
     pub fn configure_for_document(&mut self, doc_id: DocumentId, doc: &Document) {
         self.discard_in_flight();
+        self.header_offset_rows = doc.session.header_offset_rows();
         self.clear_report();
         self.target_doc_id = Some(doc_id);
         self.operation_diagnostic = doc.pending_diagnostic.as_deref().cloned();
@@ -1376,18 +1386,23 @@ impl InspectWorkflow {
             HeaderMode::NoHeader
         };
         self.encoding = Some(doc.session.encoding());
-        self.edits = InspectionEdits {
-            headers: doc
-                .header_renames
-                .iter()
-                .map(|(k, v)| (*k, v.as_bytes().to_vec()))
-                .collect(),
-            cells: doc
-                .cell_edits
-                .iter()
-                .map(|(k, v)| (*k, v.as_ref().clone()))
-                .collect(),
-        };
+        if self.header_offset_rows > 0 {
+            self.edits = InspectionEdits::default();
+            self.message = Some(INSPECT_HEADER_OFFSET_UNSUPPORTED.into());
+        } else {
+            self.edits = InspectionEdits {
+                headers: doc
+                    .header_renames
+                    .iter()
+                    .map(|(k, v)| (*k, v.as_bytes().to_vec()))
+                    .collect(),
+                cells: doc
+                    .cell_edits
+                    .iter()
+                    .map(|(k, v)| (*k, v.as_ref().clone()))
+                    .collect(),
+            };
+        }
         if let Some(raw_gz) = doc.raw_inspection_target() {
             self.path = Some(raw_gz.to_path_buf());
             self.display_path = Some(raw_gz.to_path_buf());
@@ -1408,6 +1423,7 @@ impl InspectWorkflow {
 
     pub fn configure_for_failed_open(&mut self, failed: &FailedOpen) {
         self.discard_in_flight();
+        self.header_offset_rows = 0;
         self.clear_report();
         self.target_doc_id = None;
         self.session_for_compressed_guard = None;
@@ -1431,6 +1447,7 @@ impl InspectWorkflow {
 
     pub fn configure_for_path(&mut self, path: PathBuf) {
         self.discard_in_flight();
+        self.header_offset_rows = 0;
         self.clear_report();
         self.target_doc_id = None;
         self.session_for_compressed_guard = None;
@@ -1444,6 +1461,10 @@ impl InspectWorkflow {
 
     pub fn start_inspect(&mut self, write_slot_available: bool) {
         if self.busy() {
+            return;
+        }
+        if self.header_offset_rows > 0 {
+            self.message = Some(INSPECT_HEADER_OFFSET_UNSUPPORTED.into());
             return;
         }
         let Some(path) = self.path.clone() else {
@@ -1567,6 +1588,11 @@ impl InspectWorkflow {
     ) -> Result<(), String> {
         if self.busy() {
             return Err("Wait for the active inspection or recovery job to finish.".into());
+        }
+        if self.header_offset_rows > 0 {
+            let msg = INSPECT_HEADER_OFFSET_UNSUPPORTED.to_owned();
+            self.message = Some(msg.clone());
+            return Err(msg);
         }
         if !write_slot_available {
             let msg = "Two file operations are already running.".to_owned();
@@ -2039,5 +2065,67 @@ mod tests {
         }
         assert!(wf.retired_reserved_outputs().is_empty());
         assert_eq!(wf.active_recovery_count(), 0);
+    }
+
+    #[test]
+    fn inspect_workflow_rejects_offset_header_documents_until_reopened_at_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preamble.csv");
+        std::fs::write(
+            &path,
+            "# Report,Q4\n# Generated,2026\nid,name\n1,Alice\n2,Bob,extra\n",
+        )
+        .unwrap();
+        let mut doc = Document::prepare_with_encoding(
+            &path,
+            OpenOptions {
+                header_mode: HeaderMode::FirstRow,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+            None,
+        )
+        .unwrap();
+        doc.begin_header_edit(0);
+        doc.header_edit.as_mut().unwrap().draft = "new_id".into();
+        doc.commit_header_edit();
+        doc.edit_preamble_cell(0, 1, "Q5".into()).unwrap();
+
+        let mut wf = InspectWorkflow::new(
+            dir.path().to_path_buf(),
+            false,
+            WorkingCopyCleanup::default(),
+            DecompressionSlots::default(),
+        );
+        wf.configure_for_document(DocumentId::new(7), &doc);
+        assert!(wf.header_offset_unsupported());
+        assert!(
+            wf.message
+                .as_deref()
+                .is_some_and(|m| m.contains("Header offset set to 0")),
+            "expected offset notice, got {:?}",
+            wf.message
+        );
+        wf.clear_report();
+        assert!(
+            wf.message
+                .as_deref()
+                .is_some_and(|m| m.contains("Header offset set to 0")),
+            "clearing report while offset-bearing target is configured must preserve the notice"
+        );
+        wf.start_inspect(true);
+        assert!(
+            !wf.busy(),
+            "start_inspect must reject offset-bearing documents without spawning a worker"
+        );
+        assert!(wf.report.is_none());
+        let recovery_err = wf
+            .start_recovery(dir.path().join("out.csv"), true, |_| false)
+            .unwrap_err();
+        assert!(recovery_err.contains("Header offset set to 0"));
+
+        wf.configure_for_path(path);
+        assert!(!wf.header_offset_unsupported());
+        assert!(wf.message.is_none());
     }
 }
