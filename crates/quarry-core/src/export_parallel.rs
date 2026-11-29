@@ -17,8 +17,8 @@ use super::{
 use crate::Encoding;
 use crate::QuarryError;
 use crate::filter::{
-    FilterEdits, FilterQuery, PredicateMatcher, compile_matchers, predicate_groups,
-    record_matches_fast,
+    FilterEdits, FilterQuery, PredicateMatcher, build_parallel_matcher_pool, compile_matchers,
+    predicate_groups, record_matches_fast,
 };
 use crate::pool::{BudgetGuard, ByteBudget, JobExecutor, JobPriority, engine_pool};
 use crate::positional_io::{advise_readahead, read_at_exact_or_eof};
@@ -1065,6 +1065,7 @@ pub(super) fn scan_export_parallel(
     let pool = engine_pool();
     let executor = JobExecutor::new(pool, JobPriority::Foreground, effective_workers)?;
     let effective_workers = executor.effective_workers();
+    let matcher_pool = build_parallel_matcher_pool(query, Arc::clone(&matchers), effective_workers);
 
     let file = Arc::new(source.try_clone()?);
     #[cfg(test)]
@@ -1276,7 +1277,7 @@ pub(super) fn scan_export_parallel(
 
             let worker_file = Arc::clone(&file);
             let worker_query = Arc::clone(&query_arc);
-            let worker_matchers = Arc::clone(&matchers);
+            let worker_matcher_pool = Arc::clone(&matcher_pool);
             let worker_groups = Arc::clone(&groups);
             let worker_reorder = Arc::clone(&reorder_budget);
             let worker_next_merge = Arc::clone(&next_merge_id);
@@ -1287,6 +1288,7 @@ pub(super) fn scan_export_parallel(
 
             if !executor.spawn(&shared.cancel_requested, move || {
                 let _read_guard = read_budget_guard;
+                let worker_matchers = worker_matcher_pool.checkout();
                 let res = scan_export_chunk_worker(
                     id,
                     start,
@@ -1307,6 +1309,7 @@ pub(super) fn scan_export_parallel(
                     #[cfg(test)]
                     delay_zero,
                 );
+                drop(worker_matchers);
                 drop(_read_guard);
                 if let Some(res) = res {
                     let _ = worker_tx.send(res);

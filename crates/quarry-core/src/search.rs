@@ -14,7 +14,9 @@ use crate::case::ByteMatcher;
 use crate::encoding::RecordScanner;
 use crate::pool::{JobExecutor, JobPriority, engine_pool, resolve_worker_count};
 use crate::positional_io::{advise_readahead, read_at_exact_or_eof};
-use crate::regex_match::compile_bounded_regex;
+use crate::regex_match::{
+    ParallelWorkerPool, compile_bounded_regex, compile_bounded_regex_with_limits,
+};
 use crate::source_stamp::SourceStamp;
 use crate::{
     CaseSensitivity, Checkpoint, DEFAULT_MAX_RECORD_BYTES, DEFAULT_READ_CHUNK, QuarryError,
@@ -317,6 +319,9 @@ impl SearchJob {
                         indexed_rows,
                         delimiter,
                         matcher,
+                        &needle,
+                        case_sensitivity,
+                        mode,
                         start,
                         &stripes,
                         &cell_edits,
@@ -1260,6 +1265,9 @@ fn run_parallel_search(
     indexed_rows: u64,
     delimiter: u8,
     matcher: Arc<SearchMatcher>,
+    needle: &[u8],
+    case_sensitivity: CaseSensitivity,
+    mode: SearchMode,
     start: SearchPosition,
     stripes: &[SearchStripe],
     cell_edits: &BTreeMap<(u64, usize), Vec<u8>>,
@@ -1273,6 +1281,25 @@ fn run_parallel_search(
     let pool = engine_pool();
     let executor = JobExecutor::new(pool, JobPriority::Foreground, effective_workers)?;
     let effective_workers = executor.effective_workers();
+    let matcher_pool = if mode == SearchMode::Regex && effective_workers > 1 {
+        let owned_needle = needle.to_vec();
+        ParallelWorkerPool::new_with_workers(
+            Arc::clone(&matcher),
+            effective_workers,
+            move |size_limit, dfa_limit| {
+                compile_bounded_regex_with_limits(
+                    &owned_needle,
+                    case_sensitivity,
+                    size_limit,
+                    dfa_limit,
+                )
+                .ok()
+                .map(SearchMatcher::Regex)
+            },
+        )
+    } else {
+        ParallelWorkerPool::new_shared(Arc::clone(&matcher))
+    };
     let max_stripe_bytes = stripes
         .iter()
         .map(|s| s.end_offset.saturating_sub(s.start_offset))
@@ -1338,7 +1365,7 @@ fn run_parallel_search(
             );
 
             let worker_file = Arc::clone(&file);
-            let worker_matcher = Arc::clone(&matcher);
+            let worker_matcher_pool = Arc::clone(&matcher_pool);
             let worker_edits = Arc::clone(&edits_arc);
             let worker_edited_rows = Arc::clone(&edited_rows_arc);
             let worker_stop = Arc::clone(&stop_flag);
@@ -1349,6 +1376,7 @@ fn run_parallel_search(
 
             if !executor.spawn(&shared.cancelled, move || {
                 let _budget = budget_guard;
+                let worker_matcher = worker_matcher_pool.checkout();
                 let res = scan_search_stripe(
                     stripe,
                     &worker_file,
@@ -1365,6 +1393,7 @@ fn run_parallel_search(
                     #[cfg(test)]
                     wait_zero,
                 );
+                drop(worker_matcher);
                 drop(_budget);
                 if let Some(res) = res {
                     let _ = worker_tx.send(res);

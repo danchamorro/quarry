@@ -17,6 +17,7 @@ For a performance comparison, start with the [dataset setup and reproduction com
 - [Workbench verification](2026-11-23-phase4b2-gpui-workbench-verification.md) records the 200-file, multi-window runs and resource observations in both VMs.
 - [Packaging cutover](2026-11-23-phase4b3-gpui-cutover-verification.md) covers installation, rollback, and platform integration for the GPUI transition.
 - [Word-wrap measurements](2026-11-26-phase5a6-adaptive-word-wrap.md) compare layout cost across file sizes and long cells.
+- [Interactive exploration and regex verification](2026-11-29-phase6-exploration-benchmarks.md) records public-dataset regex vs. literal throughput, split latency attribution, Python oracle parity, Hover-to-Peek, and 10 MiB Cell Inspector timings.
 
 ## Earlier measurements with distinct coverage
 
