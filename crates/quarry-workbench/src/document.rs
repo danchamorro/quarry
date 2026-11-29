@@ -2539,12 +2539,13 @@ impl Document {
         self.live_watch_last_generation = snap.generation;
         self.live_watch_last_ui_sync = Instant::now() - WATCH_REPAINT_THROTTLE;
         self.live_watch_snapshot = Some(snap);
-        self.live_watch_header_row =
-            if self.session.dialect.has_header && initial_committed_rows > 0 {
-                job.read_rows(0, 1).ok().and_then(|mut rows| rows.pop())
-            } else {
-                None
-            };
+        self.live_watch_header_row = match self.session.header_row_index() {
+            Some(header_row) if initial_committed_rows > header_row => job
+                .read_rows(header_row, 1)
+                .ok()
+                .and_then(|mut rows| rows.pop()),
+            _ => None,
+        };
         if self.live_watch_header_row.is_some() {
             self.refresh_column_headers();
         }
@@ -2816,13 +2817,15 @@ impl Document {
                 }
             }
         }
-        let committed_header_row = if self.session.dialect.has_header
-            && self.live_watch_header_row.is_none()
-            && snap.committed_rows > 0
-        {
-            job.read_rows(0, 1).ok().and_then(|mut rows| rows.pop())
-        } else {
-            None
+        let committed_header_row = match self.session.header_row_index() {
+            Some(header_row)
+                if self.live_watch_header_row.is_none() && snap.committed_rows > header_row =>
+            {
+                job.read_rows(header_row, 1)
+                    .ok()
+                    .and_then(|mut rows| rows.pop())
+            }
+            _ => None,
         };
         self.live_watch_last_generation = snap.generation;
         self.index = Some(live_index);
@@ -9664,5 +9667,126 @@ mod tests {
             "B,C,A\n2,3,1\n5,6,4\n"
         );
         let _ = scheduler.close_window(win);
+    }
+
+    #[test]
+    fn live_watch_preserves_offset_header_row_not_preamble() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watch_offset.csv");
+        std::fs::write(
+            &path,
+            "Report,Q4\nGenerated,2026-11-28\nid,name\n1,Alice\n2,Bob\n",
+        )
+        .unwrap();
+
+        let mut doc = Document::open(
+            &path,
+            OpenOptions {
+                header_mode: HeaderMode::FirstRow,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !doc.progress.done {
+            assert!(Instant::now() < deadline);
+            doc.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(doc.headers, vec!["id", "name"]);
+
+        // Starting Live Watch must read the offset header row (index 2), never preamble row 0.
+        doc.start_live_watch_with_config(quarry_core::WatchConfig {
+            poll_interval: Duration::from_millis(10),
+            ..quarry_core::WatchConfig::default()
+        })
+        .unwrap();
+        assert_eq!(doc.headers, vec!["id", "name"]);
+        assert_eq!(doc.available_data_rows(), 2);
+
+        // Appending a new row preserves offset headers and increments data row count.
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            file.write_all(b"3,Carol\n").unwrap();
+            file.flush().unwrap();
+        }
+        let watch_deadline = Instant::now() + Duration::from_secs(5);
+        while doc.available_data_rows() < 3 {
+            assert!(Instant::now() < watch_deadline);
+            doc.poll_live_watch().unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(doc.headers, vec!["id", "name"]);
+        assert_eq!(doc.available_data_rows(), 3);
+        let _ = doc.stop_live_watch();
+        doc.shutdown();
+    }
+
+    #[test]
+    fn adopt_decompressed_refreshes_data_start_and_viewport_after_header_redetection() {
+        let dir = tempfile::tempdir().unwrap();
+        let preview_path = dir.path().join("preview.csv");
+        // Initial preview has only preamble rows, so Auto header detection yields has_header == false
+        // and data_start == 2.
+        std::fs::write(&preview_path, "Report,Q4\nGenerated,2026-11-28\n").unwrap();
+        let mut doc = Document::open(
+            &preview_path,
+            OpenOptions {
+                header_mode: HeaderMode::Auto,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !doc.progress.done {
+            assert!(Instant::now() < deadline);
+            doc.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!doc.session.dialect.has_header);
+        assert_eq!(doc.data_start, 2);
+
+        // Complete decompressed file includes the offset header row + 2 data rows, so Auto header
+        // detection now yields has_header == true and data_start_row() == 3.
+        let full_path = dir.path().join("full.csv");
+        std::fs::write(
+            &full_path,
+            "Report,Q4\nGenerated,2026-11-28\nid,name\n1,Alice\n2,Bob\n",
+        )
+        .unwrap();
+        let full_session = Session::open(
+            &full_path,
+            OpenOptions {
+                header_mode: HeaderMode::Auto,
+                header_offset_rows: 2,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(full_session.dialect.has_header);
+        assert_eq!(full_session.data_start_row(), 3);
+        let full_index = full_session
+            .start_indexing(IndexConfig::default())
+            .unwrap()
+            .wait()
+            .unwrap();
+
+        doc.adopt_decompressed(full_session, full_index).unwrap();
+        assert_eq!(doc.data_start, 3);
+        assert_eq!(doc.headers, vec!["id", "name"]);
+        assert_eq!(doc.available_data_rows(), 2);
+        assert_eq!(doc.viewport_start, 3);
+        assert_eq!(doc.buffer_start, 3);
+        assert_eq!(
+            doc.buffered_rows[0].fields,
+            vec![b"1".to_vec(), b"Alice".to_vec()]
+        );
+        doc.shutdown();
     }
 }
