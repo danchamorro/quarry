@@ -30,9 +30,9 @@ use quarry_workbench::{
     WorkbenchScheduler, WorkbenchSchedulerConfig, WorkbenchTab, clear_index_cache_summary,
     command_disabled_reason, custom_themes_dir_for_home, default_custom_themes_dir,
     evaluate_command, import_custom_theme_file, inspect_temporary_storage,
-    install_sample_custom_theme as install_sample_custom_theme_file, list_custom_themes,
-    materialization_progress, omarchy_theme_fingerprint, resolve_theme_with_dirs,
-    resolve_word_wrap, select_column, sort_progress, whitespace,
+    install_sample_custom_theme as install_sample_custom_theme_file,
+    list_custom_themes_with_active, materialization_progress, omarchy_theme_fingerprint,
+    resolve_theme_with_dirs, resolve_word_wrap, select_column, sort_progress, whitespace,
 };
 
 /// Shared global concurrency cap across document saves, exports, structural edits, decompressions,
@@ -673,10 +673,11 @@ impl WorkbenchController {
     }
 
     pub fn refresh_custom_themes(&mut self, cx: &mut Context<Self>) -> Option<ResolvedTheme> {
+        let active_id = self.theme_prefs.preference.custom_id();
         self.custom_themes = self
             .custom_themes_dir
             .as_deref()
-            .map(list_custom_themes)
+            .map(|dir| list_custom_themes_with_active(dir, active_id))
             .unwrap_or_default();
         self.theme_error = None;
         let updated = if matches!(self.theme_prefs.preference, ThemePreference::Custom(_)) {
@@ -712,13 +713,14 @@ impl WorkbenchController {
         let id = match install_sample_custom_theme_file(&dir) {
             Ok(id) => id,
             Err(error) => {
-                self.custom_themes = list_custom_themes(&dir);
+                self.custom_themes =
+                    list_custom_themes_with_active(&dir, self.theme_prefs.preference.custom_id());
                 self.theme_error = Some(error.clone());
                 cx.notify();
                 return Err(error);
             }
         };
-        self.custom_themes = list_custom_themes(&dir);
+        self.custom_themes = list_custom_themes_with_active(&dir, Some(id.as_str()));
         self.set_theme_preference(ThemePreference::Custom(id), cx)
     }
 
@@ -736,13 +738,14 @@ impl WorkbenchController {
         let id = match import_custom_theme_file(source, &dir) {
             Ok(id) => id,
             Err(error) => {
-                self.custom_themes = list_custom_themes(&dir);
+                self.custom_themes =
+                    list_custom_themes_with_active(&dir, self.theme_prefs.preference.custom_id());
                 self.theme_error = Some(error.clone());
                 cx.notify();
                 return Err(error);
             }
         };
-        self.custom_themes = list_custom_themes(&dir);
+        self.custom_themes = list_custom_themes_with_active(&dir, Some(id.as_str()));
         self.set_theme_preference(ThemePreference::Custom(id), cx)
     }
 

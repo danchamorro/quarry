@@ -8958,6 +8958,7 @@ async fn custom_toml_themes_apply_persist_import_and_fallback_on_low_contrast(
         )
     });
     let (handle, view) = open_test_window(cx, &controller);
+    let (handle2, view2) = open_test_window(cx, &controller);
 
     cx.update_window(handle.into(), |_, window, cx| {
         view.update(cx, |q, cx| {
@@ -9004,6 +9005,16 @@ async fn custom_toml_themes_apply_persist_import_and_fallback_on_low_contrast(
         );
     })
     .unwrap();
+    // Both windows must reflect the newly applied custom theme check state and render cleanly.
+    cx.update_window(handle2.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(gpui_kit::component::Theme::global(cx).mode.is_dark());
+        assert_eq!(
+            view2.read(cx).menu_check_state_for_test(cx).theme,
+            crate::menus::ThemeMenuSelection::Custom
+        );
+    })
+    .unwrap();
     assert_eq!(
         std::fs::read_to_string(&pref_file).unwrap(),
         "theme=custom:tokyo-night\n"
@@ -9035,7 +9046,26 @@ async fn custom_toml_themes_apply_persist_import_and_fallback_on_low_contrast(
         "theme=custom:Solarized-Light\n"
     );
 
-    // 4. Reject a low-contrast external `.toml` import without altering the active theme.
+    // 4. Reject a low-contrast external `.toml` import and a colliding import without altering the active theme.
+    let colliding_src = dir.path().join("Solarized-Light.toml");
+    std::fs::write(
+        &colliding_src,
+        "name = \"Collision\"\n[colors]\ncanvas = \"#000000\"\ntext = \"#ffffff\"\n",
+    )
+    .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        let err = controller
+            .update(cx, |c, cx| c.import_custom_theme(&colliding_src, cx))
+            .expect_err("colliding import must not overwrite existing theme");
+        assert!(err.contains("already exists"), "unexpected error: {err}");
+        assert_eq!(
+            controller.read(cx).resolved_theme().source_label,
+            "Custom (Solarized Light)"
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+
     let low_contrast_src = dir.path().join("Low Contrast.toml");
     std::fs::write(
         &low_contrast_src,

@@ -93,6 +93,108 @@ impl ContainedDir {
         })
     }
 
+    /// Opens `path` as a non-symlink directory, creating missing parent directories and `path`
+    /// itself (with mode `0o700` on Unix) only when `path` does not yet exist. Refuses to follow
+    /// a symlink (including a dangling symlink) at `path`.
+    pub fn ensure_directory(path: &Path) -> io::Result<Self> {
+        if !path.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Directory path must be absolute.",
+            ));
+        }
+        match Self::open_directory(path) {
+            Ok(dir) => return Ok(dir),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        // Distinguish a missing path from a dangling symlink at `path`.
+        if std::fs::symlink_metadata(path).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Directory path is a symlink or non-directory.",
+            ));
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+        Self::open_directory(path)
+    }
+
+    /// Atomically creates a brand-new regular file `file_name` directly inside this pinned
+    /// directory handle (`0o600` on Unix) without following symlinks and without overwriting an
+    /// existing entry. Returns `ErrorKind::AlreadyExists` if `file_name` already exists.
+    pub fn write_new_regular_file_atomically(
+        &self,
+        file_name: &str,
+        content: &[u8],
+    ) -> io::Result<()> {
+        use std::io::Write;
+        use std::path::Component;
+
+        let mut comps = Path::new(file_name).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(_)), None) => {}
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "File name must be a single relative path component.",
+                ));
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, unlinkat};
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let tmp_name = format!(".{file_name}.{}.{nanos}.tmp", std::process::id());
+            let tmp_fd = openat(
+                &self.fd,
+                &tmp_name,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::from_raw_mode(0o600),
+            )?;
+            let mut file = File::from(tmp_fd);
+            if let Err(err) = file.write_all(content).and_then(|_| file.sync_all()) {
+                drop(file);
+                let _ = unlinkat(&self.fd, &tmp_name, AtFlags::empty());
+                return Err(err);
+            }
+            drop(file);
+            let link_res = linkat(&self.fd, &tmp_name, &self.fd, file_name, AtFlags::empty());
+            let _ = unlinkat(&self.fd, &tmp_name, AtFlags::empty());
+            link_res.map_err(io::Error::from)
+        }
+
+        #[cfg(not(unix))]
+        {
+            let dest = self.path.join(file_name);
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&dest)?;
+            if let Err(err) = file.write_all(content).and_then(|_| file.sync_all()) {
+                drop(file);
+                let _ = std::fs::remove_file(&dest);
+                return Err(err);
+            }
+            Ok(())
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

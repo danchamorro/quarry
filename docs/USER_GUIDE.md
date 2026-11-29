@@ -185,13 +185,17 @@ Open **View → Theme** and choose:
   when you switch Omarchy themes; falls back to Dark if no Omarchy theme is
   present).
 - **Custom Themes…** (also in Command Palette as `Theme: Custom Themes…`): load,
-  import, and switch local `.toml` themes from `~/.config/quarry/themes/` (or
-  `%APPDATA%\quarry\themes\` on Windows). Use **Create Sample Theme** to write
-  `tokyo-night.toml`, **Import .toml…** to validate and copy an external file,
-  or **Reload** after editing a `.toml` file on disk. Every custom theme is
-  checked for valid UTF-8, `<= 64 KiB` size, non-symlink containment, and WCAG
-  AA contrast (`>= 4.5:1`) across all text and semantic roles; invalid or
-  low-contrast themes display a warning and fall back to **Light**.
+  import, and switch local lowercase `.toml` themes from
+  `${XDG_CONFIG_HOME:-$HOME/.config}/quarry/themes/` on macOS and Linux
+  (`$XDG_CONFIG_HOME` takes precedence when set) or `%APPDATA%\quarry\themes\`
+  on Windows. Use **Create Sample Theme** to write `tokyo-night.toml`,
+  **Import .toml…** to validate and copy an external file without overwriting
+  existing themes, or **Reload** after editing a `.toml` file on disk. Every
+  custom theme is checked for valid UTF-8, `<= 64 KiB` size, non-symlink
+  containment, and WCAG AA contrast (`>= 4.5:1`) across all text, control, and
+  semantic roles: a rejected import keeps your current theme and reports the
+  error, while an invalid or low-contrast selected custom theme displays a
+  warning and falls back to **Light**.
 
 Example minimal custom theme (`~/.config/quarry/themes/my-theme.toml`):
 

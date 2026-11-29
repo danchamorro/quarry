@@ -221,13 +221,15 @@ pub fn contrast_ratio(a: Rgba, b: Rgba) -> f64 {
 /// Validates every semantic text/surface pair in `palette` against WCAG AA (`>= 4.5:1`),
 /// returning the first failing pair label and measured contrast ratio when validation fails.
 pub fn validate_palette_wcag_aa(palette: &Palette) -> Result<(), (&'static str, f64)> {
-    let pairs: [(&'static str, Rgba, Rgba); 29] = [
+    let pairs: [(&'static str, Rgba, Rgba); 32] = [
         ("text on canvas", palette.text, palette.canvas),
         ("text on zebra", palette.text, palette.zebra),
         ("text on chrome", palette.text, palette.chrome),
+        ("text on header_fill", palette.text, palette.header_fill),
         ("text on selection", palette.text, palette.selection),
         ("text on control", palette.text, palette.control),
         ("text on hover", palette.text, palette.hover),
+        ("text on pressed", palette.text, palette.pressed),
         (
             "text_secondary on canvas",
             palette.text_secondary,
@@ -254,6 +256,7 @@ pub fn validate_palette_wcag_aa(palette: &Palette) -> Result<(), (&'static str, 
             palette.selection_strong,
         ),
         ("accent_text on canvas", palette.accent_text, palette.canvas),
+        ("accent_text on chrome", palette.accent_text, palette.chrome),
         (
             "error_text on error_fill",
             palette.error_text,
@@ -980,6 +983,7 @@ pub fn parse_custom_theme_toml(
     }
 
     let mut section = Section::Root;
+    let mut seen_colors_section = false;
     let mut name: Option<String> = None;
     let mut appearance_override: Option<ThemeAppearance> = None;
     let mut colors: BTreeMap<String, Rgba> = BTreeMap::new();
@@ -1005,7 +1009,15 @@ pub fn parse_custom_theme_toml(
                 ));
             }
             match header_part.trim().to_ascii_lowercase().as_str() {
-                "colors" => section = Section::Colors,
+                "colors" => {
+                    if seen_colors_section {
+                        return Err(format!(
+                            "Custom theme `{id}` line {line_no}: duplicate `[colors]` section."
+                        ));
+                    }
+                    seen_colors_section = true;
+                    section = Section::Colors;
+                }
                 other => {
                     return Err(format!(
                         "Custom theme `{id}` line {line_no}: unsupported section `[{other}]` (expected `[colors]`)."
@@ -1147,12 +1159,21 @@ pub fn parse_custom_theme_toml(
     let base = appearance.fallback_palette();
     let is_dark = appearance == ThemeAppearance::Dark;
 
+    let derive_surface_preserving_text = |candidate: Rgba| -> Rgba {
+        if contrast_ratio(text, candidate) >= 4.5 {
+            candidate
+        } else {
+            canvas
+        }
+    };
+
     let chrome = colors.get("chrome").copied().unwrap_or_else(|| {
-        if is_dark {
+        let candidate = if is_dark {
             canvas.blend(Rgba::rgb(0, 0, 0), 0.18)
         } else {
             canvas.blend(Rgba::rgb(0, 0, 0), 0.04)
-        }
+        };
+        derive_surface_preserving_text(candidate)
     });
     let lighter = if is_dark {
         canvas.blend(text, 0.08)
@@ -1166,14 +1187,13 @@ pub fn parse_custom_theme_toml(
         .copied()
         .unwrap_or(base.selection_strong);
 
-    let zebra = colors
-        .get("zebra")
-        .copied()
-        .unwrap_or_else(|| canvas.blend(lighter, if is_dark { 0.35 } else { 0.55 }));
+    let zebra = colors.get("zebra").copied().unwrap_or_else(|| {
+        derive_surface_preserving_text(canvas.blend(lighter, if is_dark { 0.35 } else { 0.55 }))
+    });
     let header_fill = colors
         .get("header_fill")
         .copied()
-        .unwrap_or_else(|| canvas.blend(chrome, 0.65));
+        .unwrap_or_else(|| derive_surface_preserving_text(canvas.blend(chrome, 0.65)));
     let separator = colors
         .get("separator")
         .copied()
@@ -1185,18 +1205,14 @@ pub fn parse_custom_theme_toml(
     let hover = colors
         .get("hover")
         .copied()
-        .unwrap_or_else(|| canvas.blend(lighter, 0.75));
+        .unwrap_or_else(|| derive_surface_preserving_text(canvas.blend(lighter, 0.75)));
     let pressed = colors
         .get("pressed")
         .copied()
-        .unwrap_or_else(|| canvas.blend(muted, 0.45));
+        .unwrap_or_else(|| derive_surface_preserving_text(canvas.blend(muted, 0.45)));
     let control = colors.get("control").copied().unwrap_or_else(|| {
         let candidate = if is_dark { lighter } else { canvas };
-        if contrast_ratio(text, candidate) >= 4.5 {
-            candidate
-        } else {
-            canvas
-        }
+        derive_surface_preserving_text(candidate)
     });
     let control_border = colors
         .get("control_border")
@@ -1207,7 +1223,7 @@ pub fn parse_custom_theme_toml(
         if contrast_ratio(text, candidate) >= 4.5 {
             candidate
         } else {
-            canvas.blend(accent, 0.14)
+            derive_surface_preserving_text(canvas.blend(accent, 0.14))
         }
     });
     let selection_strong = colors.get("selection_strong").copied().unwrap_or(accent);
@@ -1218,7 +1234,7 @@ pub fn parse_custom_theme_toml(
     let accent_text = colors
         .get("accent_text")
         .copied()
-        .unwrap_or_else(|| ensure_contrast(accent, canvas, text, 4.5));
+        .unwrap_or_else(|| ensure_contrast_all(accent, &[canvas, chrome], text, 4.5));
 
     let text_secondary = colors.get("text_secondary").copied().unwrap_or_else(|| {
         ensure_contrast_all(
@@ -1234,10 +1250,9 @@ pub fn parse_custom_theme_toml(
         .unwrap_or_else(|| canvas.blend(text, 0.45));
 
     let raw_error = colors.get("error_text").copied().unwrap_or(base.error_text);
-    let error_fill = colors
-        .get("error_fill")
-        .copied()
-        .unwrap_or_else(|| canvas.blend(raw_error, if is_dark { 0.18 } else { 0.12 }));
+    let error_fill = colors.get("error_fill").copied().unwrap_or_else(|| {
+        derive_surface_preserving_text(canvas.blend(raw_error, if is_dark { 0.18 } else { 0.12 }))
+    });
     let error_text = colors.get("error_text").copied().unwrap_or_else(|| {
         ensure_contrast_all(raw_error, &[error_fill, canvas, chrome], text, 4.5)
     });
@@ -1246,10 +1261,9 @@ pub fn parse_custom_theme_toml(
         .get("warning_text")
         .copied()
         .unwrap_or(base.warning_text);
-    let warning_fill = colors
-        .get("warning_fill")
-        .copied()
-        .unwrap_or_else(|| canvas.blend(raw_warning, if is_dark { 0.18 } else { 0.14 }));
+    let warning_fill = colors.get("warning_fill").copied().unwrap_or_else(|| {
+        derive_surface_preserving_text(canvas.blend(raw_warning, if is_dark { 0.18 } else { 0.14 }))
+    });
     let warning_text = colors
         .get("warning_text")
         .copied()
@@ -1329,6 +1343,27 @@ pub fn parse_custom_theme_toml(
     Ok((display_name, appearance, palette))
 }
 
+fn parse_toml_unicode_escape(
+    chars: &mut std::str::Chars<'_>,
+    digits: usize,
+) -> Result<char, String> {
+    let mut hex = String::with_capacity(digits);
+    for _ in 0..digits {
+        let Some(c) = chars.next() else {
+            return Err(format!(
+                "truncated Unicode escape (expected {digits} hex digits)."
+            ));
+        };
+        if !c.is_ascii_hexdigit() {
+            return Err(format!("invalid hex digit `{c}` in Unicode escape."));
+        }
+        hex.push(c);
+    }
+    let code =
+        u32::from_str_radix(&hex, 16).map_err(|_| "invalid Unicode escape value.".to_owned())?;
+    char::from_u32(code).ok_or_else(|| format!("invalid Unicode scalar `U+{hex}`."))
+}
+
 fn parse_strict_toml_string_value(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Err("missing value.".into());
@@ -1342,8 +1377,13 @@ fn parse_strict_toml_string_value(raw: &str) -> Result<String, String> {
                 match chars.next() {
                     Some('"') => out.push('"'),
                     Some('\\') => out.push('\\'),
+                    Some('b') => out.push('\u{0008}'),
+                    Some('f') => out.push('\u{000C}'),
                     Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
                     Some('t') => out.push('\t'),
+                    Some('u') => out.push(parse_toml_unicode_escape(&mut chars, 4)?),
+                    Some('U') => out.push(parse_toml_unicode_escape(&mut chars, 8)?),
                     Some(other) => {
                         return Err(format!("unsupported escape sequence `\\{other}`."));
                     }
@@ -1376,23 +1416,22 @@ fn parse_strict_toml_string_value(raw: &str) -> Result<String, String> {
         }
         return Ok(val.to_owned());
     }
-    let bare = raw.split_once('#').map_or(raw, |(before, _)| before).trim();
-    if bare.is_empty() {
-        return Err("missing value.".into());
-    }
-    Ok(bare.to_owned())
+    Err("expected a quoted TOML string (`\"...\"` or `'...'`).".into())
 }
 
 fn is_symlink_or_nonregular_io_error(error: &std::io::Error) -> bool {
-    if error.kind() == std::io::ErrorKind::InvalidInput {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotADirectory
+    ) {
         return true;
     }
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
-    if error.raw_os_error() == Some(62) {
+    if matches!(error.raw_os_error(), Some(20 | 62)) {
         return true;
     }
     #[cfg(target_os = "linux")]
-    if error.raw_os_error() == Some(40) {
+    if matches!(error.raw_os_error(), Some(20 | 40)) {
         return true;
     }
     error
@@ -1482,33 +1521,59 @@ pub fn load_custom_theme(themes_dir: &Path, id: &str) -> Result<ResolvedTheme, S
     })
 }
 
-/// Lists up to [`MAX_CUSTOM_THEMES`] `.toml` theme files inside `themes_dir`, validating each
-/// one so the UI can show both ready-to-apply themes and clear errors for invalid files.
-pub fn list_custom_themes(themes_dir: &Path) -> Vec<CustomThemeEntry> {
-    let Ok(read_dir) = std::fs::read_dir(themes_dir) else {
+const MAX_CUSTOM_THEME_SCAN_ENTRIES: usize = MAX_CUSTOM_THEMES * 32;
+
+fn discover_custom_theme_stems(themes_dir: &Path, active_id: Option<&str>) -> Vec<String> {
+    use std::collections::BTreeSet;
+
+    // Require a real non-symlink themes directory before enumerating entries.
+    let Ok(dir) = quarry_core::ContainedDir::open_directory(themes_dir) else {
         return Vec::new();
     };
-    let mut stems = Vec::new();
-    for entry in read_dir.flatten() {
-        let path = entry.path();
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+    let Ok(read_dir) = std::fs::read_dir(dir.path()) else {
+        return Vec::new();
+    };
+    let mut stems = BTreeSet::new();
+    for entry in read_dir.take(MAX_CUSTOM_THEME_SCAN_ENTRIES).flatten() {
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
             continue;
         };
-        if !ext.eq_ignore_ascii_case("toml") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        // Require lowercase `.toml` consistently so case-sensitive Linux filesystems
+        // never mismatch discovered entries against `<id>.toml`.
+        let Some(stem) = name_str.strip_suffix(".toml") else {
             continue;
         };
         if !is_valid_custom_theme_id(stem) {
             continue;
         }
-        stems.push(stem.to_owned());
+        stems.insert(stem.to_owned());
+        while stems.len() > MAX_CUSTOM_THEMES {
+            let _ = stems.pop_last();
+        }
     }
-    stems.sort();
-    stems.dedup();
-    stems.truncate(MAX_CUSTOM_THEMES);
+    if let Some(active) = active_id
+        && is_valid_custom_theme_id(active)
+        && !stems.contains(active)
+        && dir
+            .open_regular_file(Path::new(&format!("{active}.toml")))
+            .is_ok()
+    {
+        if stems.len() >= MAX_CUSTOM_THEMES {
+            let _ = stems.pop_last();
+        }
+        stems.insert(active.to_owned());
+    }
+    stems.into_iter().collect()
+}
 
+/// Lists up to [`MAX_CUSTOM_THEMES`] lowercase `.toml` theme files inside `themes_dir`,
+/// validating each one and ensuring `active_id` (if valid and present) is always included.
+pub fn list_custom_themes_with_active(
+    themes_dir: &Path,
+    active_id: Option<&str>,
+) -> Vec<CustomThemeEntry> {
+    let stems = discover_custom_theme_stems(themes_dir, active_id);
     let mut entries: Vec<CustomThemeEntry> = stems
         .into_iter()
         .map(|id| {
@@ -1548,67 +1613,69 @@ pub fn list_custom_themes(themes_dir: &Path) -> Vec<CustomThemeEntry> {
     entries
 }
 
-fn write_custom_theme_atomically(themes_dir: &Path, id: &str, content: &str) -> Result<(), String> {
-    if !is_valid_custom_theme_id(id) {
-        return Err(format!("Invalid custom theme identifier `{id}`."));
-    }
-    #[cfg(unix)]
-    let dir_existed = themes_dir.is_dir();
-    std::fs::create_dir_all(themes_dir)
-        .map_err(|error| format!("Could not create custom themes directory: {error}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if !dir_existed {
-            let _ = std::fs::set_permissions(themes_dir, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-    let dest = themes_dir.join(format!("{id}.toml"));
-    let tmp_name = format!(
-        ".{id}.{}.{}.tmp",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    );
-    let tmp_path = themes_dir.join(tmp_name);
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts
-        .open(&tmp_path)
-        .map_err(|error| format!("Could not create temporary theme file: {error}"))?;
-    if let Err(error) = file
-        .write_all(content.as_bytes())
-        .and_then(|_| file.sync_all())
-    {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("Could not write custom theme file: {error}"));
-    }
-    drop(file);
-    if let Err(error) = std::fs::rename(&tmp_path, &dest) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("Could not install custom theme `{id}`: {error}"));
-    }
-    Ok(())
+/// Lists up to [`MAX_CUSTOM_THEMES`] lowercase `.toml` theme files inside `themes_dir`,
+/// validating each one so the UI can show both ready-to-apply themes and clear errors.
+pub fn list_custom_themes(themes_dir: &Path) -> Vec<CustomThemeEntry> {
+    list_custom_themes_with_active(themes_dir, None)
 }
 
-/// Creates a working sample custom theme (`tokyo-night.toml`) inside `themes_dir` when it does
-/// not already exist, returning its theme identifier (`"tokyo-night"`).
+fn ensure_contained_themes_dir(themes_dir: &Path) -> Result<quarry_core::ContainedDir, String> {
+    quarry_core::ContainedDir::ensure_directory(themes_dir).map_err(|error| {
+        if is_symlink_or_nonregular_io_error(&error) {
+            format!(
+                "Refused to write to custom themes directory {}: path must be a real non-symlink directory.",
+                themes_dir.display()
+            )
+        } else {
+            format!(
+                "Could not prepare custom themes directory {}: {error}",
+                themes_dir.display()
+            )
+        }
+    })
+}
+
+fn count_existing_custom_themes_capped(themes_dir: &Path) -> usize {
+    let Ok(read_dir) = std::fs::read_dir(themes_dir) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for entry in read_dir.take(MAX_CUSTOM_THEME_SCAN_ENTRIES).flatten() {
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        let Some(stem) = name_str.strip_suffix(".toml") else {
+            continue;
+        };
+        if is_valid_custom_theme_id(stem) {
+            count += 1;
+            if count >= MAX_CUSTOM_THEMES {
+                break;
+            }
+        }
+    }
+    count
+}
+
+/// Creates a working sample custom theme (`tokyo-night.toml`) inside `themes_dir` using atomic
+/// no-replace publication relative to a pinned non-symlink directory handle. Existing user
+/// `tokyo-night.toml` files are never overwritten; instead they are validated and returned.
 pub fn install_sample_custom_theme(themes_dir: &Path) -> Result<String, String> {
     let id = "tokyo-night";
-    let dest = themes_dir.join(format!("{id}.toml"));
-    if dest.exists() {
-        // Keep any existing user customization intact; validate it so errors surface cleanly.
-        load_custom_theme(themes_dir, id)?;
-        return Ok(id.to_owned());
+    let dir = ensure_contained_themes_dir(themes_dir)?;
+    let file_name = format!("{id}.toml");
+    match dir.write_new_regular_file_atomically(&file_name, sample_custom_theme_toml().as_bytes()) {
+        Ok(()) => Ok(id.to_owned()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Keep any existing user customization intact; validate it so errors surface cleanly.
+            load_custom_theme(themes_dir, id)?;
+            Ok(id.to_owned())
+        }
+        Err(err) => Err(format!(
+            "Could not install sample custom theme `{id}`: {err}"
+        )),
     }
-    write_custom_theme_atomically(themes_dir, id, sample_custom_theme_toml())?;
-    Ok(id.to_owned())
 }
 
 fn sanitize_custom_theme_id(stem: &str) -> Option<String> {
@@ -1632,7 +1699,8 @@ fn sanitize_custom_theme_id(stem: &str) -> Option<String> {
 }
 
 /// Validates an external `.toml` theme file (non-symlink, `<= 64 KiB`, valid UTF-8, valid TOML,
-/// and WCAG AA `>= 4.5:1` contrast) and atomically imports it into `themes_dir`.
+/// and WCAG AA `>= 4.5:1` contrast) and atomically imports it into `themes_dir` without
+/// following symlinks or overwriting an existing theme of the same name.
 pub fn import_custom_theme_file(source: &Path, themes_dir: &Path) -> Result<String, String> {
     let ext = source
         .extension()
@@ -1683,10 +1751,24 @@ pub fn import_custom_theme_file(source: &Path, themes_dir: &Path) -> Result<Stri
     }
     let content =
         String::from_utf8(raw).map_err(|_| format!("{} is not valid UTF-8.", source.display()))?;
-    // Strictly validate TOML syntax and WCAG AA contrast BEFORE copying into `themes_dir`.
+    // Strictly validate TOML syntax and WCAG AA contrast BEFORE touching `themes_dir`.
     parse_custom_theme_toml(&id, &content)?;
-    write_custom_theme_atomically(themes_dir, &id, &content)?;
-    Ok(id)
+
+    let dir = ensure_contained_themes_dir(themes_dir)?;
+    if count_existing_custom_themes_capped(dir.path()) >= MAX_CUSTOM_THEMES {
+        return Err(format!(
+            "Custom themes folder already contains the maximum of {MAX_CUSTOM_THEMES} themes. Remove an unused .toml file before importing another."
+        ));
+    }
+    let file_name = format!("{id}.toml");
+    match dir.write_new_regular_file_atomically(&file_name, content.as_bytes()) {
+        Ok(()) => Ok(id),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+            "A custom theme named `{file_name}` already exists in {}. Rename the file before importing.",
+            themes_dir.display()
+        )),
+        Err(err) => Err(format!("Could not import custom theme `{id}`: {err}")),
+    }
 }
 
 /// Resolves a [`ThemePreference`] against the current system polarity, optional user home, and
@@ -3293,5 +3375,114 @@ accent = "#268bd2"
                 .as_deref()
                 .is_some_and(|e| e.contains("WCAG AA"))
         );
+
+        // Collision: a second file sanitizing to the same ID must NOT overwrite the existing file.
+        let original_bytes = std::fs::read(themes_dir.join("Solarized-Light.toml")).unwrap();
+        let colliding_src = import_src_dir.join("Solarized-Light.toml");
+        std::fs::write(
+            &colliding_src,
+            "name = \"Replacement\"\n[colors]\ncanvas = \"#000000\"\ntext = \"#ffffff\"\n",
+        )
+        .unwrap();
+        let err = import_custom_theme_file(&colliding_src, &themes_dir).unwrap_err();
+        assert!(
+            err.contains("already exists"),
+            "expected collision error: {err}"
+        );
+        assert_eq!(
+            std::fs::read(themes_dir.join("Solarized-Light.toml")).unwrap(),
+            original_bytes
+        );
+    }
+
+    #[test]
+    fn custom_toml_astra_review_regressions_contrast_minimal_toml_and_cap() {
+        // 1. `pressed` equal to `text` (1:1 contrast on active button) must be rejected.
+        let bad_pressed = format!("{}\npressed = \"#c0caf5\"\n", sample_custom_theme_toml());
+        let err = parse_custom_theme_toml("bad-pressed", &bad_pressed).unwrap_err();
+        assert!(
+            err.contains("text on pressed"),
+            "expected text on pressed WCAG failure, got: {err}"
+        );
+
+        // 2. Minimal accessible theme right near 4.5:1 (`#767676` on `#ffffff` = 4.54:1) must
+        //    succeed without Quarry deriving an inaccessible surface.
+        let boundary_toml =
+            "name = \"Ros\\u00e9 Boundary\"\n[colors]\ncanvas = \"#ffffff\"\ntext = \"#767676\"\n";
+        let (name, appearance, palette) =
+            parse_custom_theme_toml("boundary", boundary_toml).unwrap();
+        assert_eq!(name, "Rosé Boundary");
+        assert_eq!(appearance, ThemeAppearance::Light);
+        assert!(validate_palette_wcag_aa(&palette).is_ok());
+
+        // 3. Duplicate `[colors]` section and unquoted bare strings must be rejected.
+        let dup_section = "[colors]\ncanvas = \"#000000\"\n[colors]\ntext = \"#ffffff\"\n";
+        assert!(
+            parse_custom_theme_toml("dup", dup_section)
+                .unwrap_err()
+                .contains("duplicate `[colors]`")
+        );
+        let unquoted = "name = Tokyo Night\n[colors]\ncanvas = \"#000000\"\ntext = \"#ffffff\"\n";
+        assert!(
+            parse_custom_theme_toml("bare", unquoted)
+                .unwrap_err()
+                .contains("quoted TOML string")
+        );
+
+        // 4. Lowercase `.toml` only on discovery + 64-theme cap preserves `active_id` and blocks
+        //    65th import.
+        let dir = tempfile::tempdir().unwrap();
+        let themes_dir = dir.path().join("themes");
+        std::fs::create_dir_all(&themes_dir).unwrap();
+        let minimal = "[colors]\ncanvas = \"#000000\"\ntext = \"#ffffff\"\n";
+        for i in 0..MAX_CUSTOM_THEMES {
+            std::fs::write(themes_dir.join(format!("theme-{i:02}.toml")), minimal).unwrap();
+        }
+        // Uppercase `.TOML` is ignored by discovery so case-sensitive Linux never creates ghost rows.
+        std::fs::write(themes_dir.join("Nord.TOML"), minimal).unwrap();
+        // Add one more later-sorting theme on disk (`zzz-active.toml`) and verify `active_id`
+        // keeps it visible even at the 64-theme cap.
+        std::fs::write(themes_dir.join("zzz-active.toml"), minimal).unwrap();
+        let listed = list_custom_themes_with_active(&themes_dir, Some("zzz-active"));
+        assert_eq!(listed.len(), MAX_CUSTOM_THEMES);
+        assert!(listed.iter().any(|e| e.id == "zzz-active"));
+        assert!(!listed.iter().any(|e| e.id == "Nord"));
+
+        // Importing another file when at capacity must fail cleanly without writing.
+        let extra_src = dir.path().join("extra-theme.toml");
+        std::fs::write(&extra_src, minimal).unwrap();
+        let err = import_custom_theme_file(&extra_src, &themes_dir).unwrap_err();
+        assert!(
+            err.contains("maximum of 64"),
+            "expected capacity error, got: {err}"
+        );
+        assert!(!themes_dir.join("extra-theme.toml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_theme_writer_refuses_symlinked_themes_directory() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let outside_target = tempfile::tempdir().unwrap();
+        let linked_themes_dir = dir.path().join("themes");
+        symlink(outside_target.path(), &linked_themes_dir).unwrap();
+
+        let err = install_sample_custom_theme(&linked_themes_dir).unwrap_err();
+        assert!(
+            err.contains("non-symlink directory"),
+            "expected symlinked themes dir refusal, got: {err}"
+        );
+        assert!(!outside_target.path().join("tokyo-night.toml").exists());
+
+        let valid_src = dir.path().join("valid.toml");
+        std::fs::write(&valid_src, sample_custom_theme_toml()).unwrap();
+        let err = import_custom_theme_file(&valid_src, &linked_themes_dir).unwrap_err();
+        assert!(
+            err.contains("non-symlink directory"),
+            "expected import symlinked themes dir refusal, got: {err}"
+        );
+        assert!(!outside_target.path().join("valid.toml").exists());
     }
 }
