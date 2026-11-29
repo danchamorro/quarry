@@ -207,10 +207,6 @@ pub struct MenuCheckState {
     pub vim_motions: bool,
 }
 
-pub fn build_app_menus() -> Vec<Menu> {
-    build_app_menus_with_state(MenuCheckState::default())
-}
-
 pub fn build_app_menus_with_state(state: MenuCheckState) -> Vec<Menu> {
     vec![
         Menu {

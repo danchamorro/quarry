@@ -1204,11 +1204,6 @@ impl WorkbenchController {
         self.vim_prefs = prefs;
     }
 
-    #[cfg(test)]
-    pub fn set_semantic_tint_prefs_for_test(&mut self, prefs: SemanticTintPreferences) {
-        self.semantic_tint_prefs = prefs;
-    }
-
     pub fn semantic_tinting_enabled(&self) -> bool {
         self.semantic_tint_prefs.enabled
     }
