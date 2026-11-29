@@ -855,11 +855,16 @@ impl QuarryWindow {
     }
 
     fn sync_app_menus(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !window.is_window_active() {
-            return;
-        }
         let state = self.current_menu_state(cx);
         if state == self.last_menu_state {
+            return;
+        }
+        if !window.is_window_active() {
+            #[cfg(not(target_os = "macos"))]
+            {
+                self.last_menu_state = state;
+                self.menu_bar.update(cx, |bar, cx| bar.reload(cx));
+            }
             return;
         }
         self.apply_menu_state(state, cx);

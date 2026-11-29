@@ -9300,9 +9300,15 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
     })
     .unwrap();
 
-    // Activate Window 2 and render: its synced `last_menu_state` must advance `keymap_generation`.
+    // Activate Window 2 and flush window activation + render: its synced `last_menu_state` must
+    // advance `keymap_generation`.
     cx.update_window(handle2.into(), |_, window, cx| {
         window.activate_window();
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle2.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(
             view2.read(cx).last_menu_state_for_test().keymap_generation > gen_before,
