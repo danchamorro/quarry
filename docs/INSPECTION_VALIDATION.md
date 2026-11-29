@@ -1,6 +1,8 @@
 # Inspect File and recovery validation
 
-Acceptance evidence for #62 and #109–#116. Development, builds and native checks
+Historical acceptance evidence for #62 and #109–#116, recorded before the GPUI cutover. For the current controls, see [Inspecting file issues and creating recovery copies](USER_GUIDE.md#inspecting-file-issues-and-creating-recovery-copies).
+
+Development, builds and native checks
 ran in the VMPal macOS VM (macOS 27.0.1, Apple silicon, 16 GiB RAM), using synthetic
 files.
 

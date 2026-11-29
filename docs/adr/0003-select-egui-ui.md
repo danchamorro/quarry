@@ -55,6 +55,6 @@ growth.
 - Reconsider a native shell or grid only if lower-memory hardware, frame pacing,
   native text behavior, or accessibility measurements miss their targets.
 
-Detailed runs are recorded in the [egui](../benchmarks/2026-08-14-egui-spike.md)
-and [AppKit](../benchmarks/2026-08-14-appkit-spike.md) benchmark notes.
+Detailed runs are recorded in the [egui](https://github.com/danchamorro/quarry/blob/c3febf35a86dfde37122fa6cf49b44d454288156/docs/benchmarks/2026-08-14-egui-spike.md)
+and [AppKit](https://github.com/danchamorro/quarry/blob/c3febf35a86dfde37122fa6cf49b44d454288156/docs/benchmarks/2026-08-14-appkit-spike.md) benchmark notes.
 

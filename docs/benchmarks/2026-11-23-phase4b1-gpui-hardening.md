@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-23
 **Commits verified:** `8d16425` (PR `#191`, workspace/toolchain/Zero-HTTP unification) and `40ff4d2` (branch `feat/phase4b1-gpui-verification-and-adr`, quirk fixes + accessibility + live VM verification)
-**Related:** [ADR 0013](../adr/0013-adopt-gpui-desktop-frontend.md), [apps/quarry-gpui/VALIDATION.md](../../apps/quarry-gpui/VALIDATION.md), [docs/V1_CLAIM_LEDGER.md](../V1_CLAIM_LEDGER.md), issues `#189` and `#190`
+**Related:** [ADR 0013](../adr/0013-adopt-gpui-desktop-frontend.md), [original prototype notes](https://github.com/danchamorro/quarry/blob/c3febf35a86dfde37122fa6cf49b44d454288156/apps/quarry-gpui/VALIDATION.md), [docs/V1_CLAIM_LEDGER.md](../V1_CLAIM_LEDGER.md), issues `#189` and `#190`
 
 ## Summary
 

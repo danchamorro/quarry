@@ -84,7 +84,7 @@ names, dirty/activity markers, and Ctrl-Tab/Ctrl-Shift-Tab navigation. Cmd-O ope
 files and Cmd-W closes the active tab. The toolbar remains a separate bounded row.
 The selected tab is revealed immediately on navigation and window resize.
 
-[Release VM evidence](../benchmarks/2026-10-10-document-tabs.md) records simultaneous
+[Release VM evidence](https://github.com/danchamorro/quarry/blob/c3febf35a86dfde37122fa6cf49b44d454288156/docs/benchmarks/2026-10-10-document-tabs.md) records simultaneous
 large documents, native cancellation/recovery, source and output hashes, and RSS
 observations separately from deterministic tests.
 

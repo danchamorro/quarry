@@ -56,7 +56,7 @@ All semantic text/fill pairs are validated against WCAG 2.1 AA contrast ratios i
 
 ## Typography
 
-- **UI and grid text:** Native platform text shaping via GPUI (`CoreText` on macOS, `cosmic-text` / FreeType on Linux). Default grid cell font size is **`13.0 pt`** (`GRID_FONT_SIZE`).
+- **UI and grid text:** Native platform text shaping via GPUI (`CoreText` on macOS, `cosmic-text` / FreeType on Linux). Default grid cell font size is **13 logical pixels** (`GRID_FONT_SIZE`).
 - **Tabular numbers (`tnum`):** Numeric values and row numbers render with OpenType `tnum` tabular figures so digits align vertically down every column. Columns classified as numeric right-align automatically for fast visual scanning.
 - **Hierarchy:** Dialog titles, active tab labels, and primary actions use clear weight and contrast separation; secondary metadata (row counts, file sizes, encoding, Live Resource HUD) uses `text_secondary` at compact caption sizes so it never competes with cell content.
 
@@ -68,8 +68,9 @@ A Quarry window is organized into five clean horizontal bands separated by 1 px 
 
 1. **Menu bar:** Native macOS system menu bar on macOS; compact in-window `AppMenuBar` (`Quarry`, `File`, `Edit`, `Data`, `View`, `Window`) at the top of each window on Linux.
 2. **Tab bar:** Compact document tabs with unsaved markers, close buttons, `Move to Window`, and `+ Window` actions. Supports up to 200 open tabs across multiple windows with automatic background dormancy.
-3. **Toolbar:** Single-row, low-noise action bar containing the active file/section badge (`Verified` / `Speculative` for bounded sections), `Format`, `Row` jump input + `Go`, `Undo`/`Redo`, `Columns`, `Filters`, `Bookmarks`, `Find`, `Sort`, `Duplicates`, `Clean`, `Whitespace`, and right-aligned `Save` / `Save As…`. Borderless controls sit flat on `chrome` and reveal `hover`/`pressed` fills on interaction.
-4. **Main grid canvas:** Sticky numbered column ruler + editable header row, `#` row-number gutter (with amber/accent bookmark dots and range selection), and a GPU-virtualized viewport painting only visible rows and columns. Inline `Find` / `Replace` strips and dismissible status notices dock cleanly above or below the grid without shifting column layout unexpectedly.
+3. **Toolbar:** File, format, navigation, filter, inspector, and edit controls provide direct access to common grid tasks.
+4. **Grid:** The virtualized table keeps numbered columns and a row-number gutter visible. Find and Query controls sit beside the working view. The docked Cell Inspector shows a bounded preview of the selected cell. A rectangular selection follows visible rows and shown columns.
+
 5. **Status bar & Live Resource HUD:** Left side shows row count (or filtered match count), file or section size, visible/total columns, and encoding. Right side shows indexing state (with Pause/Resume or Cancel controls while active), live memory (`phys_footprint` on macOS, `VmRSS` on Linux), free disk space on the active volume, and open/active tab counts.
 
 ### Geometry Constants
@@ -83,7 +84,8 @@ A Quarry window is organized into five clean horizontal bands separated by 1 px 
 
 - **Floating popovers (`Columns`, `Filters`, `Bookmarks`):** Anchored cleanly below their toolbar button (`DialogAnchor`), keyboard-dismissible (`Esc`), and non-blocking where appropriate so the grid stays visible behind them.
 - **Modal dialogs (`Open Section…`, `Sort Rows…`, `Find & Remove Duplicates…`, `Clean Selected Columns…`, `Combine Files…`, `Join Files…`, `Inspect File & Recovery…`, `Temporary Storage…`, `About Quarry`):** Clear title, concise helper copy, inline validation before execution, explicit storage-allowance preflight for large rewrites (`>= 256 MiB`), and right-aligned action buttons (`Cancel` + primary action).
-- **Direct manipulation & menus:** All file, edit, data, view, and window actions are accessible through the top menu bar (`Quarry`, `File`, `Edit`, `Data`, `View`, `Window`), toolbar buttons, and keyboard shortcuts. Right-clicking a row number in the `#` gutter directly toggles a session row bookmark on that row.
+- **Grid context menus:** Right-click a cell, column header, or row number for actions on that target. The row menu offers **Add Bookmark** or **Remove Bookmark**. Inside a selected rectangle the cell menu preserves the range and offers **Copy As** formats.
+- **Command Palette:** The palette searches commands for the active window. The grid and text inputs have separate keyboard contexts so navigation shortcuts leave text entry usable.
 
 ---
 
@@ -91,4 +93,4 @@ A Quarry window is organized into five clean horizontal bands separated by 1 px 
 
 - **macOS (`accesskit_macos`):** Every window maintains its own AccessKit tree with labeled controls, grid cells, dialogs, and state-transition announcements (`Role::Status` / `Role::Alert`).
 - **Linux (`accesskit_unix` / AT-SPI):** Exposes the same semantic tree over the session AT-SPI bus on Wayland/Hyprland and standard Linux desktops.
-- **Quiet telemetry:** The Live Resource HUD updates off-thread (`<= 2 Hz`) inside a non-live `Role::Group` so screen readers are never flooded by periodic memory/disk ticks; only real state transitions (indexing complete, errors, bookmark updates, operation completion) emit live announcements.
+- **Status announcements:** The Live Resource HUD updates off-thread (`<= 2 Hz`) inside a non-live `Role::Group` so screen readers are never flooded by periodic memory/disk ticks; only real state transitions (indexing complete, errors, bookmark updates, operation completion) emit live announcements.

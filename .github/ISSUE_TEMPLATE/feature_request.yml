@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Search existing issues and the public Quarry Roadmap before proposing work. Issues are public: use synthetic examples and do not upload production CSVs, personal data, credentials, or confidential logs. A proposal does not imply a release commitment.
+        Search existing issues before proposing work. Issues are public: use synthetic examples and do not upload production CSVs, personal data, credentials, or confidential logs. A proposal does not imply a release commitment.
   - type: textarea
     id: problem
     attributes:
@@ -18,7 +18,7 @@ body:
     id: scope
     attributes:
       label: Proposed scope
-      description: Describe the smallest useful behavior, what it includes, and what can wait. Link related issues or roadmap items.
+      description: Describe the smallest useful behavior, what it includes, and what can wait. Link related issues.
     validations:
       required: true
   - type: textarea
