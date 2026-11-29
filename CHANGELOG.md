@@ -17,6 +17,10 @@ GitHub pull requests.
 - Validated every custom `.toml` theme against strict non-symlink directory containment, a 64 KiB file size cap, no-overwrite imports, and WCAG AA (`>= 4.5:1`) contrast across all text, control, and semantic roles—rejecting invalid imports without altering the active theme and falling back to **Light** with a clear warning when a selected custom theme fails validation. (#250)
 - Rendered continuous full horizontal and vertical grid lines across column headers, frozen preamble rows, and body cells (with a stronger 2 px pinned-column divider) so adjacent columns stay visually separated across Light, Dark, and Omarchy themes. Documented in `docs/DESIGN.md`. (#249)
 
+### Changed
+
+- Published the `v0.2.0-beta.4` pre-release and updated **Download & Install** links, asset filenames, and capability summaries in `README.md`, `docs/LINUX_AND_OMARCHY.md`, and `docs/USER_GUIDE.md` to point to `v0.2.0-beta.4`. (#251)
+
 ## [2026-11-28]
 
 ### Added
