@@ -588,6 +588,75 @@ const JOIN_MODES: [(JoinMode, &str); 4] = [
     (JoinMode::Full, "Full Outer"),
 ];
 
+#[derive(Default)]
+struct JoinColumnPickers {
+    columns: Vec<String>,
+    rows: Vec<(Entity<ChoiceState>, Subscription)>,
+}
+
+struct JoinDialogState {
+    sides: [JoinColumnPickers; 2],
+    _observer: Subscription,
+}
+
+impl JoinDialogState {
+    fn sync_columns(
+        &mut self,
+        controller: &Entity<WorkbenchController>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keys = controller.read(cx).join().keys.clone();
+        for (side, pickers) in self.sides.iter_mut().enumerate() {
+            let columns = controller.read(cx).join().headers[side]
+                .as_ref()
+                .map_or(&[][..], |header| header.columns.as_slice());
+            if columns != pickers.columns {
+                pickers.columns = columns.to_vec();
+                pickers.rows.clear();
+            }
+            pickers.rows.truncate(keys.len());
+            for (row, pair) in keys.iter().enumerate() {
+                let column = pair[side];
+                if let Some((select, _)) = pickers.rows.get(row) {
+                    let selected = (column < pickers.columns.len()).then_some(&column);
+                    if select.read(cx).selected_value() != selected {
+                        select.update(cx, |s, cx| s.set_selected_value(&column, window, cx));
+                    }
+                    continue;
+                }
+                let choices: Vec<Choice> = pickers
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| Choice {
+                        value: i,
+                        title: if name.is_empty() {
+                            format!("Column {}", i + 1)
+                        } else {
+                            format!("{}: {name}", i + 1)
+                        }
+                        .into(),
+                    })
+                    .collect();
+                let index = (column < pickers.columns.len()).then(|| IndexPath::new(column));
+                let select = cx.new(|cx| {
+                    SelectState::new(SearchableVec::new(choices), index, window, cx)
+                        .searchable(true)
+                });
+                let controller = controller.clone();
+                let subscription = cx.subscribe(&select, move |_, _, event, cx| {
+                    if let SelectEvent::Confirm(Some(column)) = event {
+                        controller
+                            .update(cx, |c, cx| c.join_set_key_column(row, side, *column, cx));
+                    }
+                });
+                pickers.rows.push((select, subscription));
+            }
+        }
+    }
+}
+
 pub fn open_join_dialog(
     controller: Entity<WorkbenchController>,
     on_open_output: impl Fn(PathBuf, &mut Window, &mut App) + 'static,
@@ -595,9 +664,21 @@ pub fn open_join_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let observer = cx.new(|cx| {
-        let sub = cx.observe(&controller, |_, _, cx| cx.notify());
-        (controller.clone(), sub)
+    let state = cx.new(|cx| {
+        let observer = cx.observe_in(
+            &controller,
+            window,
+            |this: &mut JoinDialogState, c, window, cx| {
+                this.sync_columns(&c, window, cx);
+                cx.notify();
+            },
+        );
+        let mut state = JoinDialogState {
+            sides: Default::default(),
+            _observer: observer,
+        };
+        state.sync_columns(&controller, window, cx);
+        state
     });
     let open_output_cb = std::rc::Rc::new(on_open_output);
     let on_closed = std::rc::Rc::new(on_closed);
@@ -606,7 +687,7 @@ pub fn open_join_dialog(
 
     window.open_dialog(cx, move |dialog, _, cx| {
         let on_closed = on_closed.clone();
-        let _obs = observer.read(cx);
+        let state = state.clone();
         let c_body = controller.clone();
         let c_footer = controller.clone();
         let c_close = controller_close.clone();
@@ -652,7 +733,7 @@ pub fn open_join_dialog(
                     matches!(wf.sides[0], Some(JoinSideSource::OpenTab { .. })),
                     matches!(wf.sides[1], Some(JoinSideSource::OpenTab { .. })),
                 ];
-                let keys = wf.keys.clone();
+                let pair_count = state.read(cx).sides[0].rows.len();
                 let out_cols = wf.output_columns.clone();
                 let side_labels: [String; 2] = [0, 1].map(|s| match wf.sides[s].as_ref() {
                     None => "Not selected".into(),
@@ -662,12 +743,6 @@ pub fn open_join_dialog(
                         .to_string_lossy()
                         .into_owned(),
                     Some(JoinSideSource::OpenTab { label, .. }) => format!("{label} (open tab)"),
-                });
-                let side_col_names: [Vec<String>; 2] = [0, 1].map(|s| {
-                    wf.headers[s]
-                        .as_ref()
-                        .map(|h| h.columns.clone())
-                        .unwrap_or_default()
                 });
                 let needs_expansion = wf.needs_expansion_confirmation();
                 let needs_layout = wf.needs_layout_confirmation();
@@ -910,15 +985,15 @@ pub fn open_join_dialog(
                                     .child(
                                         div()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .child("Matching key columns (1–16)"),
+                                            .child("Match rows where"),
                                     )
                                     .child({
                                         let c_add_key = c_body.clone();
                                         Button::new("join-add-key")
-                                            .label("+ Add key pair")
+                                            .label("+ Add matching condition")
                                             .ghost()
                                             .xsmall()
-                                            .disabled(busy || keys.len() >= 16)
+                                            .disabled(busy || pair_count >= 16)
                                             .on_click(move |_, _, cx| {
                                                 c_add_key.update(cx, |c, cx| {
                                                     c.join_add_key_pair(cx);
@@ -926,52 +1001,31 @@ pub fn open_join_dialog(
                                             })
                                     }),
                             )
-                            .children(keys.iter().enumerate().map(|(pair_ix, pair)| {
-                                let main_cols = side_col_names[0].clone();
-                                let add_cols = side_col_names[1].clone();
-                                let main_name = main_cols
-                                    .get(pair[0])
-                                    .cloned()
-                                    .unwrap_or_else(|| format!("Column {}", pair[0] + 1));
-                                let add_name = add_cols
-                                    .get(pair[1])
-                                    .cloned()
-                                    .unwrap_or_else(|| format!("Column {}", pair[1] + 1));
-                                let main_len = main_cols.len().max(1);
-                                let add_len = add_cols.len().max(1);
-                                let c_m = c_body.clone();
-                                let c_a = c_body.clone();
+                            .children((0..pair_count).map(|pair_ix| {
                                 let c_rm = c_body.clone();
-                                let next_main = (pair[0] + 1) % main_len;
-                                let next_add = (pair[1] + 1) % add_len;
+                                let picker = |side: usize, id, label| {
+                                    let pickers = &state.read(cx).sides[side];
+                                    let (select, _) = &pickers.rows[pair_ix];
+                                    div().flex_1().min_w_0().child(
+                                        Select::new(select)
+                                            .id((id, pair_ix))
+                                            .small()
+                                            .title_prefix(format!("{label}: "))
+                                            .placeholder(format!("{label} column"))
+                                            .accessibility_label(format!("Condition {}: {label} column", pair_ix + 1))
+                                            .search_placeholder("Find column…")
+                                            .disabled(busy || pickers.columns.is_empty()),
+                                    )
+                                };
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(
-                                        Button::new(("join-key-main", pair_ix))
-                                            .label(format!("Main: {}: {main_name}", pair[0] + 1))
-                                            .small()
-                                            .disabled(busy || main_cols.is_empty())
-                                            .on_click(move |_, _, cx| {
-                                                c_m.update(cx, |c, cx| {
-                                                    c.join_set_key_column(pair_ix, 0, next_main, cx);
-                                                });
-                                            }),
-                                    )
-                                    .child(div().child("="))
-                                    .child(
-                                        Button::new(("join-key-add", pair_ix))
-                                            .label(format!("Add: {}: {add_name}", pair[1] + 1))
-                                            .small()
-                                            .disabled(busy || add_cols.is_empty())
-                                            .on_click(move |_, _, cx| {
-                                                c_a.update(cx, |c, cx| {
-                                                    c.join_set_key_column(pair_ix, 1, next_add, cx);
-                                                });
-                                            }),
-                                    )
-                                    .when(keys.len() > 1, |row| {
+                                    .when(pair_ix > 0, |row| row.child(div().child("AND")))
+                                    .child(picker(0, "join-key-main", "Main"))
+                                    .child(div().child("equals"))
+                                    .child(picker(1, "join-key-add", "Additional"))
+                                    .when(pair_count > 1, |row| {
                                         row.child(
                                             Button::new(("join-key-rm", pair_ix))
                                                 .label("×")
