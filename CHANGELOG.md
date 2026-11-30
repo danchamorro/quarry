@@ -28,7 +28,7 @@ GitHub pull requests.
 
 ### Fixed
 
-- Sort Rows and CLI date sorting accept slash dates with or without leading zeros. The desktop dialog now offers **Oldest Date First** and **Newest Date First** for dates, and **Earliest First** and **Latest First** for timestamps. (issue #255)
+- Sort Rows and CLI date sorting accept slash dates with or without leading zeros. The desktop dialog now offers **Oldest Date First** and **Newest Date First** for dates, and **Earliest First** and **Latest First** for timestamps. (#256)
 
 ## [2026-11-28]
 
