@@ -1468,16 +1468,32 @@ fn combine_and_four_mode_join_with_open_tab_lease_work_through_gpui_ui(cx: &mut 
         .update(|cx| controller.update(cx, |c, cx| c.request_close_tab(win_id, doc_id, false, cx)));
     assert!(matches!(close_attempt, CloseReviewAction::Wait { .. }));
 
-    // Configure composite key (id, k2) and verify all 4 join modes.
-    cx.update(|cx| {
-        controller.update(cx, |c, cx| {
-            c.join_add_key_pair(cx);
-            c.join_set_key_column(0, 0, 0, cx);
-            c.join_set_key_column(0, 1, 0, cx);
-            c.join_set_key_column(1, 0, 1, cx);
-            c.join_set_key_column(1, 1, 1, cx);
-        });
-    });
+    // Choose k2 from both menus. Opening either picker must preserve the current key.
+    for (side, id) in ["join-key-main", "join-key-add"].into_iter().enumerate() {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click((id, 0usize), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                controller.read(cx).join().keys[0][side],
+                0,
+                "opening the picker must not change the selected column"
+            );
+            window.press("down", cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| controller.read(cx).join().keys[0][side]), 1);
+    }
+    // Adding a condition chooses the unused id columns and keeps k2 as the first pair.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("join-add-key", cx);
+        window.render_frame(cx);
+        assert_eq!(controller.read(cx).join().keys, [[1, 1], [0, 0]]);
+    })
+    .unwrap();
 
     for (mode, expected_rows) in [
         (quarry_core::JoinMode::Inner, 1u64),

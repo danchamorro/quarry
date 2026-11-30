@@ -462,7 +462,7 @@ to a customers file's ID to add the customer's city to each order.
 
 1. Under **Main input** and **Additional input**, use **Browse File…** for a saved file or choose an open tab to include its current edits. For a saved file, set **First row is header** in the join dialog. An open tab uses its existing header setting. To change it, use **Format** in that tab before starting the join.
 2. Choose the **Join mode**. **Inner** keeps matching pairs. **Left** also keeps unmatched Main rows, **Right** also keeps unmatched Additional rows, and **Full Outer** keeps unmatched rows from both inputs.
-3. Choose the matching column on each side. Use **+ Add key pair** for a compound key of up to 16 pairs. All components must match. Select **Require unique keys on this input** if repeated nonempty keys should stop the join.
+3. Under **Match rows where**, open the **Main** and **Additional** dropdowns and choose a column from each file. Type to filter the list. If order numbers repeat across stores, match the order numbers first, then use **+ Add matching condition** to match the store IDs as well. All conditions must match (up to 16). Select **Require unique keys on this input** if repeated nonempty keys should stop the join.
 4. In **Output columns**, select the fields to write and use the arrows to set their order.
 5. Choose **Preview** and review the counts and sample rows. Two Main rows and three Additional rows with the same key produce six matching pairs. Review the acknowledgement if keys multiply the result or the scan discovers extra columns.
 6. Choose **Choose Output…**, select a new filename, and click **Create Joined File**. When it finishes, choose **Open Joined File** to inspect the result.
