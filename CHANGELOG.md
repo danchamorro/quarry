@@ -26,6 +26,10 @@ GitHub pull requests.
 - Eliminated cross-thread cache-pool contention during parallel regex filtering, filtered export, and regex search by giving each worker thread a bounded, thread-pinned matcher copy while sharing immutable literal and numeric predicates, delivering a `2.69×–3.72×` speedup on multi-million-row short-field regex scans while staying within strict compiled-regex memory limits. (#253)
 - Published the `v0.2.0-beta.4` pre-release and updated **Download & Install** links, asset filenames, and capability summaries in `README.md`, `docs/LINUX_AND_OMARCHY.md`, and `docs/USER_GUIDE.md` to point to `v0.2.0-beta.4`. (#251)
 
+### Fixed
+
+- Sort Rows and CLI date sorting accept slash dates with or without leading zeros. The desktop dialog now offers **Oldest Date First** and **Newest Date First** for dates, and **Earliest First** and **Latest First** for timestamps. (#256)
+
 ## [2026-11-28]
 
 ### Added

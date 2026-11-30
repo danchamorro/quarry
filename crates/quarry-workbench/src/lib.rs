@@ -133,8 +133,9 @@ pub use word_wrap::{
 pub use document::{owned_edit_snapshot_bytes, reset_owned_edit_snapshot_bytes};
 
 use quarry_core::{
-    CaseSensitivity, CleanupOperation, ColumnCleanup, DateFormatSuggestion, DuplicateTarget,
-    Encoding, OpenOptions, QuarryError, Session, SortDirection, SortMode, SortPlan, SortSpec,
+    CaseSensitivity, CleanupOperation, ColumnCleanup, DateFormatSuggestion, DateTimeFormat,
+    DuplicateTarget, Encoding, OpenOptions, QuarryError, Session, SortDirection, SortMode,
+    SortPlan, SortSpec,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -796,8 +797,20 @@ pub fn column_name(session: &Session, column: usize) -> String {
 /// Describe direction in the selected mode's units, including oldest/newest dates.
 pub fn sort_direction_label(mode: SortMode, direction: SortDirection) -> &'static str {
     match (mode, direction) {
-        (SortMode::DateTime { .. }, SortDirection::Ascending) => "Oldest first",
-        (SortMode::DateTime { .. }, SortDirection::Descending) => "Newest first",
+        (
+            SortMode::DateTime {
+                format: DateTimeFormat::DateTime | DateTimeFormat::Rfc3339,
+            },
+            SortDirection::Ascending,
+        ) => "Earliest First",
+        (
+            SortMode::DateTime {
+                format: DateTimeFormat::DateTime | DateTimeFormat::Rfc3339,
+            },
+            SortDirection::Descending,
+        ) => "Latest First",
+        (SortMode::DateTime { .. }, SortDirection::Ascending) => "Oldest Date First",
+        (SortMode::DateTime { .. }, SortDirection::Descending) => "Newest Date First",
         (SortMode::CharacterCount, SortDirection::Ascending) => "Shortest first",
         (SortMode::CharacterCount, SortDirection::Descending) => "Longest first",
         (SortMode::WordCount, SortDirection::Ascending) => "Fewest first",

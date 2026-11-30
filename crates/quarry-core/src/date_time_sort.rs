@@ -89,8 +89,8 @@ impl DateTimeFormat {
     pub const fn label(self) -> &'static str {
         match self {
             Self::YearMonthDay => "YYYY-MM-DD",
-            Self::MonthDayYear => "MM/DD/YYYY",
-            Self::DayMonthYear => "DD/MM/YYYY",
+            Self::MonthDayYear => "M/D/YYYY",
+            Self::DayMonthYear => "D/M/YYYY",
             Self::DateTime => "YYYY-MM-DD HH:MM:SS (no timezone)",
             Self::Rfc3339 => "RFC 3339 (with timezone)",
         }
@@ -114,10 +114,10 @@ impl DateTimeFormat {
                 "For example 2026-03-04. Four-digit year, two-digit month and day."
             }
             Self::MonthDayYear => {
-                "For example 03/04/2026 means March 4. Two-digit month and day, four-digit year."
+                "For example 3/4/2026 or 03/04/2026 means March 4. Use a four-digit year."
             }
             Self::DayMonthYear => {
-                "For example 03/04/2026 means April 3. Two-digit day and month, four-digit year."
+                "For example 3/4/2026 or 03/04/2026 means April 3. Use a four-digit year."
             }
             Self::DateTime => {
                 "For example 2026-03-04 09:30:00. A space or T separates date and time. Optional 1–9 fractional digits. Compare clock values without applying a timezone."
@@ -147,28 +147,36 @@ fn digits(value: &[u8]) -> Result<i64, QuarryError> {
     })
 }
 
-/// Validate an exact-width date and count Gregorian days since 0001-01-01.
+/// Validate a date in the selected format and count Gregorian days since 0001-01-01.
 /// Timestamp formats use the same year/month/day grammar as `YearMonthDay`.
 fn date_days(value: &[u8], format: DateTimeFormat) -> Result<i64, QuarryError> {
-    if value.len() != 10 {
-        return Err(invalid("expected a date with exactly ten characters"));
-    }
     let (year, month, day) = match format {
         DateTimeFormat::MonthDayYear | DateTimeFormat::DayMonthYear => {
-            if value[2] != b'/' || value[5] != b'/' {
-                return Err(invalid("expected slash-separated date fields"));
+            let mut fields = value.split(|&byte| byte == b'/');
+            let (Some(first), Some(second), Some(year), None) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                return Err(invalid("expected three slash-separated date fields"));
+            };
+            if !(1..=2).contains(&first.len())
+                || !(1..=2).contains(&second.len())
+                || year.len() != 4
+            {
+                return Err(invalid(
+                    "expected one or two digits for month and day and four for year",
+                ));
             }
-            let first = digits(&value[..2])?;
-            let second = digits(&value[3..5])?;
+            let first = digits(first)?;
+            let second = digits(second)?;
             let (month, day) = if format == DateTimeFormat::MonthDayYear {
                 (first, second)
             } else {
                 (second, first)
             };
-            (digits(&value[6..])?, month, day)
+            (digits(year)?, month, day)
         }
         _ => {
-            if value[4] != b'-' || value[7] != b'-' {
+            if value.len() != 10 || value[4] != b'-' || value[7] != b'-' {
                 return Err(invalid("expected hyphen-separated YYYY-MM-DD"));
             }
             (
@@ -275,13 +283,13 @@ pub fn classify_date_time(value: &[u8]) -> Option<DateTimeFormat> {
     if trimmed.is_empty() || trimmed.len() > 35 {
         return None;
     }
-    if trimmed.len() == 10 {
-        if trimmed[4] == b'-' && trimmed[7] == b'-' {
+    if (8..=10).contains(&trimmed.len()) {
+        if trimmed.len() == 10 && trimmed[4] == b'-' && trimmed[7] == b'-' {
             return parse_date_time_parts(trimmed, DateTimeFormat::YearMonthDay)
                 .ok()
                 .map(|_| DateTimeFormat::YearMonthDay);
         }
-        if trimmed[2] == b'/' && trimmed[5] == b'/' {
+        if trimmed[1] == b'/' || trimmed[2] == b'/' {
             if parse_date_time_parts(trimmed, DateTimeFormat::MonthDayYear).is_ok() {
                 return Some(DateTimeFormat::MonthDayYear);
             }
@@ -655,6 +663,36 @@ mod tests {
     }
 
     #[test]
+    fn slash_dates_accept_mixed_padding_without_guessing_field_order() {
+        for value in ["3/4/2026", "03/4/2026", "3/04/2026", "03/04/2026"] {
+            assert_eq!(
+                key(value, DateTimeFormat::MonthDayYear),
+                key("2026-03-04", DateTimeFormat::YearMonthDay)
+            );
+            assert_eq!(
+                key(value, DateTimeFormat::DayMonthYear),
+                key("2026-04-03", DateTimeFormat::YearMonthDay)
+            );
+        }
+        assert_eq!(
+            classify_date_time(b"3/17/2026"),
+            Some(DateTimeFormat::MonthDayYear)
+        );
+        assert_eq!(
+            classify_date_time(b"17/3/2026"),
+            Some(DateTimeFormat::DayMonthYear)
+        );
+        let formats = suggest_date_time_formats_from_values(
+            [b"3/4/2026".as_slice(), b"03/07/2026"],
+            DateFormatSuggestionConfig::default(),
+        );
+        assert_eq!(
+            formats.matching_formats,
+            [DateTimeFormat::MonthDayYear, DateTimeFormat::DayMonthYear]
+        );
+    }
+
+    #[test]
     fn gregorian_boundaries_and_leap_centuries_are_exact() {
         for (earlier, later) in [
             ("0001-01-01", "0001-01-02"),
@@ -752,11 +790,24 @@ mod tests {
             ),
             (
                 DateTimeFormat::MonthDayYear,
-                vec!["3/04/2026", "03/04/26", "31/01/2026", "02/29/1900"],
+                vec![
+                    "003/4/2026",
+                    "3//2026",
+                    "3/4/2026/",
+                    "03/04/26",
+                    "31/01/2026",
+                    "2/29/1900",
+                ],
             ),
             (
                 DateTimeFormat::DayMonthYear,
-                vec!["03/4/2026", "01/31/2026", "29/02/1900"],
+                vec![
+                    "3/004/2026",
+                    "/4/2026",
+                    "3/4/026",
+                    "01/31/2026",
+                    "29/2/1900",
+                ],
             ),
             (
                 DateTimeFormat::Rfc3339,
