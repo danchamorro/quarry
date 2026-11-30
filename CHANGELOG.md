@@ -22,6 +22,7 @@ GitHub pull requests.
 
 ### Changed
 
+- Updated the download links and Linux install examples to use the published `v0.2.0-beta.7` packages with searchable join columns. (#259)
 - Join Files now lets you search and select a column from each input under **Match rows where**. Use **+ Add matching condition** when rows must match on more than one column. (#258)
 - Updated the README download links and the Linux install example to use the published `v0.2.0-beta.6` packages, which include the date sorting fix. (#257)
 - Published the `v0.2.0-beta.5` pre-release and updated **Download & Install** links, asset filenames, and capability summaries in `README.md` and `docs/LINUX_AND_OMARCHY.md` to point to `v0.2.0-beta.5`. (#254)
