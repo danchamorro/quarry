@@ -9,6 +9,12 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-11-30]
+
+### Changed
+
+- Moved the **Screenshots** section above **Download & Install** in `README.md` and refreshed the macOS Light, macOS Dark, and Linux/Omarchy Wayland screenshots to show the updated grid lines, semantic value tinting, and toolbar. (#260)
+
 ## [2026-11-29]
 
 ### Added
@@ -22,7 +28,6 @@ GitHub pull requests.
 
 ### Changed
 
-- Moved the **Screenshots** section above **Download & Install** in `README.md` and refreshed the macOS Light, macOS Dark, and Linux/Omarchy Wayland screenshots to show the updated grid lines, semantic value tinting, and toolbar. (#260)
 - Updated the download links and Linux install examples to use the published `v0.2.0-beta.7` packages with searchable join columns. (#259)
 - Join Files now lets you search and select a column from each input under **Match rows where**. Use **+ Add matching condition** when rows must match on more than one column. (#258)
 - Updated the README download links and the Linux install example to use the published `v0.2.0-beta.6` packages, which include the date sorting fix. (#257)
