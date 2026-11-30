@@ -20,12 +20,12 @@ Quarry runs natively on Linux (`x86_64` and `arm64`) and [Omarchy](https://omarc
 
 Choose the tarball matching the output of `uname -m`. Pick `x86_64` for an x86-64 desktop or `arm64` for an `aarch64` machine.
 
-1. Download the tarball and its matching `SHA256SUMS-linux-*.txt` from the [beta.7 release](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.7).
+1. Download the tarball and its matching `SHA256SUMS-linux-*.txt` from the [beta.6 release](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.6).
 2. From the directory containing the downloaded files, verify the checksum and run the included user installer:
 
 ```bash
 ARCH="x86_64" # or "arm64"
-TAG="v0.2.0-beta.7" # set to the downloaded release tag
+TAG="v0.2.0-beta.6" # set to the downloaded release tag
 ARCHIVE="Quarry-${TAG}-linux-${ARCH}.tar.gz"
 awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
   tar -xzf "$ARCHIVE" &&
