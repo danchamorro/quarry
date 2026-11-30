@@ -23,6 +23,25 @@ Quarry opens, searches, filters, cleans, sorts, deduplicates, joins, splices, an
 
 ---
 
+## Screenshots
+
+### macOS — Light Theme
+*Clean grid with full horizontal and vertical grid lines, semantic value tinting, right-aligned tabular numeric typography, session row bookmarks (`Bookmarks (3)`), and the Live Resource HUD (`phys_footprint`, free disk).*
+
+![Quarry on macOS in Light theme](docs/images/quarry-macos-light.png)
+
+### macOS — Dark Theme & Session Row Bookmarks
+*WCAG AA Dark palette with full grid lines, semantic value tinting, and the floating `Bookmarks` popover showing byte-offset anchors for quick navigation across large files.*
+
+![Quarry on macOS in Dark theme with Bookmarks popover](docs/images/quarry-macos-dark.png)
+
+### Linux / Omarchy — Native Wayland on Hyprland
+*Native Wayland rendering on Hyprland with the Omarchy Tokyo Night theme, Linux in-window menu bar, full grid lines with semantic value tinting, multi-tab workspace, and live `VmRSS` and disk telemetry.*
+
+![Quarry on Linux and Omarchy native Wayland with live Omarchy theme sync](docs/images/quarry-omarchy-wayland.png)
+
+---
+
 ## Download & Install
 
 Prebuilt releases for **macOS (Apple Silicon)** and **Linux / Omarchy (`x86_64` & `arm64`)** are available on [GitHub Releases](https://github.com/danchamorro/quarry/releases) (latest: **[v0.2.0-beta.7](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.7)**)—no Rust toolchain required. Save open work and quit Quarry before updating an existing installation.
@@ -58,25 +77,6 @@ awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.
 This installs the GPU-rendered desktop app (`~/.local/bin/quarry-gpui`), the headless CLI (`~/.local/bin/quarry`), an XDG launcher entry (**Quarry** in Omarchy's app launcher / Walker and *"Open With"* for `.csv`/`.tsv`), the app icon, and third-party notices into `~/.local/bin` and `${XDG_DATA_HOME:-~/.local/share}`. On Omarchy, choose **View → Theme → Omarchy** to follow your active theme live. To uninstall cleanly (keeping `~/.config/quarry`), run `"${XDG_DATA_HOME:-$HOME/.local/share}/doc/quarry/uninstall.sh"`.
 
 See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for Wayland/Hyprland, theme sync, system-wide `--prefix /usr/local` installs, and AT-SPI accessibility, or jump to [Build from Source](#build-from-source) below.
-
----
-
-## Screenshots
-
-### macOS — Light Theme
-*Clean grid with right-aligned tabular numeric typography, session row bookmarks (`Bookmarks (3)`), and the Live Resource HUD (`phys_footprint`, free disk, active tabs).*
-
-![Quarry on macOS in Light theme](docs/images/quarry-macos-light.png)
-
-### macOS — Dark Theme & Session Row Bookmarks
-*WCAG AA Dark palette with the floating `Bookmarks` popover showing byte-offset anchors for quick navigation across large files.*
-
-![Quarry on macOS in Dark theme with Bookmarks popover](docs/images/quarry-macos-dark.png)
-
-### Linux / Omarchy — Native Wayland on Hyprland
-*Native Wayland rendering (`xwayland: false`) with live Omarchy theme sync (`tokyo-night`), Linux in-window menu bar, multi-tab workspace, and live `VmRSS` telemetry.*
-
-![Quarry on Linux and Omarchy native Wayland with live Omarchy theme sync](docs/images/quarry-omarchy-wayland.png)
 
 ---
 
