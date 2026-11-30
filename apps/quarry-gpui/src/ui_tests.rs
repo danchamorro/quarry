@@ -1343,7 +1343,7 @@ fn combine_and_four_mode_join_with_open_tab_lease_work_through_gpui_ui(cx: &mut 
     std::fs::write(&part_b, "id,k2,name\n3,c,Cara\n").unwrap();
 
     let extra_path = dir.path().join("extra.csv");
-    std::fs::write(&extra_path, "id,k2,score\n1,a,95\n4,d,80\n").unwrap();
+    std::fs::write(&extra_path, "id,k2,score\n1,a,95\n1,b,80\n").unwrap();
 
     let controller = init_test_app(cx);
     let (handle, view) = open_test_window(cx, &controller);
