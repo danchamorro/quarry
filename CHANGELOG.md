@@ -13,7 +13,7 @@ GitHub pull requests.
 
 ### Added
 
-- Split a document every N data rows or at bookmarks with **File → Split File…**. Review the number and size of the parts before creating a new folder. Include column headers in every file, only the first file, or none. An optional footer can end each part.
+- Split a document every N data rows or at bookmarks with **File → Split File…**. Review the number and size of the parts before creating a new folder. Include column headers in every file, only the first file, or none. An optional footer can end each part. (#262)
 
 ### Changed
 
