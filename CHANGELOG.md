@@ -11,6 +11,10 @@ GitHub pull requests.
 
 ## [2026-11-30]
 
+### Added
+
+- Split a document every N data rows or at bookmarks with **File → Split File…**. Review the number and size of the parts before creating a new folder. Include column headers in every file, only the first file, or none. An optional footer can end each part.
+
 ### Changed
 
 - Moved the **Screenshots** section above **Download & Install** in `README.md` and refreshed the macOS Light, macOS Dark, and Linux/Omarchy Wayland screenshots to show the updated grid lines, semantic value tinting, and toolbar. (#260)

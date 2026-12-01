@@ -17,6 +17,7 @@ use quarry_core::{
 use quarry_workbench::compressed::{
     DecompressionStatus, decompression_status, gzip_destination_warning,
 };
+use quarry_workbench::split_file::{SplitBy, SplitWorkflow};
 use quarry_workbench::{
     AppMessage, CellCoord, CombineWorkflow, CommandContext, CommandId, CommandResolution,
     CommandTarget, CustomThemeEntry, DEFAULT_NOFILE_TARGET, DelimiterMode, DisplayCellCoord,
@@ -330,6 +331,7 @@ type StorageCheckWorker = (u64, JoinHandle<StorageCheckOutcome>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkflowDialogKind {
+    Split,
     Combine,
     Join,
     Inspect,
@@ -353,6 +355,8 @@ pub struct WorkbenchController {
     omarchy_fingerprint: Option<String>,
     omarchy_watcher: Option<OmarchyThemeWatcher>,
     ui_wakeup: Arc<UiWakeup>,
+    split: Box<SplitWorkflow>,
+    split_dialog_owner: Option<WindowId>,
     combine: Box<CombineWorkflow>,
     join: Box<JoinWorkflow>,
     inspect: Box<InspectWorkflow>,
@@ -502,6 +506,8 @@ impl WorkbenchController {
             omarchy_fingerprint,
             omarchy_watcher,
             ui_wakeup,
+            split: Box::default(),
+            split_dialog_owner: None,
             combine: Box::default(),
             join: Box::new(JoinWorkflow::new(working_dir.clone())),
             inspect: Box::new(InspectWorkflow::new(
@@ -1084,6 +1090,10 @@ impl WorkbenchController {
         self.window_messages.remove(&id);
         self.hud_announcements.remove(&id);
         self.last_hud_announcement.remove(&id);
+        if self.split_dialog_owner == Some(id) {
+            self.split_dialog_owner = None;
+            self.split.reset();
+        }
         if self.combine_dialog_owner == Some(id) {
             self.combine_dialog_owner = None;
         }
@@ -1105,6 +1115,7 @@ impl WorkbenchController {
         cx: &mut Context<Self>,
     ) -> bool {
         let current = match kind {
+            WorkflowDialogKind::Split => self.split_dialog_owner,
             WorkflowDialogKind::Combine => self.combine_dialog_owner,
             WorkflowDialogKind::Join => self.join_dialog_owner,
             WorkflowDialogKind::Inspect => self.inspect_dialog_owner,
@@ -1119,6 +1130,13 @@ impl WorkbenchController {
             }
         }
         match kind {
+            WorkflowDialogKind::Split => {
+                if self.split.busy() {
+                    return false;
+                }
+                self.split.reset();
+                self.split_dialog_owner = Some(window);
+            }
             WorkflowDialogKind::Combine => self.combine_dialog_owner = Some(window),
             WorkflowDialogKind::Join => self.join_dialog_owner = Some(window),
             WorkflowDialogKind::Inspect => self.inspect_dialog_owner = Some(window),
@@ -1128,17 +1146,22 @@ impl WorkbenchController {
 
     pub fn release_workflow_dialog(&mut self, kind: WorkflowDialogKind, window: WindowId) {
         let slot = match kind {
+            WorkflowDialogKind::Split => &mut self.split_dialog_owner,
             WorkflowDialogKind::Combine => &mut self.combine_dialog_owner,
             WorkflowDialogKind::Join => &mut self.join_dialog_owner,
             WorkflowDialogKind::Inspect => &mut self.inspect_dialog_owner,
         };
         if *slot == Some(window) {
             *slot = None;
+            if kind == WorkflowDialogKind::Split {
+                self.split.reset();
+            }
         }
     }
 
     pub fn write_slot_available(&self) -> bool {
-        let workflow_ops = usize::from(self.combine.running_writer())
+        let workflow_ops = usize::from(self.split.busy())
+            + usize::from(self.combine.running_writer())
             + self.join.active_operation_count()
             + self.inspect.active_recovery_count();
         self.scheduler.active_write_operations() + workflow_ops < MAX_GLOBAL_WRITE_OPERATIONS
@@ -3207,7 +3230,8 @@ impl WorkbenchController {
                 let matches_parent = |res: &Path| {
                     res == parent_path || Self::normalize_output_alias(res) == target_norm
                 };
-                let write_conflict = self.combine.reserved_output().is_some_and(matches_parent)
+                let write_conflict = self.split.reserved_output().is_some_and(matches_parent)
+                    || self.combine.reserved_output().is_some_and(matches_parent)
                     || self.join.reserved_output().is_some_and(matches_parent)
                     || self
                         .join
@@ -3435,10 +3459,9 @@ impl WorkbenchController {
                 message: "Apply or cancel open edits before quitting Quarry.".into(),
             };
         }
-        if self.combine.busy() || self.join.busy() || self.inspect.busy() {
+        if self.split.busy() || self.combine.busy() || self.join.busy() || self.inspect.busy() {
             return CloseReviewAction::Wait {
-                message: "Wait for active Combine, Join, or Inspect operations to finish before quitting."
-                    .into(),
+                message: "Wait for active file operations to finish before quitting.".into(),
             };
         }
         for window in self.scheduler.windows() {
@@ -4977,6 +5000,71 @@ impl WorkbenchController {
         }
     }
 
+    pub fn split(&self) -> &SplitWorkflow {
+        &self.split
+    }
+
+    pub fn split_reset(&mut self, cx: &mut Context<Self>) {
+        self.split.reset();
+        cx.notify();
+    }
+
+    pub fn split_cancel(&mut self, cx: &mut Context<Self>) {
+        self.split.cancel();
+        cx.notify();
+    }
+
+    fn validate_split_target(&self, window: WindowId, id: DocumentId) -> Result<(), String> {
+        if self.split_dialog_owner != Some(window)
+            || self.scheduler.active_document(window) != Some(id)
+        {
+            return Err("The target document is no longer active.".into());
+        }
+        if !self.write_slot_available() {
+            return Err("Two file operations are running. Wait for one to finish.".into());
+        }
+        Ok(())
+    }
+
+    pub fn split_check(
+        &mut self,
+        window: WindowId,
+        id: DocumentId,
+        mode: SplitBy,
+        headers: quarry_core::SplitFileHeaders,
+        footer: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.validate_split_target(window, id)?;
+        let budget = self.scheduler.fd_budget().clone();
+        let doc = self
+            .scheduler
+            .tab_mut(id)
+            .and_then(|t| t.document.as_mut())
+            .ok_or("Open a file first.")?;
+        let result = self.split.check(doc, id, mode, headers, footer, &budget);
+        cx.notify();
+        result
+    }
+
+    pub fn split_write(
+        &mut self,
+        window: WindowId,
+        id: DocumentId,
+        destination: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.validate_split_target(window, id)?;
+        if self.path_reserved(&destination) {
+            return Err("The destination is in use. Choose another folder.".into());
+        }
+        let doc = self.scheduler.tab(id).and_then(|t| t.document.as_ref());
+        self.split
+            .write(doc, destination, self.scheduler.fd_budget())?;
+        cx.notify();
+        Ok(())
+    }
+
     // --- Combine Files ---
 
     pub fn combine(&self) -> &CombineWorkflow {
@@ -5075,7 +5163,8 @@ impl WorkbenchController {
         let matches_path = |res: &Path| -> bool {
             res == path || Self::normalize_output_alias(res) == target_norm
         };
-        (!exclude_combine && self.combine.reserved_output().is_some_and(matches_path))
+        self.split.reserved_output().is_some_and(matches_path)
+            || (!exclude_combine && self.combine.reserved_output().is_some_and(matches_path))
             || (!exclude_join && self.join.reserved_output().is_some_and(matches_path))
             || self
                 .join
@@ -5508,7 +5597,8 @@ impl WorkbenchController {
     }
 
     fn any_hydrated_tab_busy(&self) -> bool {
-        self.combine.busy()
+        self.split.busy()
+            || self.combine.busy()
             || self.join.running_operation()
             || self.inspect.busy()
             || self.inspect.recovering()
@@ -5527,7 +5617,8 @@ impl WorkbenchController {
     /// tab whitespace inspection batch requires active 32 ms background polling. When `false`,
     /// the GPUI coordinator parks with zero timers and zero main-thread wake-ups until signalled.
     pub fn has_active_background_work(&self) -> bool {
-        self.combine.busy()
+        self.split.busy()
+            || self.combine.busy()
             || self.join.running_operation()
             || self.inspect.busy()
             || self.inspect.recovering()
@@ -5702,6 +5793,15 @@ impl WorkbenchController {
         // Track whether any hydrated tab had an active background job BEFORE polling so
         // the exact tick a job finishes cleanly still notifies observers.
         let mut changed = self.any_hydrated_tab_busy();
+        if self.split.busy() {
+            let document = self
+                .split_dialog_owner
+                .and_then(|window| self.scheduler.active_document(window))
+                .filter(|id| Some(*id) == self.split.document())
+                .and_then(|id| self.scheduler.tab(id))
+                .and_then(|tab| tab.document.as_ref());
+            self.split.poll(document);
+        }
         if self.combine.poll() {
             changed = true;
         }

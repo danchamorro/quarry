@@ -2292,8 +2292,8 @@ fn record_ending(record: &[u8]) -> &[u8] {
     }
 }
 
-fn serialize_fields(
-    fields: &[Vec<u8>],
+pub(crate) fn serialize_fields(
+    fields: &[impl AsRef<[u8]>],
     delimiter: u8,
     ending: &[u8],
     max_record_bytes: usize,
@@ -2301,6 +2301,7 @@ fn serialize_fields(
     let serialized_len = fields.iter().enumerate().fold(
         ending.len().saturating_add(fields.len().saturating_sub(1)),
         |length, (column, field)| {
+            let field = field.as_ref();
             length.saturating_add(delimited_field_len(
                 field,
                 delimiter,
@@ -2316,6 +2317,7 @@ fn serialize_fields(
     }
     let mut output = Vec::with_capacity(serialized_len);
     for (column, field) in fields.iter().enumerate() {
+        let field = field.as_ref();
         if column > 0 {
             output.push(delimiter);
         }

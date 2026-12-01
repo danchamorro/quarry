@@ -183,6 +183,40 @@ impl Directory {
         }
     }
 
+    pub(crate) fn is_within(&self, ancestor: &Directory) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            let ancestor = identity(&ancestor.file)?;
+            let mut current = self.file.try_clone()?;
+            for _ in 0..1024 {
+                let here = identity(&current)?;
+                if here == ancestor {
+                    return Ok(true);
+                }
+                let parent = File::from(
+                    rustix::fs::openat(
+                        &current,
+                        "..",
+                        directory_flags(),
+                        rustix::fs::Mode::empty(),
+                    )
+                    .map_err(io::Error::from)?,
+                );
+                if identity(&parent)? == here {
+                    return Ok(false);
+                }
+                current = parent;
+            }
+            Err(io::Error::other(
+                "The output directory ancestry is too deep to validate.",
+            ))
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(self.path.starts_with(&ancestor.path))
+        }
+    }
+
     pub(crate) fn same_volume(&self, other: &Self) -> io::Result<bool> {
         #[cfg(unix)]
         {
@@ -269,38 +303,10 @@ impl PreparedDestination {
     }
 
     pub(crate) fn ensure_outside_directory(&self, excluded: &Directory) -> Result<(), QuarryError> {
-        #[cfg(unix)]
-        {
-            let excluded = identity(&excluded.file)?;
-            let mut current = self.parent.file.try_clone()?;
-            for _ in 0..1024 {
-                let here = identity(&current)?;
-                if here == excluded {
-                    return Err(workspace_error());
-                }
-                let parent = File::from(
-                    rustix::fs::openat(
-                        &current,
-                        "..",
-                        directory_flags(),
-                        rustix::fs::Mode::empty(),
-                    )
-                    .map_err(io::Error::from)?,
-                );
-                if identity(&parent)? == here {
-                    return Ok(());
-                }
-                current = parent;
-            }
-            Err(io::Error::other("The output directory ancestry is too deep to validate.").into())
-        }
-        #[cfg(not(unix))]
-        {
-            if self.parent.path.starts_with(&excluded.path) {
-                Err(workspace_error())
-            } else {
-                Ok(())
-            }
+        if self.parent.is_within(excluded)? {
+            Err(workspace_error())
+        } else {
+            Ok(())
         }
     }
 

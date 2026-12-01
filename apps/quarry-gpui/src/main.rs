@@ -7,6 +7,7 @@ mod operations;
 mod panels;
 mod query_bar;
 mod section_modal;
+mod split_dialog;
 mod whitespace_ui;
 mod workbench;
 mod workflows_ui;
@@ -161,8 +162,8 @@ use menus::{
     OpenKeybindings, OpenSection, OpenUtf8, OpenUtf16Be, OpenUtf16Le, OpenWindows1252,
     PauseResumeIndexing, PinSelectedColumn, PreviousBookmark, PreviousTab, QUARRY_KEY_CONTEXT,
     QuitApp, RedoEdit, ReloadFromDisk, RenameHeader, ReplaceText, SaveAsFile, SaveAsUtf8, SaveFile,
-    ShowAllWhitespace, SortRows, SplitColumn, TemporaryStorage, ThemeCustom, ThemeDark, ThemeLight,
-    ThemeMenuSelection, ThemeOmarchy, ThemeSystem, ToggleBookmark, ToggleBookmarks,
+    ShowAllWhitespace, SortRows, SplitColumn, SplitFile, TemporaryStorage, ThemeCustom, ThemeDark,
+    ThemeLight, ThemeMenuSelection, ThemeOmarchy, ThemeSystem, ToggleBookmark, ToggleBookmarks,
     ToggleCellInspector, ToggleColumns, ToggleFilters, ToggleFocusMode, ToggleLiveWatch,
     ToggleQueryBar, ToggleSemanticTinting, ToggleVimMotions, ToggleWordWrap, UndoEdit,
     UnpinAllColumns, UnpinSelectedColumn, VerifySectionBoundary, apply_keymap_bindings,
@@ -3895,6 +3896,10 @@ impl QuarryWindow {
             }
             CommandId::ReloadFromDisk => self.reload_action(&ReloadFromDisk, window, cx),
             CommandId::DiscardChanges => self.discard_action(&DiscardChanges, window, cx),
+            CommandId::SplitFile => {
+                restore_focus = false;
+                self.split_file_action(&SplitFile, window, cx);
+            }
             CommandId::CombineFiles => {
                 restore_focus = false;
                 self.combine_files_action(&CombineFiles, window, cx);
@@ -5640,6 +5645,27 @@ impl QuarryWindow {
         }
     }
 
+    fn split_file_action(&mut self, _: &SplitFile, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing || self.confirming || !self.command_enabled(CommandId::SplitFile, cx) {
+            return;
+        }
+        let Some(info) = self.snapshot(cx) else {
+            return;
+        };
+        if !self.controller.update(cx, |c, cx| {
+            c.claim_workflow_dialog(WorkflowDialogKind::Split, self.window_id, cx)
+        }) {
+            return;
+        }
+        self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |p, cx| p.close_without_focus_event(cx));
+        self.panels.update(cx, |p, cx| p.close(window, cx));
+        let target = self.dialog_target(info.document_id);
+        let closed = self.workflow_dialog_closed_callback(WorkflowDialogKind::Split, cx);
+        split_dialog::open(target, info, closed, window, cx);
+    }
+
     fn open_combine_dialog_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing || self.confirming {
             return;
@@ -7190,7 +7216,7 @@ impl QuarryWindow {
                     .map(|l| format!("   ·   {l}"))
                     .unwrap_or_default();
                 let join_suffix = if info.join_reserved {
-                    "   ·   Reserved by Join"
+                    "   ·   Reserved for file operation"
                 } else {
                     ""
                 };
@@ -7833,6 +7859,9 @@ impl Render for QuarryWindow {
             .on_action(cx.listener(Self::toggle_query_bar_action))
             .on_action(cx.listener(Self::toggle_cell_inspector_action))
             .on_action(cx.listener(Self::toggle_bookmarks_action))
+            .when(self.command_enabled(CommandId::SplitFile, cx), |el| {
+                el.on_action(cx.listener(Self::split_file_action))
+            })
             .on_action(cx.listener(Self::combine_files_action))
             .on_action(cx.listener(Self::join_files_action))
             .on_action(cx.listener(Self::inspect_file_action))

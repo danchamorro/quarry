@@ -63,6 +63,7 @@ pub enum CommandId {
     Open,
     OpenSection,
     OpenWithEncoding(Encoding),
+    SplitFile,
     CombineFiles,
     JoinFiles,
     CloseTab,
@@ -268,6 +269,7 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         | CommandId::Save
         | CommandId::SaveAs
         | CommandId::SaveAsUtf8
+        | CommandId::SplitFile
         | CommandId::ExportFiltered
         | CommandId::DiscardChanges
         | CommandId::Undo
@@ -411,6 +413,10 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         | CommandId::Quit
         | CommandId::UserGuide
         | CommandId::ReportIssue => true,
+        CommandId::SplitFile => {
+            ctx.write_slot_available
+                && document.is_some_and(|doc| doc.split_file_disabled_reason().is_none())
+        }
         CommandId::CombineFiles => files.combine,
         CommandId::CloseTab
         | CommandId::MoveTabToNewWindow
@@ -516,6 +522,9 @@ pub fn command_disabled_reason(
         {
             "Clear the active filter first"
         }
+        CommandId::SplitFile => doc
+            .split_file_disabled_reason()
+            .unwrap_or("Another file write is in progress"),
         CommandId::Save => "No unsaved changes or save unavailable",
         CommandId::SaveAsUtf8 => "File is already UTF-8 or busy",
         CommandId::ExportFiltered => {

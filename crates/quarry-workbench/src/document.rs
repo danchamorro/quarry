@@ -7611,22 +7611,9 @@ impl Document {
         Ok(())
     }
 
-    pub fn capture_join_document(&mut self, tab_id: u64) -> Result<CapturedDocument, String> {
-        if self.is_section() {
-            return Err(
-                "Open-tab Join is not supported for bounded section tabs yet; save the section as a new file to join it."
-                    .into(),
-            );
-        }
-        if self.session.header_offset_rows() > 0 {
-            return Err(
-                "Open-tab Join is not supported for tabs with frozen header preamble rows yet; reopen with header offset 0 to join it."
-                    .into(),
-            );
-        }
-        self.commit_join_drafts()?;
+    pub(crate) fn reserve_file_input(&self) -> Result<Arc<DocumentLease>, String> {
         if self.has_structural_edits() && self.original_session.is_none() {
-            return Err("The original source cannot be identified. Save a copy and reopen it before joining.".into());
+            return Err("The original source cannot be identified. Save a copy and reopen it before using it in a file operation.".into());
         }
         let generation =
             if self.has_structural_edits() {
@@ -7644,13 +7631,30 @@ impl Document {
             } else {
                 None
             };
-        let probe = DocumentProbe::capture(tab_id, self);
         self.join_reservations
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        let owner = Arc::new(DocumentLease {
+        Ok(Arc::new(DocumentLease {
             counter: Arc::clone(&self.join_reservations),
             generation,
-        });
+        }))
+    }
+
+    pub fn capture_join_document(&mut self, tab_id: u64) -> Result<CapturedDocument, String> {
+        if self.is_section() {
+            return Err(
+                "Open-tab Join is not supported for bounded section tabs yet; save the section as a new file to join it."
+                    .into(),
+            );
+        }
+        if self.session.header_offset_rows() > 0 {
+            return Err(
+                "Open-tab Join is not supported for tabs with frozen header preamble rows yet; reopen with header offset 0 to join it."
+                    .into(),
+            );
+        }
+        self.commit_join_drafts()?;
+        let owner = self.reserve_file_input()?;
+        let probe = DocumentProbe::capture(tab_id, self);
         let source = JoinWorkingSource::capture(
             Arc::clone(&self.session),
             self.original_session.as_ref().unwrap_or(&self.session),

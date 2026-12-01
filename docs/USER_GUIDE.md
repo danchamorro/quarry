@@ -410,6 +410,29 @@ interrupted with Ctrl-C.
 
     quarry convert-utf8 sales.csv.gz --output sales.csv --max-decompressed-bytes 20GB
 
+### Split a file into parts
+
+Open the document and choose **File → Split File…**. To limit each part to a
+fixed number of data rows, enter the count in **Rows per part**.
+To choose the boundaries yourself, bookmark the first data row of each new
+part, then select **Split at bookmarks**. The first part starts at the beginning of
+the data. Quoted fields can span several lines and still count as one row.
+
+Use **Headers** to choose which parts start with the column names. **Every file**
+is the default. **First file only** puts them in part 1. **No headers** starts
+every part with data. If you froze multiple header rows, the choice applies
+to the whole header band. Header rows do not count toward **Rows per part**.
+If the document has neither column names nor a frozen preamble, the field
+shows **No headers**.
+
+To add a footer, enter one record using the document's delimiter and encoding.
+Choose **Check Split** to review the part count and output size, then choose
+**Split** to create the numbered files together in a new folder. With a filter active, the split includes hidden
+rows as well as visible rows. An existing folder is preserved. Each split
+can produce up to 10,000 files. For a speculative section, choose **Data →
+Verify Section Boundary** before splitting so that a part cannot start inside
+a multiline record.
+
 ### Combine files
 
 Use **File → Combine Files…** (also available with no file open) to put the

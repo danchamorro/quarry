@@ -24,6 +24,8 @@ mod sort;
 mod source_stamp;
 mod spill;
 mod splice;
+mod split_file;
+mod split_publish;
 mod storage;
 mod watch;
 
@@ -144,6 +146,10 @@ pub use source_stamp::{
 #[cfg(target_os = "macos")]
 pub use source_stamp::{acquire_macos_install_lock, acquire_macos_install_lock_at};
 pub use splice::{SpliceDiskPreflight, SpliceSaveSummary, SpliceStrategy};
+pub use split_file::{
+    SplitFileHeaders, SplitFileJob, SplitFileMode, SplitFileOptions, SplitFilePlan,
+    SplitFileProgress, SplitFileStaged, SplitFileSummary,
+};
 pub use storage::{
     StorageSpace, available_disk_space, check_storage, default_temp_dir,
     default_temp_dir_for_destination, estimate_duplicate_target_temporary_bytes,
