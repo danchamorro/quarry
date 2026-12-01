@@ -260,6 +260,88 @@ fn cell_editor_is_visible_applies_through_real_ui_and_undo_restores_source(
 }
 
 #[gpui_kit::test]
+fn apply_cell_edit_requires_a_loaded_source_field_in_a_data_row(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("ragged.csv");
+    let mut records = String::from("Report\nname,value\nshort\nempty,\n");
+    for _ in 0..5_000 {
+        records.push_str("full,value\n");
+    }
+    std::fs::write(&source, records).unwrap();
+    let controller = init_test_app(cx);
+    let (handle, view) = open_test_window(cx, &controller);
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |quarry, cx| {
+            quarry.open_paths_direct(
+                vec![source],
+                OpenOptions {
+                    delimiter: Some(b','),
+                    header_mode: HeaderMode::FirstRow,
+                    header_offset_rows: 1,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |quarry, _, cx| {
+        quarry.snapshot(cx).is_some_and(|info| info.index_done)
+            && quarry.table.read(cx).delegate().cell_at(0, 1, cx) == Some((2, 0))
+    });
+    cx.update(|cx| {
+        let window = view.read(cx).window_id;
+        controller.update(cx, |controller, cx| {
+            let id = controller.scheduler().active_document(window).unwrap();
+            let doc = controller.active_document(window).unwrap();
+            assert_eq!(doc.source_cell(2, 0), Some(b"short".as_slice()));
+            assert_eq!(doc.source_cell(2, 1), None);
+            assert_eq!(doc.source_cell(3, 1), Some(b"".as_slice()));
+            assert_eq!(doc.source_cell(5_000, 0), None);
+            let cached_row = doc.viewport_start + doc.visible_rows as u64;
+            assert_eq!(doc.source_cell(cached_row, 0), Some(b"full".as_slice()));
+            let revision = doc.edit_revision;
+            for (row, column, reason) in [
+                (2, 1, "missing field in a ragged row"),
+                (0, 0, "preamble row"),
+                (1, 0, "header row"),
+                (5_000, 0, "row outside the loaded buffer"),
+            ] {
+                assert_eq!(
+                    controller
+                        .apply_cell_edit(window, id, row, column, "edited".into(), cx)
+                        .unwrap_err(),
+                    "This row has no cell in this file column.",
+                    "{reason}"
+                );
+            }
+            let doc = controller.active_document(window).unwrap();
+            assert_eq!(doc.edit_revision, revision);
+            assert!(!doc.is_dirty() && !doc.can_undo());
+            controller
+                .apply_cell_edit(window, id, 3, 1, "filled".into(), cx)
+                .unwrap();
+            controller
+                .apply_cell_edit(window, id, 3, 1, String::new(), cx)
+                .unwrap();
+            assert!(!controller.active_document(window).unwrap().is_dirty());
+            controller
+                .apply_cell_edit(window, id, cached_row, 0, "cached edit".into(), cx)
+                .unwrap();
+            assert_eq!(
+                controller
+                    .active_document(window)
+                    .unwrap()
+                    .effective_cell(cached_row, 0),
+                Some(b"cached edit".as_slice())
+            );
+        });
+    });
+}
+
+#[gpui_kit::test]
 fn horizontal_scroll_supports_pixels_lines_and_shift_wheel(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("wide.csv");

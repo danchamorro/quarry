@@ -14,6 +14,7 @@ pub mod resource_hud;
 pub mod selection;
 pub mod semantic_tint;
 pub mod smart_copy;
+pub mod split_file;
 pub mod storage_prefs;
 pub mod tab;
 pub mod theme;
@@ -150,8 +151,7 @@ pub const SOURCE_CHANGED_NOTICE: &str =
     "The source file changed outside Quarry. Discard changes and reopen it.";
 // Small operations still receive the engine's space check, without another dialog.
 pub const STORAGE_REVIEW_BYTES: u64 = 256 * 1024 * 1024;
-pub const JOIN_INPUT_RESERVED: &str =
-    "This document is being used by Join Files. Reset or close the join before changing it.";
+pub const JOIN_INPUT_RESERVED: &str = "This document is in use by a file operation. Finish or close that operation before changing it.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageSeverity {

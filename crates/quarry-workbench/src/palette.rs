@@ -537,6 +537,14 @@ const PALETTE_COMMANDS: &[PaletteCommand] = &[
         keywords: &["revert", "reset"],
     },
     PaletteCommand {
+        id: CommandId::SplitFile,
+        label: "Split File…",
+        category: "File",
+        shortcut_macos: None,
+        shortcut_other: None,
+        keywords: &["parts", "rows", "bookmarks", "divide"],
+    },
+    PaletteCommand {
         id: CommandId::CombineFiles,
         label: "Combine Files…",
         category: "File",
