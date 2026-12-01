@@ -26,6 +26,7 @@ Usage:
   ./scripts/linux-app.sh package
   ./scripts/linux-app.sh install [--prefix DIR]
   ./scripts/linux-app.sh uninstall [--prefix DIR]
+  ./scripts/linux-app.sh deb [--tag TAG] [--out-dir DIR]
   ./scripts/linux-app.sh release [--tag TAG] [--out-dir DIR]
   ./scripts/linux-app.sh self-test
 EOF
@@ -66,6 +67,53 @@ host_arch_label() {
             fail "unsupported Linux architecture: $machine"
             ;;
     esac
+}
+
+deb_arch_for_label() {
+    case "$1" in
+        x86_64|amd64)
+            printf 'amd64\n'
+            ;;
+        aarch64|arm64)
+            printf 'arm64\n'
+            ;;
+        *)
+            fail "unsupported Debian architecture label: $1"
+            ;;
+    esac
+}
+
+deb_version_from_tag() {
+    local version="$1"
+    local tag="${2:-}"
+    if [[ -z "$tag" ]]; then
+        printf '%s\n' "$version"
+        return 0
+    fi
+    local stripped="${tag#v}"
+    # Debian sorts `~` before the base release (e.g. 0.2.0~beta.8 < 0.2.0).
+    if [[ "$stripped" == *-* ]]; then
+        printf '%s~%s\n' "${stripped%%-*}" "${stripped#*-}"
+    else
+        printf '%s\n' "$stripped"
+    fi
+}
+
+detect_min_glibc() {
+    local bin ver max_ver=""
+    if command -v readelf >/dev/null 2>&1; then
+        max_ver="$(
+            for bin in "$@"; do
+                [[ -f "$bin" ]] || continue
+                readelf -V "$bin" 2>/dev/null || true
+            done | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sed 's/^GLIBC_//' | sort -Vu | tail -n 1 || true
+        )"
+    fi
+    if [[ -n "$max_ver" ]]; then
+        printf '%s\n' "$max_ver"
+    else
+        printf '2.39\n'
+    fi
 }
 
 rust_release_version() {
@@ -183,6 +231,188 @@ PY
     verify_ldd_binary "$dest/bin/quarry"
 }
 
+stage_deb_root() {
+    local deb_root="$1"
+    local bundle_dir="$2"
+    local deb_arch="$3"
+    local deb_version="$4"
+    local min_glibc installed_size
+
+    [[ -x "$bundle_dir/bin/quarry-gpui" ]] || fail "missing staged desktop binary for .deb: $bundle_dir/bin/quarry-gpui"
+    [[ -x "$bundle_dir/bin/quarry" ]] || fail "missing staged CLI binary for .deb: $bundle_dir/bin/quarry"
+    [[ -f "$bundle_dir/share/applications/dev.quarry.gpui.desktop" ]] || fail "missing staged desktop entry for .deb"
+    [[ -f "$bundle_dir/share/icons/hicolor/512x512/apps/dev.quarry.gpui.png" ]] || fail "missing staged icon for .deb"
+    [[ -f "$bundle_dir/share/doc/quarry/THIRD_PARTY_NOTICES.html" ]] || fail "missing staged notices for .deb"
+
+    rm -rf "$deb_root"
+    mkdir -p \
+        "$deb_root/DEBIAN" \
+        "$deb_root/usr/bin" \
+        "$deb_root/usr/share/applications" \
+        "$deb_root/usr/share/icons/hicolor/512x512/apps" \
+        "$deb_root/usr/share/doc/quarry/Rust"
+
+    install -m 755 "$bundle_dir/bin/quarry-gpui" "$deb_root/usr/bin/quarry-gpui"
+    install -m 755 "$bundle_dir/bin/quarry" "$deb_root/usr/bin/quarry"
+    sed \
+        -e 's|^Exec=.*|Exec=/usr/bin/quarry-gpui %F|' \
+        -e 's|^TryExec=.*|TryExec=/usr/bin/quarry-gpui|' \
+        "$bundle_dir/share/applications/dev.quarry.gpui.desktop" \
+        > "$deb_root/usr/share/applications/dev.quarry.gpui.desktop"
+    chmod 644 "$deb_root/usr/share/applications/dev.quarry.gpui.desktop"
+    install -m 644 "$bundle_dir/share/icons/hicolor/512x512/apps/dev.quarry.gpui.png" \
+        "$deb_root/usr/share/icons/hicolor/512x512/apps/dev.quarry.gpui.png"
+    install -m 644 "$bundle_dir/share/doc/quarry/LICENSE-MIT" "$deb_root/usr/share/doc/quarry/LICENSE-MIT"
+    install -m 644 "$bundle_dir/share/doc/quarry/LICENSE-APACHE" "$deb_root/usr/share/doc/quarry/LICENSE-APACHE"
+    install -m 644 "$bundle_dir/share/doc/quarry/THIRD_PARTY_NOTICES.html" "$deb_root/usr/share/doc/quarry/THIRD_PARTY_NOTICES.html"
+    if [[ -f "$bundle_dir/share/doc/quarry/RELEASE_METADATA.json" ]]; then
+        install -m 644 "$bundle_dir/share/doc/quarry/RELEASE_METADATA.json" "$deb_root/usr/share/doc/quarry/RELEASE_METADATA.json"
+    fi
+    for rust_doc in "$bundle_dir/share/doc/quarry/Rust/"*; do
+        [[ -f "$rust_doc" ]] || continue
+        install -m 644 "$rust_doc" "$deb_root/usr/share/doc/quarry/Rust/$(basename "$rust_doc")"
+    done
+
+    cat > "$deb_root/usr/share/doc/quarry/copyright" <<'EOF'
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Quarry
+Source: https://github.com/danchamorro/quarry
+
+Files: *
+License: MIT or Apache-2.0
+ Quarry is dual-licensed under the MIT License or the Apache License,
+ Version 2.0, at your option. Full license texts and audited third-party
+ dependency notices are installed alongside this file in
+ /usr/share/doc/quarry/LICENSE-MIT, /usr/share/doc/quarry/LICENSE-APACHE,
+ /usr/share/doc/quarry/THIRD_PARTY_NOTICES.html, and /usr/share/doc/quarry/Rust/.
+EOF
+    chmod 644 "$deb_root/usr/share/doc/quarry/copyright"
+
+    min_glibc="$(detect_min_glibc "$deb_root/usr/bin/quarry-gpui" "$deb_root/usr/bin/quarry")"
+    installed_size="$(du -sk "$deb_root/usr" | awk '{print $1}')"
+
+    cat > "$deb_root/DEBIAN/control" <<EOF
+Package: quarry
+Version: ${deb_version}
+Section: editors
+Priority: optional
+Architecture: ${deb_arch}
+Installed-Size: ${installed_size}
+Maintainer: Daniel Chamorro <https://github.com/danchamorro/quarry>
+Homepage: https://github.com/danchamorro/quarry
+Depends: libc6 (>= ${min_glibc}), libgcc-s1, libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libfontconfig1, libfreetype6, libxcb1
+Recommends: xdg-desktop-portal, mesa-vulkan-drivers
+Description: GPU-accelerated editor for multi-gigabyte CSV and delimited text files
+ Quarry is a local-first, zero-telemetry desktop application and CLI
+ for browsing, searching, filtering, sorting, splitting, joining, and
+ editing multi-gigabyte CSV, TSV, and delimited text files.
+EOF
+    chmod 644 "$deb_root/DEBIAN/control"
+
+    cat > "$deb_root/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q /usr/share/applications || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+    fi
+fi
+exit 0
+EOF
+    chmod 755 "$deb_root/DEBIAN/postinst"
+
+    cat > "$deb_root/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+exit 0
+EOF
+    chmod 755 "$deb_root/DEBIAN/postrm"
+}
+
+build_deb_package() {
+    local deb_root="$1"
+    local deb_file="$2"
+    command -v dpkg-deb >/dev/null 2>&1 || fail "dpkg-deb is required to build a .deb package"
+    rm -f "$deb_file"
+    dpkg-deb --root-owner-group --build "$deb_root" "$deb_file" >/dev/null
+    local info contents
+    info="$(dpkg-deb --info "$deb_file")"
+    contents="$(dpkg-deb --contents "$deb_file")"
+    printf '%s\n' "$info" | grep -q 'Package: quarry' || fail ".deb metadata missing Package: quarry"
+    printf '%s\n' "$info" | grep -q 'libxkbcommon-x11-0' || fail ".deb metadata missing libxkbcommon-x11-0 dependency"
+    printf '%s\n' "$contents" | grep -q './usr/bin/quarry-gpui' || fail ".deb missing /usr/bin/quarry-gpui"
+    printf '%s\n' "$contents" | grep -q './usr/bin/quarry' || fail ".deb missing /usr/bin/quarry"
+    printf '%s\n' "$contents" | grep -q './usr/share/applications/dev.quarry.gpui.desktop' || fail ".deb missing desktop entry"
+    printf '%s\n' "$contents" | grep -q './usr/share/doc/quarry/THIRD_PARTY_NOTICES.html' || fail ".deb missing third-party notices"
+}
+
+deb_app() {
+    [[ "$(uname -s)" == "Linux" ]] || fail "linux-app.sh deb must run on Linux."
+    command -v dpkg-deb >/dev/null 2>&1 || fail "dpkg-deb not found (install dpkg on Ubuntu/Debian)."
+    local tag="" out_dir=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --tag)
+                [[ $# -ge 2 ]] || fail "--tag requires a value (e.g. v0.2.0-beta.8)"
+                tag="$2"
+                shift 2
+                ;;
+            --out-dir)
+                [[ $# -ge 2 ]] || fail "--out-dir requires a directory path"
+                out_dir="$2"
+                shift 2
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            *)
+                fail "unknown deb argument: $1"
+                ;;
+        esac
+    done
+
+    local target arch deb_arch rust_release version deb_version bin_src_dir deb_name deb_file
+    target="$(host_target)"
+    arch="$(host_arch_label)"
+    deb_arch="$(deb_arch_for_label "$arch")"
+    rust_release="$(rust_release_version)"
+    version="$(app_version)"
+    deb_version="$(deb_version_from_tag "$version" "$tag")"
+
+    "$ROOT/scripts/generate-notices.sh" --check --target "$target" --rust-release "$rust_release"
+    build_release_binaries "$target"
+    bin_src_dir="$BUILD_TARGET_DIR/$target/release"
+
+    if [[ -z "$out_dir" ]]; then
+        out_dir="$ROOT/target/package/linux-$arch"
+    fi
+    mkdir -p "$out_dir"
+    out_dir="$(cd "$out_dir" && pwd)"
+
+    STAGE_DIR="$(mktemp -d "$ROOT/target/.quarry-linux-deb.XXXXXX")"
+    stage_bundle "$STAGE_DIR/bundle" "$target" "$arch" "$bin_src_dir" "$tag"
+    stage_deb_root "$STAGE_DIR/deb-root" "$STAGE_DIR/bundle" "$deb_arch" "$deb_version"
+
+    if [[ -n "$tag" ]]; then
+        deb_name="$APP_NAME-$tag-linux-$arch.deb"
+    else
+        deb_name="quarry_${deb_version}_${deb_arch}.deb"
+    fi
+    deb_file="$out_dir/$deb_name"
+    build_deb_package "$STAGE_DIR/deb-root" "$deb_file"
+    printf 'Packaged Debian Quarry (%s, %s)\n%s\n' "$target" "$(source_status)" "$deb_file"
+}
+
 package_app() {
     [[ "$(uname -s)" == "Linux" ]] || fail "linux-app.sh package must run on Linux."
     local target arch rust_release out_bundle bin_src_dir
@@ -286,11 +516,12 @@ release_app() {
     local bundle_name="$APP_NAME-$tag-linux-$arch"
     local bundle_dir="$STAGE_DIR/$bundle_name"
     local tarball="$out_dir/$bundle_name.tar.gz"
+    local deb_file="$out_dir/$bundle_name.deb"
     local sums_file="$out_dir/SHA256SUMS-linux-$arch.txt"
     local manifest_file="$out_dir/release-manifest-linux-$arch.json"
 
     stage_bundle "$bundle_dir" "$target" "$arch" "$bin_src_dir" "$tag"
-    rm -f "$tarball"
+    rm -f "$tarball" "$deb_file"
     tar -C "$STAGE_DIR" -czf "$tarball" "$bundle_name"
 
     # Verify tarball round-trip extraction, install, CLI execution, and clean uninstall.
@@ -307,16 +538,32 @@ release_app() {
     [[ ! -e "$verify_prefix/bin/quarry-gpui" ]] || fail "uninstall did not remove quarry-gpui"
     [[ ! -e "$verify_prefix/bin/quarry" ]] || fail "uninstall did not remove quarry"
 
-    if command -v sha256sum >/dev/null 2>&1; then
-        (cd "$out_dir" && sha256sum "$(basename "$tarball")" > "$sums_file")
-    else
-        (cd "$out_dir" && shasum -a 256 "$(basename "$tarball")" > "$sums_file")
+    local artifacts=("$tarball")
+    if command -v dpkg-deb >/dev/null 2>&1; then
+        local deb_arch deb_version
+        deb_arch="$(deb_arch_for_label "$arch")"
+        deb_version="$(deb_version_from_tag "$version" "$tag")"
+        stage_deb_root "$STAGE_DIR/deb-root" "$bundle_dir" "$deb_arch" "$deb_version"
+        build_deb_package "$STAGE_DIR/deb-root" "$deb_file"
+        artifacts+=("$deb_file")
     fi
 
-    python3 -B - "$manifest_file" "$tag" "$version" "$revision" "$target" "$arch" "$tarball" <<'PY'
+    local artifact_basenames=()
+    local artifact
+    for artifact in "${artifacts[@]}"; do
+        artifact_basenames+=("$(basename "$artifact")")
+    done
+
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd "$out_dir" && sha256sum "${artifact_basenames[@]}" > "$sums_file")
+    else
+        (cd "$out_dir" && shasum -a 256 "${artifact_basenames[@]}" > "$sums_file")
+    fi
+
+    python3 -B - "$manifest_file" "$tag" "$version" "$revision" "$target" "$arch" "${artifacts[@]}" <<'PY'
 import hashlib, json, pathlib, sys
-manifest_path, tag, version, revision, target, arch, tarball = sys.argv[1:]
-p = pathlib.Path(tarball)
+manifest_path, tag, version, revision, target, arch = sys.argv[1:7]
+artifact_paths = [pathlib.Path(arg) for arg in sys.argv[7:]]
 payload = {
     "tag": tag,
     "version": version,
@@ -329,6 +576,7 @@ payload = {
             "bytes": p.stat().st_size,
             "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
         }
+        for p in artifact_paths
     ],
 }
 text = json.dumps(payload, indent=2) + "\n"
@@ -535,6 +783,27 @@ PY
     "$fail_prefix/share/doc/quarry/uninstall.sh" >/dev/null
     [[ ! -e "$fail_prefix/bin/quarry-gpui" ]] || fail "self-test: uninstall after unlocking failed"
 
+    # 10. Debian (.deb) staging, prerelease version sorting, control metadata, and dpkg-deb build.
+    [[ "$(deb_version_from_tag "0.2.0" "v0.2.0-beta.8")" == "0.2.0~beta.8" ]] \
+        || fail "self-test: unexpected Debian prerelease version"
+    [[ "$(deb_version_from_tag "1.0.0" "v1.0.0")" == "1.0.0" ]] \
+        || fail "self-test: unexpected Debian release version"
+    [[ "$(deb_arch_for_label "x86_64")" == "amd64" ]] || fail "self-test: x86_64 -> amd64 mapping failed"
+    [[ "$(deb_arch_for_label "arm64")" == "arm64" ]] || fail "self-test: arm64 -> arm64 mapping failed"
+
+    local deb_root="$STAGE_DIR/deb-root"
+    stage_deb_root "$deb_root" "$fake_bundle" "amd64" "0.2.0~beta.8"
+    grep -q '^Package: quarry$' "$deb_root/DEBIAN/control" || fail "self-test: .deb control missing Package"
+    grep -q '^Version: 0.2.0~beta.8$' "$deb_root/DEBIAN/control" || fail "self-test: .deb control missing Version"
+    grep -q 'libxkbcommon-x11-0' "$deb_root/DEBIAN/control" || fail "self-test: .deb control missing libxkbcommon-x11-0"
+    grep -q '^Exec=/usr/bin/quarry-gpui %F$' "$deb_root/usr/share/applications/dev.quarry.gpui.desktop" \
+        || fail "self-test: .deb desktop Exec not rewritten to /usr/bin/quarry-gpui"
+    [[ -f "$deb_root/usr/share/doc/quarry/copyright" ]] || fail "self-test: .deb missing copyright file"
+    [[ -x "$deb_root/DEBIAN/postinst" && -x "$deb_root/DEBIAN/postrm" ]] || fail "self-test: .deb maintainer scripts not executable"
+    if command -v dpkg-deb >/dev/null 2>&1; then
+        build_deb_package "$deb_root" "$STAGE_DIR/quarry-selftest.deb"
+    fi
+
     printf 'Linux packaging self-test passed.\n'
 }
 
@@ -550,6 +819,9 @@ main() {
             ;;
         uninstall)
             uninstall_app "$@"
+            ;;
+        deb)
+            deb_app "$@"
             ;;
         release)
             release_app "$@"
