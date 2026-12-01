@@ -3,7 +3,7 @@
 use crate::{Document, DocumentId, DocumentLease, FdBudgetLedger, FdCategory, FdLease};
 use quarry_core::{
     BoundaryTrust, SplitFileHeaders, SplitFileJob, SplitFileMode, SplitFileOptions, SplitFilePlan,
-    SplitFileStaged,
+    SplitFileStaged, SplitFileSummary,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,6 +44,9 @@ impl Document {
             .unwrap_or_else(|| std::ffi::OsStr::new("file"))
             .to_owned();
         name.push("_parts");
+        if quarry_core::validate_split_folder_name(&name).is_err() {
+            return logical.with_file_name("file_parts");
+        }
         logical.with_file_name(name)
     }
 }
@@ -77,7 +80,7 @@ enum Work {
     Planning(SplitFileJob<SplitFilePlan>),
     Ready(Box<SplitFilePlan>),
     Writing(SplitFileJob<SplitFileStaged>),
-    Finishing(JoinHandle<Result<bool, String>>),
+    Finishing(JoinHandle<Result<Option<SplitFileSummary>, String>>),
 }
 
 struct Input {
@@ -295,7 +298,7 @@ impl SplitWorkflow {
                     self.fds = None;
                     return;
                 }
-                Ok(_) => Ok(false),
+                Ok(_) => Ok(None),
                 Err(error) => Err(error.to_string()),
             },
             Work::Writing(job) => match job.wait() {
@@ -307,15 +310,15 @@ impl SplitWorkflow {
                     self.work = Some(Work::Finishing(thread::spawn(move || {
                         let _resources = (input_lease, fds);
                         if publish {
-                            staged.publish().map(|_| true).map_err(|e| e.to_string())
+                            staged.publish().map(Some).map_err(|e| e.to_string())
                         } else {
                             drop(staged);
-                            Ok(false)
+                            Ok(None)
                         }
                     })));
                     return;
                 }
-                Ok(None) => Ok(false),
+                Ok(None) => Ok(None),
                 Err(error) => Err(error.to_string()),
             },
             Work::Finishing(worker) => worker
@@ -325,17 +328,59 @@ impl SplitWorkflow {
         };
         self.input = None;
         self.fds = None;
-        self.error = outcome.is_err() || (matches!(outcome, Ok(false)) && !current);
-        self.finished = matches!(outcome, Ok(true));
+        self.error = outcome.is_err() || (matches!(outcome, Ok(None)) && !current);
+        self.finished = matches!(outcome, Ok(Some(_)));
         self.message = Some(match outcome {
             Err(error) => error,
-            Ok(false) if !current => "The document changed. Check the split again.".into(),
-            Ok(false) => "Split cancelled.".into(),
-            Ok(true) => format!(
-                "Split complete. Parts are in {}.",
-                self.destination.as_ref().unwrap().display()
-            ),
+            Ok(None) if !current => "The document changed. Check the split again.".into(),
+            Ok(None) => "Split cancelled.".into(),
+            Ok(Some(summary)) => match summary.destination {
+                Some(path) => format!("Split complete. Parts are in {}.", path.display()),
+                None => {
+                    "Split complete. The output folder’s location could not be confirmed.".into()
+                }
+            },
         });
         self.cancelled = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finished_split_reports_confirmed_location_or_success_with_unknown_location() {
+        for (destination, expected) in [
+            (
+                Some(PathBuf::from("confirmed/parts")),
+                "Split complete. Parts are in confirmed/parts.",
+            ),
+            (
+                None,
+                "Split complete. The output folder’s location could not be confirmed.",
+            ),
+        ] {
+            let worker = thread::spawn(move || {
+                Ok(Some(SplitFileSummary {
+                    destination,
+                    part_count: 3,
+                    data_rows: 8,
+                    bytes_written: 362,
+                }))
+            });
+            while !worker.is_finished() {
+                thread::yield_now();
+            }
+            let mut split = SplitWorkflow {
+                work: Some(Work::Finishing(worker)),
+                destination: Some(PathBuf::from("stale/parts")),
+                ..Default::default()
+            };
+            split.poll(None);
+            assert!(split.finished);
+            assert!(!split.error);
+            assert_eq!(split.message.as_deref(), Some(expected));
+        }
     }
 }

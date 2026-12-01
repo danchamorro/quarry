@@ -150,6 +150,7 @@ pub use split_file::{
     SplitFileHeaders, SplitFileJob, SplitFileMode, SplitFileOptions, SplitFilePlan,
     SplitFileProgress, SplitFileStaged, SplitFileSummary,
 };
+pub use split_publish::validate_split_folder_name;
 pub use storage::{
     StorageSpace, available_disk_space, check_storage, default_temp_dir,
     default_temp_dir_for_destination, estimate_duplicate_target_temporary_bytes,

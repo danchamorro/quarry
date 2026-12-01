@@ -427,8 +427,10 @@ shows **No headers**.
 
 To add a footer, enter one record using the document's delimiter and encoding.
 Choose **Check Split** to review the part count and output size, then choose
-**Split** to create the numbered files together in a new folder. With a filter active, the split includes hidden
-rows as well as visible rows. An existing folder is preserved. Each split
+**Split** to create the numbered files together in a new folder. Quarry reserves
+folder names beginning with `.quarry-split-` for temporary work. With a filter
+active, the split includes hidden rows as well as visible rows. An existing
+folder is preserved. Each split
 can produce up to 10,000 files. For a speculative section, choose **Data →
 Verify Section Boundary** before splitting so that a part cannot start inside
 a multiline record.

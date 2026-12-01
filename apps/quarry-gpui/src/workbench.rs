@@ -3048,8 +3048,8 @@ impl WorkbenchController {
         };
         let source = doc
             .source_cell(source_row, source_col)
-            .map(ToOwned::to_owned)
-            .unwrap_or_default();
+            .ok_or("This row has no cell in this file column.")?
+            .to_vec();
         doc.begin_cell_edit(source_row, source_col, source)?;
         if let Some(edit) = doc.cell_edit.as_mut() {
             edit.draft = value;

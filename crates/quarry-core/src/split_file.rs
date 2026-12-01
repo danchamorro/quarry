@@ -364,7 +364,8 @@ pub struct SplitFilePlan {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SplitFileSummary {
-    pub destination: PathBuf,
+    /// Verified after publication. None means the split committed but its path could not be confirmed.
+    pub destination: Option<PathBuf>,
     pub part_count: usize,
     pub data_rows: u64,
     pub bytes_written: u64,
@@ -379,8 +380,8 @@ pub struct SplitFileStaged {
 impl SplitFileStaged {
     /// Call after checking the document generation, keeping its read lease through publication.
     /// Dropping this result instead removes all unpublished parts.
-    pub fn publish(self) -> Result<SplitFileSummary, QuarryError> {
-        self.staging.publish(|| self.input.check())?;
+    pub fn publish(mut self) -> Result<SplitFileSummary, QuarryError> {
+        self.summary.destination = self.staging.publish(|| self.input.check())?;
         Ok(self.summary)
     }
 }
@@ -749,7 +750,12 @@ impl SplitFilePlan {
         let requested_parent = output_parent(&destination);
         let parent = Directory::open(requested_parent)
             .map_err(|error| storage_error(requested_parent, error))?;
-        if self.input.original.is_some() || self.input.session.is_compressed() {
+        let uses_working_copy = self
+            .input
+            .original
+            .as_ref()
+            .is_some_and(|(original, _)| original != self.input.session.path());
+        if uses_working_copy || self.input.session.is_compressed() {
             let private = Directory::open(output_parent(self.input.session.path()))?;
             if parent.is_within(&private)? {
                 return Err(QuarryError::InvalidOption(
@@ -800,7 +806,7 @@ impl SplitFilePlan {
             part_count: self.parts.len(),
             data_rows: self.data_rows,
             bytes_written: self.output_bytes,
-            destination,
+            destination: None,
         };
         Ok(SplitFileStaged {
             staging,
@@ -1292,6 +1298,22 @@ mod tests {
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
+    fn split_after_undo_accepts_a_sibling_of_the_active_original() {
+        let root = tempfile::tempdir().unwrap();
+        let data = b"id\n3\n2\n1\n";
+        let original = open(&root.path().join("original.csv"), data, true);
+        let mut plan = build_plan(&original, SplitFileMode::Rows(2), None).unwrap();
+        // Undo restores this session but keeps the original guard for Redo.
+        plan.input.original = Some((original.path().to_owned(), original.source_guard()));
+        let parts = root.path().join("original_parts");
+        write(plan, &parts);
+        assert_eq!(fs::read(parts.join("part-1.csv")).unwrap(), b"id\n3\n2\n");
+        assert_eq!(fs::read(parts.join("part-2.csv")).unwrap(), b"id\n1\n");
+        assert_eq!(fs::read(original.path()).unwrap(), data);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
     fn split_checks_private_ancestry_and_capacity_before_creating_parts() {
         let root = tempfile::tempdir().unwrap();
         let scratch = root.path().join("working");
@@ -1355,6 +1377,32 @@ mod tests {
             matches!(result, Err(QuarryError::Io(e)) if e.raw_os_error() == Some(rustix::io::Errno::NOSPC.raw_os_error()))
         );
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn completion_reports_the_published_location_instead_of_the_staged_display_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = open(&dir.path().join("input"), b"first\nsecond\n", false);
+        let parent = dir.path().join("selected");
+        fs::create_dir(&parent).unwrap();
+        let destination = parent.join("result");
+        let plan = build_plan(&session, SplitFileMode::Rows(1), None).unwrap();
+        let mut staged = plan
+            .start_write(destination.clone())
+            .unwrap()
+            .wait()
+            .unwrap()
+            .unwrap();
+        // Inject an obsolete display location without changing anything on disk. The
+        // final report must come from the successful publication in the pinned parent.
+        staged.summary.destination = Some(dir.path().join("old-selection").join("result"));
+        let summary = staged.publish().unwrap();
+        assert_eq!(summary.destination.as_ref(), Some(&destination));
+        assert_eq!(
+            fs::read(destination.join("part-2.csv")).unwrap(),
+            b"second\n"
+        );
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

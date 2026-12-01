@@ -1,4 +1,4 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{
     ActiveTheme, Disableable, IndexPath, Sizable, WindowExt,
@@ -117,10 +117,7 @@ impl SplitDialog {
         } else {
             std::ffi::OsStr::new(value)
         };
-        if !matches!(Path::new(name).components().next(), Some(Component::Normal(leaf)) if leaf == name)
-        {
-            return Err("Enter a single folder name.".into());
-        }
+        quarry_core::validate_split_folder_name(name).map_err(|error| error.to_string())?;
         Ok(self.parent.join(name))
     }
 

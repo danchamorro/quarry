@@ -48,6 +48,27 @@ fn settle(split: &mut SplitWorkflow, doc: Option<&Document>) {
 }
 
 #[test]
+fn split_suggestion_avoids_the_reserved_namespace_and_preserves_filename_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut doc = open_doc(&root.path().join(".QuArRy-SpLiT-X.csv"));
+    assert_eq!(doc.suggested_split_folder(), root.path().join("file_parts"));
+    for (input, expected) in [
+        (b"ordinary.csv".as_slice(), b"ordinary_parts".as_slice()),
+        (b"raw-\xff.csv", b"raw-\xff_parts"),
+    ] {
+        // A name displayed by the document need not be representable on the test volume.
+        doc.logical_path = root.path().join(OsStr::from_bytes(input));
+        assert_eq!(
+            doc.suggested_split_folder(),
+            root.path().join(OsStr::from_bytes(expected))
+        );
+    }
+}
+
+#[test]
 fn bookmarked_split_preserves_sparse_edits_and_includes_filtered_out_records() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("three.csv");

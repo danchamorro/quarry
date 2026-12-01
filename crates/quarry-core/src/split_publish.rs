@@ -1,8 +1,36 @@
 //! Publish a completed split as one directory, without ever replacing a destination.
 pub(crate) use platform::SplitStaging;
 
+const STAGING_PREFIX: &str = ".quarry-split-";
+static RESERVED_FOLDER_NAME: std::sync::LazyLock<regex::bytes::Regex> =
+    std::sync::LazyLock::new(|| {
+        let pattern = format!(r"(?i)\A{}", regex::escape(STAGING_PREFIX));
+        regex::bytes::Regex::new(&pattern).expect("the fixed staging prefix is a regex literal")
+    });
+
+/// Validate one output directory name before planning or publishing a split.
+/// The staging prefix is reserved even on case-insensitive volumes.
+pub fn validate_split_folder_name(name: &std::ffi::OsStr) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    if std::path::Path::new(name).file_name() != Some(name) || name.as_encoded_bytes().contains(&0)
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Enter a single folder name.",
+        ));
+    }
+    if RESERVED_FOLDER_NAME.is_match(name.as_encoded_bytes()) {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Choose a folder name that does not start with .quarry-split-, which is reserved for split staging.",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod platform {
+    use super::{STAGING_PREFIX, validate_split_folder_name};
     use crate::QuarryError;
     use crate::destination::Directory;
     use crate::storage::output_parent;
@@ -16,6 +44,18 @@ mod platform {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+
+    fn distinct_staging_name(requested: &OsStr, candidate: &str) -> bool {
+        // Case folding and ignored characters vary by volume. Use a different
+        // sequence of ASCII digits so neither rule can alias our staging name
+        // to the destination. The next counter provides another sequence.
+        candidate.bytes().filter(u8::is_ascii_digit).ne(requested
+            .as_encoded_bytes()
+            .iter()
+            .copied()
+            .filter(u8::is_ascii_digit))
+    }
+
     const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
         .union(OFlags::DIRECTORY)
         .union(OFlags::NOFOLLOW)
@@ -170,6 +210,7 @@ mod platform {
         outer: PrivateDirectory,
         parent: Directory,
         destination: PathBuf,
+        initial_parts_path: PathBuf,
         parts: Vec<(OsString, rustix::fs::Dev, u64)>,
     }
 
@@ -181,6 +222,7 @@ mod platform {
                     "Choose a name for the output folder.",
                 )
             })?;
+            validate_split_folder_name(name)?;
             match statat(&parent.file, name, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(_) => {
                     return Err(io::Error::new(
@@ -194,19 +236,24 @@ mod platform {
             let selected_path = parent.current_path()?;
             for _ in 0..100 {
                 let id = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
-                let name = format!(".quarry-split-{}-{id}", std::process::id());
-                let path = selected_path.join(name);
+                let candidate = format!("{STAGING_PREFIX}{}-{id}", std::process::id());
+                if !distinct_staging_name(name, &candidate) {
+                    continue;
+                }
+                let path = selected_path.join(candidate);
                 let outer = match PrivateDirectory::create(&parent.file, &path) {
                     Ok(directory) => directory,
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                     Err(error) => return Err(error),
                 };
-                let contents = PrivateDirectory::create(&outer.file, &path.join("parts"))?;
+                let initial_parts_path = path.join("parts");
+                let contents = PrivateDirectory::create(&outer.file, &initial_parts_path)?;
                 return Ok(Self {
                     contents,
                     outer,
                     parent,
                     destination: destination.to_owned(),
+                    initial_parts_path,
                     parts: Vec::new(),
                 });
             }
@@ -217,6 +264,14 @@ mod platform {
         }
 
         pub(crate) fn create_part(&mut self, filename: &OsStr) -> io::Result<File> {
+            self.create_part_with(filename, |file| rustix::fs::fstat(file))
+        }
+
+        fn create_part_with(
+            &mut self,
+            filename: &OsStr,
+            mut identify: impl FnMut(&File) -> rustix::io::Result<rustix::fs::Stat>,
+        ) -> io::Result<File> {
             if Path::new(filename).file_name() != Some(filename) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -229,16 +284,84 @@ mod platform {
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::RUSR | Mode::WUSR,
             )?);
-            let metadata = rustix::fs::fstat(&file)?;
+            let metadata = identify(&file).map_err(|initial_error| {
+                // Hold the new, empty file open while retrying its identity. Only
+                // unlink its name when that entry still refers to the same inode.
+                let cleanup = identify(&file)
+                    .map_err(io::Error::from)
+                    .and_then(|stat| self.remove_owned_part(filename, stat.st_dev, stat.st_ino));
+                let error = io::Error::from(initial_error);
+                match cleanup {
+                    Ok(()) => error,
+                    Err(cleanup) => {
+                        let folder = self.parent.current_path().map(|p| {
+                            p.join(&self.outer.name).join(&self.contents.name)
+                        }).unwrap_or_else(|_| self.initial_parts_path.clone());
+                        io::Error::new(error.kind(), format!(
+                            "Could not identify a new split part: {error}. An empty part may remain at {}: {cleanup}",
+                            folder.join(filename).display()
+                        ))
+                    }
+                }
+            })?;
             self.parts
                 .push((filename.to_owned(), metadata.st_dev, metadata.st_ino));
             Ok(file)
         }
 
+        fn remove_owned_part(
+            &self,
+            name: &OsStr,
+            dev: rustix::fs::Dev,
+            ino: u64,
+        ) -> io::Result<()> {
+            let entry = match statat(&self.contents.file, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(entry) => entry,
+                Err(rustix::io::Errno::NOENT) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            if (entry.st_dev, entry.st_ino) != (dev, ino) {
+                return Err(changed_staging_entry());
+            }
+            match unlinkat(&self.contents.file, name, AtFlags::empty()) {
+                Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        }
+
         pub(crate) fn publish(
+            self,
+            before_rename: impl FnOnce() -> Result<(), QuarryError>,
+        ) -> Result<Option<PathBuf>, QuarryError> {
+            self.publish_locating(before_rename, |stage| {
+                stage.published_path(&stage.destination)
+            })
+        }
+
+        fn published_path(&self, requested: &Path) -> Option<PathBuf> {
+            let held = rustix::fs::fstat(&self.contents.file).ok()?;
+            let identifies_output = |path: &Path| {
+                statat(rustix::fs::CWD, path, AtFlags::SYMLINK_NOFOLLOW)
+                    .is_ok_and(|named| (named.st_dev, named.st_ino) == (held.st_dev, held.st_ino))
+            };
+            // Keep a selected parent alias if the full path still resolves to the
+            // committed directory. Otherwise locate the parent by its pinned handle.
+            if identifies_output(requested) {
+                return Some(requested.to_owned());
+            }
+            let actual = self
+                .parent
+                .current_path()
+                .ok()?
+                .join(self.destination.file_name()?);
+            identifies_output(&actual).then_some(actual)
+        }
+
+        fn publish_locating(
             mut self,
             before_rename: impl FnOnce() -> Result<(), QuarryError>,
-        ) -> Result<(), QuarryError> {
+            locate: impl FnOnce(&Self) -> Option<PathBuf>,
+        ) -> Result<Option<PathBuf>, QuarryError> {
             rustix::fs::fsync(&self.contents.file).map_err(io::Error::from)?;
             before_rename()?;
             if !self.parent.still_named_by(output_parent(&self.destination))
@@ -266,25 +389,211 @@ mod platform {
             if let Ok(parent) = openat(&self.parent.file, ".", DIRECTORY_FLAGS, Mode::empty()) {
                 let _ = rustix::fs::fsync(parent);
             }
-            Ok(())
+            Ok(locate(&self))
         }
     }
 
     impl Drop for SplitStaging {
         fn drop(&mut self) {
             for (name, dev, ino) in &self.parts {
-                // Use the pinned folder and remove only entries created by this job.
-                let metadata = statat(&self.contents.file, name, AtFlags::SYMLINK_NOFOLLOW);
-                if metadata.is_ok_and(|m| (m.st_dev, m.st_ino) == (*dev, *ino)) {
-                    let _ = unlinkat(&self.contents.file, name, AtFlags::empty());
-                }
+                let _ = self.remove_owned_part(name, *dev, *ino);
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod publication_location_tests {
+        use super::*;
+        use std::fs;
+        use std::io::Write;
+        use std::os::unix::fs::symlink;
+
+        #[test]
+        fn confirmed_alias_and_stale_display_path_resolve_to_the_published_directory() {
+            let root = tempfile::tempdir().unwrap();
+            let selected = root.path().join("selected");
+            fs::create_dir(&selected).unwrap();
+            let alias = root.path().join("alias");
+            symlink(&selected, &alias).unwrap();
+            let destination = alias.join("parts");
+            let stale = root.path().join("unrelated");
+            fs::create_dir(&stale).unwrap();
+            let unrelated = stale.join("parts");
+            fs::create_dir(&unrelated).unwrap();
+
+            let stage = SplitStaging::new(&destination, Directory::open(&alias).unwrap()).unwrap();
+            let path = stage
+                .publish_locating(
+                    || Ok(()),
+                    |stage| {
+                        assert_eq!(
+                            stage.published_path(&destination).as_ref(),
+                            Some(&destination)
+                        );
+                        // An existing folder at a stale display path has a different identity.
+                        stage.published_path(&unrelated)
+                    },
+                )
+                .unwrap();
+            assert_eq!(path, Some(selected.canonicalize().unwrap().join("parts")));
+        }
+
+        #[test]
+        fn location_lookup_failure_after_rename_preserves_committed_success() {
+            let root = tempfile::tempdir().unwrap();
+            let destination = root.path().join("parts");
+            let mut stage =
+                SplitStaging::new(&destination, Directory::open(root.path()).unwrap()).unwrap();
+            let mut file = stage.create_part(OsStr::new("part-1.csv")).unwrap();
+            file.write_all(b"id\n1\n").unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            let location = stage
+                .publish_locating(
+                    || Ok(()),
+                    |_| {
+                        assert_eq!(
+                            fs::read(destination.join("part-1.csv")).unwrap(),
+                            b"id\n1\n"
+                        );
+                        None
+                    },
+                )
+                .unwrap();
+            assert!(location.is_none());
+            assert_eq!(
+                fs::read(destination.join("part-1.csv")).unwrap(),
+                b"id\n1\n"
+            );
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
         }
     }
 
     #[cfg(test)]
     mod private_directory_tests {
         use super::*;
+
+        #[test]
+        fn split_name_unicode_case_equivalent_prefix_is_reserved() {
+            use std::os::unix::ffi::OsStrExt;
+            // Keep the suffix opaque: case equivalence is relevant only to the prefix.
+            let name = [".quarry-ſplit-".as_bytes(), b"sample-\xff"].concat();
+            let error = validate_split_folder_name(OsStr::from_bytes(&name)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(validate_split_folder_name(OsStr::new("ſplit-results")).is_ok());
+        }
+
+        #[test]
+        fn split_name_candidate_differs_before_filesystem_lookup() {
+            let name = OsStr::new("Report 82.16");
+            assert!(!distinct_staging_name(name, ".quarry-split-82-16"));
+            assert!(distinct_staging_name(name, ".quarry-split-82-17"));
+            assert!(distinct_staging_name(
+                OsStr::new("Report"),
+                ".quarry-split-82-16"
+            ));
+        }
+
+        #[test]
+        fn split_review_reserved_output_namespace_is_case_insensitive() {
+            let root = tempfile::tempdir().unwrap();
+            for name in [".quarry-split-example", ".QuArrY-SpLiT-example"] {
+                let stage = SplitStaging::new(
+                    &root.path().join(name),
+                    Directory::open(root.path()).unwrap(),
+                );
+                assert!(
+                    matches!(stage, Err(ref error) if error.kind() == io::ErrorKind::InvalidInput),
+                    "a reserved output name must be rejected before creating a staging directory"
+                );
+                assert!(root.path().read_dir().unwrap().next().is_none());
+            }
+            let stage = SplitStaging::new(
+                &root.path().join(".quarry-splitter-results"),
+                Directory::open(root.path()).unwrap(),
+            )
+            .unwrap();
+            drop(stage);
+            assert!(root.path().read_dir().unwrap().next().is_none());
+        }
+
+        #[test]
+        fn split_review_part_metadata_error_reclaims_identifiable_file() {
+            let root = tempfile::tempdir().unwrap();
+            let mut stage = SplitStaging::new(
+                &root.path().join("output"),
+                Directory::open(root.path()).unwrap(),
+            )
+            .unwrap();
+            let mut first = true;
+            let result = stage.create_part_with(OsStr::new("p1.csv"), |file| {
+                if std::mem::take(&mut first) {
+                    Err(rustix::io::Errno::IO)
+                } else {
+                    rustix::fs::fstat(file)
+                }
+            });
+            assert!(result.is_err());
+            drop(stage);
+            assert!(
+                root.path().read_dir().unwrap().next().is_none(),
+                "failed part creation must reclaim an identifiable empty part and both staging directories"
+            );
+        }
+
+        #[test]
+        fn split_review_unidentified_empty_part_reports_residue_path() {
+            let root = tempfile::tempdir().unwrap();
+            let mut stage = SplitStaging::new(
+                &root.path().join("output"),
+                Directory::open(root.path()).unwrap(),
+            )
+            .unwrap();
+            let name = OsStr::new("p1.csv");
+            let path = stage
+                .parent
+                .current_path()
+                .unwrap()
+                .join(&stage.outer.name)
+                .join(&stage.contents.name)
+                .join(name);
+            let error = stage
+                .create_part_with(name, |_| Err(rustix::io::Errno::IO))
+                .unwrap_err();
+            assert!(
+                error.to_string().contains(&path.display().to_string()),
+                "report where an unidentifiable empty part may remain: {error}"
+            );
+            drop(stage);
+            assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
+        }
+
+        #[test]
+        fn split_review_cleanup_does_not_unlink_a_different_identity() {
+            let root = tempfile::tempdir().unwrap();
+            let mut stage = SplitStaging::new(
+                &root.path().join("output"),
+                Directory::open(root.path()).unwrap(),
+            )
+            .unwrap();
+            let parent = File::open(root.path()).unwrap();
+            let name = OsStr::new("p1.csv");
+            let path = stage.initial_parts_path.join(name);
+            let mut first = true;
+            let error = stage
+                .create_part_with(name, |_| {
+                    if std::mem::take(&mut first) {
+                        Err(rustix::io::Errno::IO)
+                    } else {
+                        // A different, inert inode must never authorize cleanup.
+                        rustix::fs::fstat(&parent)
+                    }
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains(&path.display().to_string()));
+            drop(stage);
+            assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
+        }
 
         #[test]
         fn identification_recovers_from_transient_metadata_failure() {
@@ -387,7 +696,7 @@ mod platform {
         pub(crate) fn publish(
             self,
             _: impl FnOnce() -> Result<(), QuarryError>,
-        ) -> Result<(), QuarryError> {
+        ) -> Result<Option<std::path::PathBuf>, QuarryError> {
             Err(unsupported().into())
         }
     }
