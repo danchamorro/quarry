@@ -126,6 +126,8 @@ jobs:
     environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -210,6 +212,13 @@ jobs:
         run: |
           cargo fetch --locked
           ./scripts/macos-app.sh release --tag "$TAG"
+      - name: Attest macOS release archive build provenance
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            target/release-artifacts/${{ needs.draft-release.outputs.tag }}/Quarry-${{ needs.draft-release.outputs.tag }}-macos-arm64.zip
+            target/release-artifacts/${{ needs.draft-release.outputs.tag }}/Quarry-${{ needs.draft-release.outputs.tag }}-macos-arm64.dmg
       - name: Upload signed macOS artifacts to Draft Release
         if: steps.signing.outputs.enabled == 'true'
         env:
@@ -372,38 +381,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/release-assets" "$RUNNER_TEMP/update-feeds"
           gh release download "$TAG" \
             --pattern "Quarry-${TAG}-macos-arm64.zip" \
+            --pattern "Quarry-${TAG}-macos-arm64.dmg" \
             --pattern "Quarry-${TAG}-linux-x86_64.deb" \
             --pattern "Quarry-${TAG}-linux-arm64.deb" \
             --pattern "Quarry-${TAG}-linux-x86_64.tar.gz" \
             --pattern "Quarry-${TAG}-linux-arm64.tar.gz" \
             --dir "$RUNNER_TEMP/release-assets"
 
-          # Read CFBundleVersion directly from Quarry.app/Contents/Info.plist inside the
-          # published macOS archive and verify it matches the trusted `main` tag commit.
-          BUILD_NUM="$(python3 - "$RUNNER_TEMP/release-assets/Quarry-${TAG}-macos-arm64.zip" "$TAG" "$TAG_COMMIT" <<'PY'
-          import plistlib, sys, zipfile
-          zip_path, expected_tag, expected_commit = sys.argv[1], sys.argv[2], sys.argv[3].lower()
-          with zipfile.ZipFile(zip_path) as zf:
-              plist = plistlib.loads(zf.read("Quarry.app/Contents/Info.plist"))
-          if plist.get("CFBundleIdentifier") != "io.github.danchamorro.quarry":
-              raise SystemExit(f"unexpected CFBundleIdentifier: {plist.get('CFBundleIdentifier')!r}")
-          rel_tag = plist.get("QuarryReleaseTag")
-          if rel_tag != expected_tag:
-              raise SystemExit(f"QuarryReleaseTag mismatch: {rel_tag!r} != {expected_tag!r}")
-          rel_rev = str(plist.get("QuarryGitRevision", "")).strip().lower()
-          if rel_rev != expected_commit:
-              raise SystemExit(f"QuarryGitRevision mismatch: {rel_rev!r} != {expected_commit!r}")
-          if plist.get("QuarrySourceStatus") != "clean":
-              raise SystemExit(f"unexpected QuarrySourceStatus: {plist.get('QuarrySourceStatus')!r}")
-          build = str(plist.get("CFBundleVersion", "")).strip()
-          if not build.isdigit() or int(build) <= 0:
-              raise SystemExit(f"invalid CFBundleVersion: {build!r}")
-          print(build)
-          PY
-          )"
-
-          # Verify GitHub build-provenance attestations for every Linux package before
-          # hashing its bytes directly into the Ed25519-signed manifest.
+          # Verify GitHub build-provenance attestations for every release package
+          # (macOS ZIP/DMG and all Linux packages) against the trusted `main` tag commit
+          # before inspecting Info.plist, hashing bytes, or signing update feeds.
           verify_and_hash() {
             local file="$1"
             local expected_name sha
@@ -452,10 +439,36 @@ jobs:
           ' "$expected_name" "$TAG" "$sha" "$TAG_COMMIT" || return 1
             printf '%s\n' "$sha"
           }
+          verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-macos-arm64.zip" >/dev/null
+          verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-macos-arm64.dmg" >/dev/null
           SHA_X86_DEB="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-x86_64.deb")"
           SHA_ARM_DEB="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-arm64.deb")"
           SHA_X86_TAR="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-x86_64.tar.gz")"
           SHA_ARM_TAR="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-arm64.tar.gz")"
+
+          # Read CFBundleVersion directly from Quarry.app/Contents/Info.plist inside the
+          # provenance-verified macOS archive and confirm it matches the trusted `main` tag commit.
+          BUILD_NUM="$(python3 - "$RUNNER_TEMP/release-assets/Quarry-${TAG}-macos-arm64.zip" "$TAG" "$TAG_COMMIT" <<'PY'
+          import plistlib, sys, zipfile
+          zip_path, expected_tag, expected_commit = sys.argv[1], sys.argv[2], sys.argv[3].lower()
+          with zipfile.ZipFile(zip_path) as zf:
+              plist = plistlib.loads(zf.read("Quarry.app/Contents/Info.plist"))
+          if plist.get("CFBundleIdentifier") != "io.github.danchamorro.quarry":
+              raise SystemExit(f"unexpected CFBundleIdentifier: {plist.get('CFBundleIdentifier')!r}")
+          rel_tag = plist.get("QuarryReleaseTag")
+          if rel_tag != expected_tag:
+              raise SystemExit(f"QuarryReleaseTag mismatch: {rel_tag!r} != {expected_tag!r}")
+          rel_rev = str(plist.get("QuarryGitRevision", "")).strip().lower()
+          if rel_rev != expected_commit:
+              raise SystemExit(f"QuarryGitRevision mismatch: {rel_rev!r} != {expected_commit!r}")
+          if plist.get("QuarrySourceStatus") != "clean":
+              raise SystemExit(f"unexpected QuarrySourceStatus: {plist.get('QuarrySourceStatus')!r}")
+          build = str(plist.get("CFBundleVersion", "")).strip()
+          if not build.isdigit() or int(build) <= 0:
+              raise SystemExit(f"invalid CFBundleVersion: {build!r}")
+          print(build)
+          PY
+          )"
 
           # Fetch existing published feed files strictly; fail on transient/5xx errors so
           # the other channel (stable vs beta) can never be silently dropped or spoofed.
