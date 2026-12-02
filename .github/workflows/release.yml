@@ -305,6 +305,7 @@ jobs:
     concurrency:
       group: update-feeds-production
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
     steps:

@@ -111,6 +111,81 @@ def parse_tag(tag: str) -> tuple[str, bool]:
     return version, is_prerelease
 
 
+def compare_semver(a: str, b: str) -> int:
+    """Compares two canonical SemVer 2.0.0 version strings (without leading 'v')."""
+    ma = TAG_RE.match(f"v{a}")
+    mb = TAG_RE.match(f"v{b}")
+    if not ma or not mb:
+        raise ValueError(f"cannot compare invalid SemVer strings: {a!r}, {b!r}")
+    core_a = tuple(int(p) for p in ma.group(1).split("."))
+    core_b = tuple(int(p) for p in mb.group(1).split("."))
+    if core_a != core_b:
+        return -1 if core_a < core_b else 1
+    pre_a, pre_b = ma.group(2), mb.group(2)
+    if pre_a is None and pre_b is None:
+        return 0
+    if pre_a is None:
+        return 1  # stable > prerelease
+    if pre_b is None:
+        return -1
+    parts_a = pre_a.split(".")
+    parts_b = pre_b.split(".")
+    for pa, pb in zip(parts_a, parts_b):
+        na = pa.isdigit()
+        nb = pb.isdigit()
+        if na and nb:
+            ia, ib = int(pa), int(pb)
+            if ia != ib:
+                return -1 if ia < ib else 1
+        elif na != nb:
+            return -1 if na else 1  # numeric < non-numeric
+        elif pa != pb:
+            return -1 if pa < pb else 1
+    if len(parts_a) != len(parts_b):
+        return -1 if len(parts_a) < len(parts_b) else 1
+    return 0
+
+
+def compare_release_freshness(
+    cand_version: str, cand_build: int, existing_version: str, existing_build: int
+) -> int:
+    cmp_v = compare_semver(cand_version, existing_version)
+    if cmp_v != 0:
+        return cmp_v
+    if cand_build != existing_build:
+        return -1 if cand_build < existing_build else 1
+    return 0
+
+
+def verify_existing_channel_consistency(
+    channel_name: str,
+    manifest_entry: dict | None,
+    appcast_item: dict | None,
+) -> None:
+    if manifest_entry is None and appcast_item is None:
+        return
+    if manifest_entry is None or appcast_item is None:
+        raise ValueError(
+            f"existing latest.json and appcast.xml disagree on presence of {channel_name!r} channel"
+        )
+    if manifest_entry["version"] != appcast_item["version"]:
+        raise ValueError(
+            f"existing latest.json ({manifest_entry['version']!r}) and appcast.xml "
+            f"({appcast_item['version']!r}) disagree on {channel_name!r} version"
+        )
+    if manifest_entry["build"] != appcast_item["build"]:
+        raise ValueError(
+            f"existing latest.json (build {manifest_entry['build']}) and appcast.xml "
+            f"(build {appcast_item['build']}) disagree on {channel_name!r} build"
+        )
+    manifest_zip = manifest_entry.get("assets", {}).get("macos_arm64_zip")
+    if manifest_zip and manifest_zip != appcast_item["enclosure_url"]:
+        raise ValueError(
+            f"existing latest.json ({manifest_zip!r}) and appcast.xml "
+            f"({appcast_item['enclosure_url']!r}) disagree on {channel_name!r} macOS ZIP URL"
+        )
+
+
 def load_private_seed_b64(key_file: str | None, key_env: str | None) -> bytes | None:
     raw = None
     if key_file:
@@ -738,30 +813,61 @@ def main(argv: list[str] | None = None) -> int:
     existing_beta = None
     existing_appcast_by_channel: dict[str, dict] = {}
 
-    if args.existing_manifest:
-        if not args.existing_manifest_sig:
-            raise ValueError("--existing-manifest requires --existing-manifest-sig")
+    existing_flags = [
+        bool(args.existing_manifest),
+        bool(args.existing_manifest_sig),
+        bool(args.existing_appcast),
+    ]
+    if any(existing_flags):
+        if args.allow_empty_existing:
+            raise ValueError(
+                "--allow-empty-existing cannot be combined with --existing-manifest/--existing-manifest-sig/--existing-appcast"
+            )
+        if not all(existing_flags):
+            raise ValueError(
+                "Non-bootstrap publication requires all three of --existing-manifest, "
+                "--existing-manifest-sig, and --existing-appcast together."
+            )
         if not args.verify_public_key:
-            raise ValueError("--existing-manifest requires --verify-public-key")
+            raise ValueError("Existing feed verification requires --verify-public-key")
         existing_stable, existing_beta = load_verified_existing_manifest(
             pathlib.Path(args.existing_manifest),
             pathlib.Path(args.existing_manifest_sig),
             args.verify_public_key,
             allow_loopback_http=args.allow_loopback_http,
         )
-    elif not args.allow_empty_existing:
-        raise ValueError(
-            "Pass --existing-manifest + --existing-manifest-sig (or --allow-empty-existing for initial bootstrap)."
-        )
-
-    if args.existing_appcast:
-        if not args.verify_public_key:
-            raise ValueError("--existing-appcast requires --verify-public-key")
         existing_appcast_by_channel = load_verified_existing_appcast_items(
             pathlib.Path(args.existing_appcast),
             args.verify_public_key,
             allow_loopback_http=args.allow_loopback_http,
         )
+        verify_existing_channel_consistency(
+            "stable", existing_stable, existing_appcast_by_channel.get("stable")
+        )
+        verify_existing_channel_consistency(
+            "beta", existing_beta, existing_appcast_by_channel.get("beta")
+        )
+    elif not args.allow_empty_existing:
+        raise ValueError(
+            "Pass --existing-manifest, --existing-manifest-sig, and --existing-appcast "
+            "(or --allow-empty-existing for initial bootstrap)."
+        )
+
+    channel_key = "beta" if is_prerelease else "stable"
+    existing_same_channel = existing_beta if is_prerelease else existing_stable
+    if existing_same_channel is not None:
+        freshness = compare_release_freshness(
+            version,
+            args.build,
+            existing_same_channel["version"],
+            existing_same_channel["build"],
+        )
+        if freshness < 0:
+            raise ValueError(
+                f"refusing regressive {channel_key} publication: candidate {args.tag} "
+                f"(build {args.build}) is older than existing {existing_same_channel['tag']} "
+                f"(build {existing_same_channel['build']})"
+            )
 
     entry = {
         "version": version,

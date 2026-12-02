@@ -1596,11 +1596,15 @@ impl WorkbenchController {
         self.pending_sparkle_quit_review
     }
 
-    #[cfg(test)]
-    pub fn queue_sparkle_quit_review_for_test(&mut self, cx: &mut Context<Self>) {
+    pub fn rearm_sparkle_quit_review(&mut self, cx: &mut Context<Self>) {
         self.pending_sparkle_quit_review = true;
         self.sparkle_wait_message_shown = false;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn queue_sparkle_quit_review_for_test(&mut self, cx: &mut Context<Self>) {
+        self.rearm_sparkle_quit_review(cx);
     }
 
     pub fn take_update_opt_in_prompt_pending(&mut self) -> bool {

@@ -914,18 +914,28 @@ impl QuarryWindow {
     }
 
     fn sync_from_controller(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (close_windows, (quit_done, quit_for_sparkle), has_sparkle_quit_review) =
+        let (close_windows, (quit_done, quit_for_sparkle), has_sparkle_quit_review, dirty_or_busy) =
             self.controller.update(cx, |controller, _| {
                 (
                     controller.take_pending_close_windows(),
                     controller.take_quit_complete(),
                     controller.has_pending_sparkle_quit_review(),
+                    controller.has_unsaved_or_busy_work(),
                 )
             });
+        updates_ui::AppSparkleHandle::set_has_unsaved_or_busy_work(dirty_or_busy, cx);
         if quit_done {
-            if quit_for_sparkle && updates_ui::AppSparkleHandle::invoke_pending_relaunch_install(cx)
-            {
-                return;
+            if quit_for_sparkle {
+                if updates_ui::AppSparkleHandle::invoke_pending_relaunch_install(cx) {
+                    return;
+                }
+                if dirty_or_busy {
+                    // Never fall back to ordinary quit if dirty/busy work raced in; re-arm review.
+                    self.controller.update(cx, |controller, cx| {
+                        controller.rearm_sparkle_quit_review(cx);
+                    });
+                    return;
+                }
             }
             cx.quit();
             return;

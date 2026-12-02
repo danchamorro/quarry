@@ -219,6 +219,8 @@ class GenerateUpdateFeedsTest(unittest.TestCase):
                         str(out1 / "latest.json"),
                         "--existing-manifest-sig",
                         str(out1 / "latest.json.sig"),
+                        "--existing-appcast",
+                        str(out1 / "appcast.xml"),
                         "--ed-key-file",
                         str(key_file),
                         "--verify-public-key",
@@ -227,6 +229,189 @@ class GenerateUpdateFeedsTest(unittest.TestCase):
                         str(root / "out2"),
                     ]
                 )
+
+    def test_rejects_partial_existing_inputs_mismatched_feeds_and_regressive_republish(self) -> None:
+        seed = bytes(range(30, 62))
+        pub_b64 = derive_ed25519_public_key_b64(seed)
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            key_file = root / "ed.key"
+            key_file.write_text(base64.b64encode(seed).decode("ascii") + "\n", encoding="utf-8")
+            zip_file = root / "fake.zip"
+            zip_file.write_bytes(b"PK\x03\x04payload")
+            out_v110 = root / "out-110"
+            out_v101 = root / "out-101"
+
+            # Publish stable v1.1.0 (build 700)
+            MOD.main(
+                [
+                    "--tag",
+                    "v1.1.0",
+                    "--build",
+                    "700",
+                    "--summary",
+                    "Stable 1.1.0",
+                    "--release-notes-url",
+                    "https://github.com/danchamorro/quarry/releases/tag/v1.1.0",
+                    "--macos-zip-url",
+                    "https://github.com/danchamorro/quarry/releases/download/v1.1.0/Quarry-v1.1.0-macos-arm64.zip",
+                    "--macos-zip-file",
+                    str(zip_file),
+                    "--allow-empty-existing",
+                    "--ed-key-file",
+                    str(key_file),
+                    "--verify-public-key",
+                    pub_b64,
+                    "--out-dir",
+                    str(out_v110),
+                ]
+            )
+            # Also publish an independent signed v1.0.1 (build 650) for mismatch test
+            MOD.main(
+                [
+                    "--tag",
+                    "v1.0.1",
+                    "--build",
+                    "650",
+                    "--summary",
+                    "Stable 1.0.1",
+                    "--release-notes-url",
+                    "https://github.com/danchamorro/quarry/releases/tag/v1.0.1",
+                    "--macos-zip-url",
+                    "https://github.com/danchamorro/quarry/releases/download/v1.0.1/Quarry-v1.0.1-macos-arm64.zip",
+                    "--macos-zip-file",
+                    str(zip_file),
+                    "--allow-empty-existing",
+                    "--ed-key-file",
+                    str(key_file),
+                    "--verify-public-key",
+                    pub_b64,
+                    "--out-dir",
+                    str(out_v101),
+                ]
+            )
+
+            # 1) Omitting --existing-appcast when passing --existing-manifest must fail.
+            with self.assertRaises(ValueError):
+                MOD.main(
+                    [
+                        "--tag",
+                        "v1.2.0-beta.1",
+                        "--build",
+                        "710",
+                        "--summary",
+                        "Beta",
+                        "--release-notes-url",
+                        "https://github.com/danchamorro/quarry/releases/tag/v1.2.0-beta.1",
+                        "--macos-zip-url",
+                        "https://github.com/danchamorro/quarry/releases/download/v1.2.0-beta.1/Quarry-v1.2.0-beta.1-macos-arm64.zip",
+                        "--macos-zip-file",
+                        str(zip_file),
+                        "--existing-manifest",
+                        str(out_v110 / "latest.json"),
+                        "--existing-manifest-sig",
+                        str(out_v110 / "latest.json.sig"),
+                        "--ed-key-file",
+                        str(key_file),
+                        "--verify-public-key",
+                        pub_b64,
+                        "--out-dir",
+                        str(root / "bad-partial"),
+                    ]
+                )
+
+            # 2) Mixed authenticated manifest (1.1.0) + appcast (1.0.1) must fail consistency check.
+            with self.assertRaises(ValueError):
+                MOD.main(
+                    [
+                        "--tag",
+                        "v1.2.0-beta.1",
+                        "--build",
+                        "710",
+                        "--summary",
+                        "Beta",
+                        "--release-notes-url",
+                        "https://github.com/danchamorro/quarry/releases/tag/v1.2.0-beta.1",
+                        "--macos-zip-url",
+                        "https://github.com/danchamorro/quarry/releases/download/v1.2.0-beta.1/Quarry-v1.2.0-beta.1-macos-arm64.zip",
+                        "--macos-zip-file",
+                        str(zip_file),
+                        "--existing-manifest",
+                        str(out_v110 / "latest.json"),
+                        "--existing-manifest-sig",
+                        str(out_v110 / "latest.json.sig"),
+                        "--existing-appcast",
+                        str(out_v101 / "appcast.xml"),
+                        "--ed-key-file",
+                        str(key_file),
+                        "--verify-public-key",
+                        pub_b64,
+                        "--out-dir",
+                        str(root / "bad-mismatch"),
+                    ]
+                )
+
+            # 3) Republishing older stable v1.0.1 over existing v1.1.0 must be rejected.
+            with self.assertRaises(ValueError):
+                MOD.main(
+                    [
+                        "--tag",
+                        "v1.0.1",
+                        "--build",
+                        "650",
+                        "--summary",
+                        "Older stable rerun",
+                        "--release-notes-url",
+                        "https://github.com/danchamorro/quarry/releases/tag/v1.0.1",
+                        "--macos-zip-url",
+                        "https://github.com/danchamorro/quarry/releases/download/v1.0.1/Quarry-v1.0.1-macos-arm64.zip",
+                        "--macos-zip-file",
+                        str(zip_file),
+                        "--existing-manifest",
+                        str(out_v110 / "latest.json"),
+                        "--existing-manifest-sig",
+                        str(out_v110 / "latest.json.sig"),
+                        "--existing-appcast",
+                        str(out_v110 / "appcast.xml"),
+                        "--ed-key-file",
+                        str(key_file),
+                        "--verify-public-key",
+                        pub_b64,
+                        "--out-dir",
+                        str(root / "bad-regressive"),
+                    ]
+                )
+
+            # 4) Exact retry of v1.1.0 (build 700) is allowed.
+            rc = MOD.main(
+                [
+                    "--tag",
+                    "v1.1.0",
+                    "--build",
+                    "700",
+                    "--summary",
+                    "Stable 1.1.0 retry",
+                    "--release-notes-url",
+                    "https://github.com/danchamorro/quarry/releases/tag/v1.1.0",
+                    "--macos-zip-url",
+                    "https://github.com/danchamorro/quarry/releases/download/v1.1.0/Quarry-v1.1.0-macos-arm64.zip",
+                    "--macos-zip-file",
+                    str(zip_file),
+                    "--existing-manifest",
+                    str(out_v110 / "latest.json"),
+                    "--existing-manifest-sig",
+                    str(out_v110 / "latest.json.sig"),
+                    "--existing-appcast",
+                    str(out_v110 / "appcast.xml"),
+                    "--ed-key-file",
+                    str(key_file),
+                    "--verify-public-key",
+                    pub_b64,
+                    "--out-dir",
+                    str(root / "ok-retry"),
+                ]
+            )
+            self.assertEqual(rc, 0)
 
     def test_cryptokit_fallback_never_passes_seed_in_argv(self) -> None:
         seed = bytes(range(20, 52))
