@@ -23,6 +23,14 @@ Quarry opens, searches, filters, cleans, sorts, deduplicates, joins, splices, an
 
 ---
 
+## Demo
+
+*Quarry running natively on Wayland / Hyprland (Omarchy): opening a 3.4 GiB, 10-million-row CSV instantaneously, jumping straight to row 7.5M (`Ctrl+L`), filtering 10M rows with the Query Bar (`/`), inspecting Pretty JSON (`Ctrl+I`), browsing multi-file workflows in the Command Palette (`Ctrl+K`), and syncing Omarchy system themes live without restarting. Current releases also ship signed and notarized Apple Silicon macOS builds (`.dmg` / `.zip`) and Ubuntu/Debian `.deb` packages alongside universal Linux `.tar.gz` bundles.*
+
+https://github.com/user-attachments/assets/573d5306-ead1-4f55-ad62-06525038e089
+
+---
+
 ## Screenshots
 
 ### macOS — Light Theme

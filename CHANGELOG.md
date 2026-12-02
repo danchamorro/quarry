@@ -17,6 +17,7 @@ GitHub pull requests.
 - Added macOS Sparkle 2.10.1 (`MIT`) integration with signed appcasts, archive verification before extraction, embedded release notes, and unsaved-edit relaunch protection that preserves edits across **Keep Editing** and retry. (#265)
 - Added Linux signed-manifest (`latest.json` + `latest.json.sig`) update checks with a non-blocking update banner offering **Download**, **Release Notes**, install-method-specific **Copy Update Command**, and persisted **Dismiss**, without adding HTTP or TLS crates to Quarry. (#265)
 - Added `scripts/generate-update-feeds.py` and automated signed feed publication in `.github/workflows/release.yml`, bundled Sparkle's MIT notice, and refreshed third-party license notices across macOS and Linux targets. (#265)
+- Added a 34-second native 4K 60fps Omarchy Wayland hero demo video to `README.md` showcasing instant 10-million-row CSV opening, `Ctrl+L` row jump, `/` Query Bar filtering, `Ctrl+I` Pretty JSON inspection, `Ctrl+K` Command Palette multi-file workflows, and live Omarchy theme sync. (#269)
 
 ### Changed
 
