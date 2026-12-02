@@ -375,13 +375,13 @@ build_deb_package() {
     local info contents
     info="$(dpkg-deb --info "$deb_file")"
     contents="$(dpkg-deb --contents "$deb_file")"
-    printf '%s\n' "$info" | grep -q "Package: ${DEB_PACKAGE_NAME}" || fail ".deb metadata missing Package: ${DEB_PACKAGE_NAME}"
-    printf '%s\n' "$info" | grep -q 'libxkbcommon-x11-0' || fail ".deb metadata missing libxkbcommon-x11-0 dependency"
-    printf '%s\n' "$contents" | grep -q './usr/bin/quarry-gpui' || fail ".deb missing /usr/bin/quarry-gpui"
-    printf '%s\n' "$contents" | grep -q './usr/bin/quarry' || fail ".deb missing /usr/bin/quarry"
-    printf '%s\n' "$contents" | grep -q './usr/share/applications/dev.quarry.gpui.desktop' || fail ".deb missing desktop entry"
-    printf '%s\n' "$contents" | grep -q "./usr/share/doc/${DEB_PACKAGE_NAME}/THIRD_PARTY_NOTICES.html" || fail ".deb missing third-party notices"
-    printf '%s\n' "$contents" | grep -q "./usr/share/doc/${DEB_PACKAGE_NAME}/copyright" || fail ".deb missing copyright file"
+    grep -q "Package: ${DEB_PACKAGE_NAME}" <<<"$info" || fail ".deb metadata missing Package: ${DEB_PACKAGE_NAME}"
+    grep -q 'libxkbcommon-x11-0' <<<"$info" || fail ".deb metadata missing libxkbcommon-x11-0 dependency"
+    grep -q './usr/bin/quarry-gpui' <<<"$contents" || fail ".deb missing /usr/bin/quarry-gpui"
+    grep -q './usr/bin/quarry' <<<"$contents" || fail ".deb missing /usr/bin/quarry"
+    grep -q './usr/share/applications/dev.quarry.gpui.desktop' <<<"$contents" || fail ".deb missing desktop entry"
+    grep -q "./usr/share/doc/${DEB_PACKAGE_NAME}/THIRD_PARTY_NOTICES.html" <<<"$contents" || fail ".deb missing third-party notices"
+    grep -q "./usr/share/doc/${DEB_PACKAGE_NAME}/copyright" <<<"$contents" || fail ".deb missing copyright file"
 }
 
 deb_app() {
@@ -850,7 +850,9 @@ for rel in ("usr", "usr/bin", "usr/share", "usr/share/applications", f"usr/share
 PY
     if command -v dpkg-deb >/dev/null 2>&1; then
         (umask 077; build_deb_package "$deb_root" "$STAGE_DIR/quarry-selftest.deb")
-        dpkg-deb --contents "$STAGE_DIR/quarry-selftest.deb" | grep -q '^drwxr-xr-x root/root .* \./usr/bin/$' \
+        local deb_contents
+        deb_contents="$(dpkg-deb --contents "$STAGE_DIR/quarry-selftest.deb")"
+        grep -q '^drwxr-xr-x root/root .* \./usr/bin/$' <<<"$deb_contents" \
             || fail "self-test: archived ./usr/bin/ did not have mode drwxr-xr-x under umask 077"
     fi
 
