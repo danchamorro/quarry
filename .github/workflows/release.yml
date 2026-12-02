@@ -175,8 +175,10 @@ jobs:
           # Then verify the quarantined download inside macOS VM 1 before publishing.
           \`\`\`
 
-          To enable automatic CI signing/notarization in the future, add these secrets to the GitHub \`release\` environment:
+          To enable automatic CI signing, notarization, SLSA provenance attestation, and automatic update-feed publication in the future, add these secrets to the GitHub \`release\` environment:
           \`MACOS_DEVELOPER_ID_P12_BASE64\`, \`MACOS_DEVELOPER_ID_P12_PASSWORD\`, \`APPLE_API_KEY_P8_BASE64\`, \`APPLE_API_KEY_ID\`, \`APPLE_API_ISSUER_ID\`.
+
+          Note: In Local Keychain Signing Mode, \`publish-update-feeds\` stays in Manual Update Feed Publish Mode because automatic CI feed signing requires CI-attested macOS archives. After publishing the release, run \`scripts/generate-update-feeds.py\` locally and deploy to Cloudflare Pages (\`quarry-updates\`).
           EOF
           fi
       - name: Import Developer ID certificate and notary key
@@ -340,22 +342,29 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
-      - name: Check update feed signing and Cloudflare secrets
+      - name: Check update feed signing, Cloudflare, and CI macOS signing secrets
         id: feed_secrets
         env:
           SIGN_KEY: ${{ secrets.QUARRY_UPDATE_SIGNING_KEY_B64 }}
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          P12_B64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          P12_PASS: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          KEY_B64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          if [[ -n "$SIGN_KEY" && -n "$CF_TOKEN" && -n "$CF_ACCOUNT" ]]; then
+          if [[ -n "$SIGN_KEY" && -n "$CF_TOKEN" && -n "$CF_ACCOUNT" && -n "$P12_B64" && -n "$P12_PASS" && -n "$KEY_B64" && -n "$KEY_ID" && -n "$ISSUER_ID" ]]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-          ### Manual Update Feed Publish Mode (CI Secrets Not Configured)
+          ### Manual Update Feed Publish Mode
 
-          Release \`${TAG}\` is published. To sign and publish \`appcast.xml\`, \`latest.json\`, and \`latest.json.sig\` to \`https://updates.quarrycsv.com/\`, configure \`QUARRY_UPDATE_SIGNING_KEY_B64\`, \`CLOUDFLARE_API_TOKEN\`, and \`CLOUDFLARE_ACCOUNT_ID\` in the GitHub \`release\` environment or run \`scripts/generate-update-feeds.py\` locally.
+          Release \`${TAG}\` is published. Automatic CI update-feed signing requires both update-feed secrets (\`QUARRY_UPDATE_SIGNING_KEY_B64\`, \`CLOUDFLARE_API_TOKEN\`, \`CLOUDFLARE_ACCOUNT_ID\`) and CI macOS signing secrets (\`MACOS_DEVELOPER_ID_P12_BASE64\`, \`MACOS_DEVELOPER_ID_P12_PASSWORD\`, \`APPLE_API_KEY_P8_BASE64\`, \`APPLE_API_KEY_ID\`, \`APPLE_API_ISSUER_ID\`) so every macOS and Linux archive carries a GitHub SLSA provenance attestation before signing.
+
+          When using Local Keychain Signing Mode, run \`scripts/generate-update-feeds.py\` locally and deploy the output directory to Cloudflare Pages (\`npx --yes wrangler@4 pages deploy <out-dir> --project-name quarry-updates --branch main\`).
           EOF
           fi
       - name: Download published release assets, verify provenance, and build signed feeds
