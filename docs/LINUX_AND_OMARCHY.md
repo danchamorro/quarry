@@ -20,12 +20,12 @@ Quarry runs natively on Linux (`x86_64` and `arm64`) and [Omarchy](https://omarc
 
 Choose the tarball matching the output of `uname -m`. Pick `x86_64` for an x86-64 desktop or `arm64` for an `aarch64` machine.
 
-1. Download the tarball and its matching `SHA256SUMS-linux-*.txt` from the [beta.7 release](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.7).
+1. Download the tarball and its matching `SHA256SUMS-linux-*.txt` from the [beta.8 release](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8).
 2. From the directory containing the downloaded files, verify the checksum and run the included user installer:
 
 ```bash
 ARCH="x86_64" # or "arm64"
-TAG="v0.2.0-beta.7" # set to the downloaded release tag
+TAG="v0.2.0-beta.8" # set to the downloaded release tag
 ARCHIVE="Quarry-${TAG}-linux-${ARCH}.tar.gz"
 awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
   tar -xzf "$ARCHIVE" &&
@@ -53,15 +53,20 @@ sudo /usr/local/share/doc/quarry/uninstall.sh
 
 ### Debian & Ubuntu `.deb` Packages
 
-The Linux release workflow also builds native `.deb` packages (`Quarry-<tag>-linux-x86_64.deb` and `Quarry-<tag>-linux-arm64.deb`) declaring all required runtime dependencies—including `libxkbcommon-x11-0`, Wayland, Vulkan, Fontconfig, FreeType, and XCB—so `apt` resolves them automatically with no manual `ldd` step:
+Official Linux releases starting with [v0.2.0-beta.8](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8) ship native `.deb` packages (`Quarry-v0.2.0-beta.8-linux-x86_64.deb` and `Quarry-v0.2.0-beta.8-linux-arm64.deb`) under package name `quarry-editor`, declaring all required runtime dependencies—including `libxkbcommon-x11-0`, Wayland, Vulkan, Fontconfig, FreeType, and XCB—so `apt` resolves them automatically with no manual `ldd` step:
 
 ```bash
-# Install a downloaded .deb package (set ARCH and TAG to match the downloaded file):
+# Verify and install a downloaded .deb package (set ARCH and TAG to match the downloaded file):
 ARCH="x86_64" # or "arm64"
 TAG="v0.2.0-beta.8"
-sudo apt-get install -y "./Quarry-${TAG}-linux-${ARCH}.deb"
+DEB="Quarry-${TAG}-linux-${ARCH}.deb"
+awk -v file="$DEB" 'substr($0, 67) == file' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
+  sudo apt-get install -y "./${DEB}"
+```
 
-# Remove cleanly (keeping ~/.config/quarry):
+To remove the Debian/Ubuntu package cleanly (keeping `~/.config/quarry`):
+
+```bash
 sudo apt-get remove quarry-editor
 ```
 

@@ -44,11 +44,11 @@ Quarry opens, searches, filters, cleans, sorts, deduplicates, joins, splices, an
 
 ## Download & Install
 
-Prebuilt releases for **macOS (Apple Silicon)** and **Linux / Omarchy (`x86_64` & `arm64`)** are available on [GitHub Releases](https://github.com/danchamorro/quarry/releases) (latest: **[v0.2.0-beta.7](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.7)**)—no Rust toolchain required. Save open work and quit Quarry before updating an existing installation.
+Prebuilt releases for **macOS (Apple Silicon)** and **Linux / Ubuntu / Omarchy (`x86_64` & `arm64`)** are available on [GitHub Releases](https://github.com/danchamorro/quarry/releases) (latest: **[v0.2.0-beta.8](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8)**)—no Rust toolchain required. Save open work and quit Quarry before updating an existing installation.
 
 ### macOS (Apple Silicon)
 
-1. Download **`Quarry-v0.2.0-beta.7-macos-arm64.dmg`** (or `.zip`) from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.7).
+1. Download **`Quarry-v0.2.0-beta.8-macos-arm64.dmg`** (or `.zip`) from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8).
 2. Open the `.dmg` and drag **Quarry** into **Applications** (or if you downloaded the `.zip`, extract it and move `Quarry.app` into **Applications**).
 3. Launch **Quarry**—official releases are Developer ID signed, Apple-notarized, and stapled.
 
@@ -62,12 +62,27 @@ Use `\.zip$` for the ZIP archive, and continue when the downloaded filename is r
 
 ### Linux, Ubuntu & Omarchy (`x86_64` & `arm64`)
 
-1. Download **`Quarry-v0.2.0-beta.7-linux-x86_64.tar.gz`** (most desktops/laptops) or **`Quarry-v0.2.0-beta.7-linux-arm64.tar.gz`** along with its matching `SHA256SUMS-linux-*.txt` from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.7).
+**Ubuntu 24.04 LTS+ & Debian (`.deb` package, glibc 2.39+):**
+
+Download **`Quarry-v0.2.0-beta.8-linux-x86_64.deb`** (most desktops/laptops) or **`Quarry-v0.2.0-beta.8-linux-arm64.deb`** along with its matching `SHA256SUMS-linux-*.txt` from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8), then verify and install (`apt` resolves `libxkbcommon-x11-0` and all runtime libraries automatically):
+
+```bash
+ARCH="x86_64" # or "arm64"
+DEB="Quarry-v0.2.0-beta.8-linux-${ARCH}.deb"
+awk -v file="$DEB" 'substr($0, 67) == file' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
+  sudo apt-get install -y "./${DEB}"
+```
+
+Remove cleanly at any time (keeping `~/.config/quarry`) with `sudo apt-get remove quarry-editor`.
+
+**Universal Linux & Omarchy (`.tar.gz` user install):**
+
+1. Download **`Quarry-v0.2.0-beta.8-linux-x86_64.tar.gz`** or **`Quarry-v0.2.0-beta.8-linux-arm64.tar.gz`** along with its matching `SHA256SUMS-linux-*.txt` from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8).
 2. From the directory containing the downloaded files, verify, extract, and run the included user installer:
 
 ```bash
 ARCH="x86_64" # or "arm64"
-ARCHIVE="Quarry-v0.2.0-beta.7-linux-${ARCH}.tar.gz"
+ARCHIVE="Quarry-v0.2.0-beta.8-linux-${ARCH}.tar.gz"
 awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
   tar -xzf "$ARCHIVE" &&
   cd "${ARCHIVE%.tar.gz}" &&
@@ -76,7 +91,7 @@ awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.
 
 This installs the GPU-rendered desktop app (`~/.local/bin/quarry-gpui`), the headless CLI (`~/.local/bin/quarry`), an XDG launcher entry (**Quarry** in GNOME Overview, Omarchy's app launcher / Walker, and *"Open With"* for `.csv`/`.tsv`), the app icon, and third-party notices into `~/.local/bin` and `${XDG_DATA_HOME:-~/.local/share}` without needing `sudo` once runtime libraries are present. On a stock **Ubuntu** desktop (24.04 LTS+), `./install.sh` checks required shared libraries before copying files and stops with a `sudo apt-get install -y` command (including `libxkbcommon-x11-0`) if any are missing. On Omarchy, choose **View → Theme → Omarchy** to follow your active theme live. To uninstall cleanly (keeping `~/.config/quarry`), run `"${XDG_DATA_HOME:-$HOME/.local/share}/doc/quarry/uninstall.sh"`.
 
-See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for Debian/Ubuntu `.deb` packaging (`./scripts/linux-app.sh deb`), GNOME Wayland and Hyprland notes, theme sync, system-wide `--prefix /usr/local` installs, and AT-SPI accessibility, or jump to [Build from Source](#build-from-source) below.
+See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for GNOME Wayland and Hyprland notes, local `.deb` builds (`./scripts/linux-app.sh deb`), theme sync, system-wide `--prefix /usr/local` installs, and AT-SPI accessibility, or jump to [Build from Source](#build-from-source) below.
 
 ---
 
@@ -92,7 +107,7 @@ See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for Debian/Ubuntu `.d
 
 | Area | Capabilities on `main` |
 |---|---|
-| **Desktop & Platforms** | Native GPU-rendered Rust app (`apps/quarry-gpui`) for **macOS** and **Linux / Omarchy** (native Wayland / Hyprland, crisp fractional scaling, XDG portals, AccessKit accessibility on macOS and Linux AT-SPI). |
+| **Desktop & Platforms** | Native GPU-rendered Rust app (`apps/quarry-gpui`) for **macOS** and **Linux / Ubuntu / Omarchy** (native Wayland on GNOME, Hyprland, and KDE with adaptive client-side window controls on floating Wayland desktops, crisp fractional scaling, XDG portals, AccessKit accessibility on macOS and Linux AT-SPI). |
 | **Themes, Grid & Typography** | Built-in **Light**, WCAG AA **Dark**, **System**, hardened live **Omarchy** theme sync, and local **Custom TOML Themes** (`View → Theme → Custom Themes…`, validated against WCAG AA `>= 4.5:1`). Full horizontal/vertical grid lines, left-pinned columns (up to 8), frozen multi-row header bands (up to 16), opt-in **Semantic Value Tinting**, **Focus Mode** (`>= 95%` data viewport), right-aligned OpenType `tnum` tabular numeric columns, adaptive word wrap, and `Show All Whitespace` inspection. |
 | **Multi-Window & Scale** | Single-process multi-window workbench supporting **up to 200 open tabs** with automatic idle-tab dormancy (preserving edits on dirty tabs under explicit overlay/scratch caps) and an internal `< 128` open-file-descriptor reservation budget. |
 | **Engine & Indexing** | Parallel positional `pread`/`seek_read` I/O (no `mmap` on user source files, preventing `SIGBUS` on external truncation), 64-byte SIMD (Apple Silicon NEON / x86_64 AVX2) structural indexing, and an optional privacy-preserving **persistent sidecar index cache** (owner-only `0700`/`0600`, stores file identity metadata, offsets, and hashes—never filenames or cell text). |
@@ -102,9 +117,9 @@ See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for Debian/Ubuntu `.d
 | **Editing & Safety** | Direct cell editing (including multiline values), header renaming, **Undo / Redo**, atomic **Save / Save As / Save As UTF-8**, **Discard Changes**, source-modification conflict detection, and **Inspect File & Recovery…** for broken or malformed records. |
 | **Search, Query Bar & Filtering** | Inline **Query Bar** (`Cmd/Ctrl+Shift+F`, `/` Quick Filter) with SQL-like `AND` / `OR` expressions, ranges, and bounded opt-in regular expressions synced two-way with the **Filters** popover (plus CLI `quarry filter` / `quarry export --where`); overlay-aware literal **Find**, **Replace in Cell**, and **Replace All** (plus CLI `quarry search --regex`), exact arbitrary-precision decimal numeric rules, and **Export Filtered…**. |
 | **Out-of-Core Transforms** | Adaptive **300 MB** in-RAM fast path with automatic bounded out-of-core disk spilling and a persisted scratch directory (`File → Temporary Storage…`). Stable multi-column **Sort** (1–16 levels: Text, exact Number, Natural, Date / time, Character count, Word count, Shuffle, Reverse), **Find & Remove Duplicates** (selected columns or whole rows), **Clean Selected Columns** (Trim, Collapse spaces, Uppercase, Lowercase, Fill empty), **Split**, **Combine**, **Move**, **Insert**, and **Delete** rows or columns. |
-| **Multi-File & Formats** | **Combine Files…** (exact-schema streaming append), **Join Files…** (Inner, Left, Right, Full with preview and partitioned multi-threaded hash-join + sort-merge skew fallback), direct read-only **`.csv.gz`** reading, and **UTF-8**, **UTF-16 LE/BE**, **Windows-1252**, and **ISO-8859-1** encodings. |
+| **Multi-File & Formats** | **Split File…** (`File → Split File…`, split by row count or bookmarks with part preview, header modes, and optional footer), **Combine Files…** (exact-schema streaming append), **Join Files…** (Inner, Left, Right, Full with searchable column pickers, compound keys, preview, and partitioned multi-threaded hash-join + sort-merge skew fallback), direct read-only **`.csv.gz`** reading, and **UTF-8**, **UTF-16 LE/BE**, **Windows-1252**, and **ISO-8859-1** encodings. |
 
-> **Note:** All capabilities listed above are included in **[v0.2.0-beta.7](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.7)**. See the [User Guide](docs/USER_GUIDE.md) for usage details.
+> **Note:** All capabilities listed above are included in **[v0.2.0-beta.8](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8)**. See the [User Guide](docs/USER_GUIDE.md) for usage details.
 
 ---
 
