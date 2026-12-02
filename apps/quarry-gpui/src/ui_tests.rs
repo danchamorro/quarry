@@ -9571,6 +9571,10 @@ async fn in_app_updates_banner_renders_hides_in_focus_mode_and_persists_dismissa
                 ),
                 ..Default::default()
             },
+            asset_sha256: quarry_workbench::ReleaseAssetDigests {
+                linux_arm64_deb: Some("a".repeat(64)),
+                ..Default::default()
+            },
         }),
     };
 
@@ -9599,7 +9603,10 @@ async fn in_app_updates_banner_renders_hides_in_focus_mode_and_persists_dismissa
             .unwrap_or_default();
         assert_eq!(
             clip,
-            "sudo apt-get install ./Quarry-v0.2.0-beta.9-linux-arm64.deb"
+            format!(
+                "printf '%s  %s\\n' '{}' 'Quarry-v0.2.0-beta.9-linux-arm64.deb' | sha256sum -c - && sudo apt-get install ./Quarry-v0.2.0-beta.9-linux-arm64.deb",
+                "a".repeat(64)
+            )
         );
         window.click("update-banner-dismiss", cx);
         window.render_frame(cx);

@@ -840,11 +840,24 @@ pub struct ReleaseChannelEntry {
     pub summary: String,
     #[serde(default)]
     pub assets: ReleaseAssets,
+    #[serde(default)]
+    pub asset_sha256: ReleaseAssetDigests,
 }
 
 /// Verified download URLs for a release.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseAssets {
+    pub linux_x86_64_deb: Option<String>,
+    pub linux_arm64_deb: Option<String>,
+    pub linux_x86_64_tar: Option<String>,
+    pub linux_arm64_tar: Option<String>,
+    pub macos_arm64_dmg: Option<String>,
+    pub macos_arm64_zip: Option<String>,
+}
+
+/// Lowercase 64-hex SHA-256 digests bound into the Ed25519-signed manifest for each release asset.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseAssetDigests {
     pub linux_x86_64_deb: Option<String>,
     pub linux_arm64_deb: Option<String>,
     pub linux_x86_64_tar: Option<String>,
@@ -896,8 +909,32 @@ impl AvailableUpdate {
         asset.unwrap_or(&self.entry.release_notes_url)
     }
 
-    /// Returns a copyable install/upgrade hint tailored to how Quarry was installed on Linux,
-    /// constructed exclusively from the canonically validated `AppVersion` and allowlisted arch.
+    /// Returns the signed SHA-256 digest matching the user's Linux artifact, if present.
+    pub fn primary_asset_sha256(&self, ctx: &InstallContext) -> Option<&str> {
+        let arch = ctx.arch.as_str();
+        match (ctx.install_method, arch) {
+            (InstallMethod::LinuxDeb, "x86_64") => {
+                self.entry.asset_sha256.linux_x86_64_deb.as_deref()
+            }
+            (InstallMethod::LinuxDeb, "arm64") => {
+                self.entry.asset_sha256.linux_arm64_deb.as_deref()
+            }
+            (InstallMethod::LinuxTarball, "x86_64") => {
+                self.entry.asset_sha256.linux_x86_64_tar.as_deref()
+            }
+            (InstallMethod::LinuxTarball, "arm64") => {
+                self.entry.asset_sha256.linux_arm64_tar.as_deref()
+            }
+            (InstallMethod::MacOsSparkleBundle | InstallMethod::MacOsUnpackaged, "arm64") => {
+                self.entry.asset_sha256.macos_arm64_dmg.as_deref()
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns a copyable install/upgrade command tailored to how Quarry was installed on Linux,
+    /// constructed exclusively from the canonically validated `AppVersion`, allowlisted arch, and
+    /// Ed25519-signed SHA-256 digest so downloaded files are verified before installing.
     pub fn recommended_command(&self, ctx: &InstallContext) -> Option<String> {
         let tag = self.version.display_tag();
         let arch = match ctx.arch.as_str() {
@@ -906,13 +943,25 @@ impl AvailableUpdate {
             _ => return None,
         };
         match ctx.install_method {
-            InstallMethod::LinuxDeb => Some(format!(
-                "sudo apt-get install ./Quarry-{tag}-linux-{arch}.deb"
-            )),
+            InstallMethod::LinuxDeb => {
+                let sha = self
+                    .primary_asset_sha256(ctx)
+                    .filter(|s| is_valid_sha256(s))?;
+                let file = format!("Quarry-{tag}-linux-{arch}.deb");
+                Some(format!(
+                    "printf '%s  %s\\n' '{sha}' '{file}' | sha256sum -c - && sudo apt-get install ./{file}"
+                ))
+            }
             InstallMethod::LinuxArchPackage => Some("yay -Syu quarry-bin".to_string()),
-            InstallMethod::LinuxTarball => Some(format!(
-                "tar -xzf Quarry-{tag}-linux-{arch}.tar.gz && cd Quarry-{tag}-linux-{arch} && ./install.sh"
-            )),
+            InstallMethod::LinuxTarball => {
+                let sha = self
+                    .primary_asset_sha256(ctx)
+                    .filter(|s| is_valid_sha256(s))?;
+                let file = format!("Quarry-{tag}-linux-{arch}.tar.gz");
+                Some(format!(
+                    "printf '%s  %s\\n' '{sha}' '{file}' | sha256sum -c - && tar -xzf {file} && cd Quarry-{tag}-linux-{arch} && ./install.sh"
+                ))
+            }
             _ => None,
         }
     }
@@ -1148,6 +1197,10 @@ pub fn verify_and_parse_manifest(
     Ok(manifest)
 }
 
+fn is_valid_sha256(hex: &str) -> bool {
+    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn validate_channel_entry(
     entry: &ReleaseChannelEntry,
     expected_prerelease: bool,
@@ -1187,6 +1240,51 @@ fn validate_channel_entry(
     .flatten()
     {
         validate_release_url(asset_url)?;
+    }
+    for (name, url, digest) in [
+        (
+            "linux_x86_64_deb",
+            entry.assets.linux_x86_64_deb.as_deref(),
+            entry.asset_sha256.linux_x86_64_deb.as_deref(),
+        ),
+        (
+            "linux_arm64_deb",
+            entry.assets.linux_arm64_deb.as_deref(),
+            entry.asset_sha256.linux_arm64_deb.as_deref(),
+        ),
+        (
+            "linux_x86_64_tar",
+            entry.assets.linux_x86_64_tar.as_deref(),
+            entry.asset_sha256.linux_x86_64_tar.as_deref(),
+        ),
+        (
+            "linux_arm64_tar",
+            entry.assets.linux_arm64_tar.as_deref(),
+            entry.asset_sha256.linux_arm64_tar.as_deref(),
+        ),
+    ] {
+        if url.is_some() && digest.is_none() {
+            return Err(UpdateCheckError::InvalidManifest(format!(
+                "missing signed SHA-256 digest for {name}"
+            )));
+        }
+    }
+    for digest in [
+        entry.asset_sha256.linux_x86_64_deb.as_deref(),
+        entry.asset_sha256.linux_arm64_deb.as_deref(),
+        entry.asset_sha256.linux_x86_64_tar.as_deref(),
+        entry.asset_sha256.linux_arm64_tar.as_deref(),
+        entry.asset_sha256.macos_arm64_dmg.as_deref(),
+        entry.asset_sha256.macos_arm64_zip.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !is_valid_sha256(digest) {
+            return Err(UpdateCheckError::InvalidManifest(format!(
+                "invalid SHA-256 digest {digest:?}"
+            )));
+        }
     }
     Ok(())
 }
@@ -1501,6 +1599,14 @@ mod tests {
                         "https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-macos-arm64.zip".into(),
                     ),
                 },
+                asset_sha256: ReleaseAssetDigests {
+                    linux_x86_64_deb: Some("1".repeat(64)),
+                    linux_arm64_deb: Some("2".repeat(64)),
+                    linux_x86_64_tar: Some("3".repeat(64)),
+                    linux_arm64_tar: Some("4".repeat(64)),
+                    macos_arm64_dmg: Some("5".repeat(64)),
+                    macos_arm64_zip: Some("6".repeat(64)),
+                },
             }),
         })
         .unwrap()
@@ -1582,6 +1688,7 @@ mod tests {
                 release_notes_url: "https://evil.example.com/quarry".into(),
                 summary: "Bad link".into(),
                 assets: ReleaseAssets::default(),
+                asset_sha256: ReleaseAssetDigests::default(),
             }),
             beta: None,
         })
@@ -1590,6 +1697,38 @@ mod tests {
         assert!(matches!(
             verify_and_parse_manifest(&evil_manifest, &sig_b64, &pub_b64),
             Err(UpdateCheckError::InvalidUrl(_))
+        ));
+    }
+
+    #[test]
+    fn verify_manifest_requires_sha256_digests_for_linux_assets() {
+        let (signing, pub_b64) = test_keypair();
+        let missing_sha = serde_json::to_vec(&UpdateManifest {
+            schema_version: 1,
+            generated_at: "2026-12-02T02:00:00Z".into(),
+            stable: None,
+            beta: Some(ReleaseChannelEntry {
+                version: "0.2.0-beta.9".into(),
+                tag: "v0.2.0-beta.9".into(),
+                build: Some(520),
+                published_at: "2026-12-02T02:00:00Z".into(),
+                release_notes_url:
+                    "https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9".into(),
+                summary: "Missing digest".into(),
+                assets: ReleaseAssets {
+                    linux_arm64_deb: Some(
+                        "https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.deb".into(),
+                    ),
+                    ..Default::default()
+                },
+                asset_sha256: ReleaseAssetDigests::default(),
+            }),
+        })
+        .unwrap();
+        let sig_b64 = BASE64_STANDARD.encode(signing.sign(&missing_sha).to_bytes());
+        assert!(matches!(
+            verify_and_parse_manifest(&missing_sha, &sig_b64, &pub_b64),
+            Err(UpdateCheckError::InvalidManifest(_))
         ));
     }
 
@@ -1607,6 +1746,7 @@ mod tests {
                     .into(),
                 summary: "Stable release".into(),
                 assets: ReleaseAssets::default(),
+                asset_sha256: ReleaseAssetDigests::default(),
             }),
             beta: Some(ReleaseChannelEntry {
                 version: "0.3.0-beta.1".into(),
@@ -1617,6 +1757,7 @@ mod tests {
                     "https://github.com/danchamorro/quarry/releases/tag/v0.3.0-beta.1".into(),
                 summary: "Next beta".into(),
                 assets: ReleaseAssets::default(),
+                asset_sha256: ReleaseAssetDigests::default(),
             }),
         };
 

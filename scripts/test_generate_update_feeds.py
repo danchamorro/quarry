@@ -73,6 +73,11 @@ class GenerateUpdateFeedsTest(unittest.TestCase):
             out1 = root / "feeds-stable"
             out2 = root / "feeds-both"
 
+            sums_v1 = root / "SHA256SUMS-linux-x86_64.txt"
+            sums_v1.write_text(
+                f"{'a' * 64}  Quarry-v1.0.0-linux-x86_64.deb\n", encoding="utf-8"
+            )
+
             # 1) Initial bootstrap publication of stable v1.0.0.
             rc = MOD.main(
                 [
@@ -92,6 +97,8 @@ class GenerateUpdateFeedsTest(unittest.TestCase):
                     str(zip_v1),
                     "--linux-x86-64-deb-url",
                     "https://github.com/danchamorro/quarry/releases/download/v1.0.0/Quarry-v1.0.0-linux-x86_64.deb",
+                    "--sha256sums-file",
+                    str(sums_v1),
                     "--allow-empty-existing",
                     "--ed-key-file",
                     str(key_file),
@@ -102,6 +109,8 @@ class GenerateUpdateFeedsTest(unittest.TestCase):
                 ]
             )
             self.assertEqual(rc, 0)
+            m1 = json.loads((out1 / "latest.json").read_text(encoding="utf-8"))
+            self.assertEqual(m1["stable"]["asset_sha256"]["linux_x86_64_deb"], "a" * 64)
 
             # Verify signed appcast.xml with Ed25519 and confirm embedded CDATA notes (no unsigned releaseNotesLink).
             signed_xml_1 = (out1 / "appcast.xml").read_bytes()
@@ -382,7 +391,111 @@ class GenerateUpdateFeedsTest(unittest.TestCase):
                     ]
                 )
 
-            # 4) Exact retry of v1.1.0 (build 700) is allowed.
+            # 4) Newer version v1.2.0 that does NOT advance build (> 700) must be rejected.
+            with self.assertRaises(ValueError):
+                MOD.main(
+                    [
+                        "--tag",
+                        "v1.2.0",
+                        "--build",
+                        "700",
+                        "--summary",
+                        "Stalled build",
+                        "--release-notes-url",
+                        "https://github.com/danchamorro/quarry/releases/tag/v1.2.0",
+                        "--macos-zip-url",
+                        "https://github.com/danchamorro/quarry/releases/download/v1.2.0/Quarry-v1.2.0-macos-arm64.zip",
+                        "--macos-zip-file",
+                        str(zip_file),
+                        "--existing-manifest",
+                        str(out_v110 / "latest.json"),
+                        "--existing-manifest-sig",
+                        str(out_v110 / "latest.json.sig"),
+                        "--existing-appcast",
+                        str(out_v110 / "appcast.xml"),
+                        "--ed-key-file",
+                        str(key_file),
+                        "--verify-public-key",
+                        pub_b64,
+                        "--out-dir",
+                        str(root / "bad-stalled-build"),
+                    ]
+                )
+
+            # 5) Negative explicit ZIP length, oversized summary (>1024), and missing Linux SHA-256 must fail.
+            dummy_sig = base64.b64encode(b"\x22" * 64).decode("ascii")
+            with self.assertRaises(ValueError):
+                MOD.main(
+                    [
+                        "--tag",
+                        "v1.2.0",
+                        "--build",
+                        "701",
+                        "--summary",
+                        "Negative length",
+                        "--release-notes-url",
+                        "https://github.com/danchamorro/quarry/releases/tag/v1.2.0",
+                        "--macos-zip-url",
+                        "https://github.com/danchamorro/quarry/releases/download/v1.2.0/Quarry-v1.2.0-macos-arm64.zip",
+                        "--macos-zip-length",
+                        "-1",
+                        "--macos-zip-signature",
+                        dummy_sig,
+                        "--allow-empty-existing",
+                        "--ed-key-file",
+                        str(key_file),
+                        "--out-dir",
+                        str(root / "bad-neg-len"),
+                    ]
+                )
+            with self.assertRaises(ValueError):
+                MOD.main(
+                    [
+                        "--tag",
+                        "v1.2.0",
+                        "--build",
+                        "701",
+                        "--summary",
+                        "x" * 1025,
+                        "--release-notes-url",
+                        "https://github.com/danchamorro/quarry/releases/tag/v1.2.0",
+                        "--macos-zip-url",
+                        "https://github.com/danchamorro/quarry/releases/download/v1.2.0/Quarry-v1.2.0-macos-arm64.zip",
+                        "--macos-zip-file",
+                        str(zip_file),
+                        "--allow-empty-existing",
+                        "--ed-key-file",
+                        str(key_file),
+                        "--out-dir",
+                        str(root / "bad-summary"),
+                    ]
+                )
+            with self.assertRaises(ValueError):
+                MOD.main(
+                    [
+                        "--tag",
+                        "v1.2.0",
+                        "--build",
+                        "701",
+                        "--summary",
+                        "Missing Linux SHA-256",
+                        "--release-notes-url",
+                        "https://github.com/danchamorro/quarry/releases/tag/v1.2.0",
+                        "--macos-zip-url",
+                        "https://github.com/danchamorro/quarry/releases/download/v1.2.0/Quarry-v1.2.0-macos-arm64.zip",
+                        "--macos-zip-file",
+                        str(zip_file),
+                        "--linux-x86-64-deb-url",
+                        "https://github.com/danchamorro/quarry/releases/download/v1.2.0/Quarry-v1.2.0-linux-x86_64.deb",
+                        "--allow-empty-existing",
+                        "--ed-key-file",
+                        str(key_file),
+                        "--out-dir",
+                        str(root / "bad-missing-sha"),
+                    ]
+                )
+
+            # 6) Exact retry of v1.1.0 (build 700) is allowed.
             rc = MOD.main(
                 [
                     "--tag",

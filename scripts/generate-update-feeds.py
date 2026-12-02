@@ -13,6 +13,7 @@ import argparse
 import base64
 import datetime as dt
 import email.utils
+import hashlib
 import json
 import os
 import pathlib
@@ -53,6 +54,39 @@ ALLOWED_ASSET_KEYS = {
     "linux_x86_64_tar",
     "linux_arm64_tar",
 }
+LINUX_DIGEST_REQUIRED_KEYS = (
+    "linux_x86_64_deb",
+    "linux_arm64_deb",
+    "linux_x86_64_tar",
+    "linux_arm64_tar",
+)
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def validate_sha256(digest: str, *, label: str = "sha256") -> str:
+    if not isinstance(digest, str) or not SHA256_RE.match(digest):
+        raise ValueError(f"invalid lowercase 64-hex SHA-256 digest for {label}: {digest!r}")
+    return digest
+
+
+def load_sha256sums_files(paths: list[str]) -> dict[str, str]:
+    """Parses standard `sha256sum` / `shasum -a 256` files mapping basename -> lowercase hex digest."""
+    by_name: dict[str, str] = {}
+    for p in paths:
+        for raw_line in pathlib.Path(p).read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            parts = line.split(None, 1)
+            if len(parts) != 2:
+                raise ValueError(f"malformed SHA256SUMS line in {p}: {raw_line!r}")
+            digest = validate_sha256(parts[0].lower(), label=f"{p}:{parts[1]}")
+            filename = parts[1].lstrip("*").strip()
+            basename = pathlib.PurePosixPath(filename).name
+            if basename in by_name and by_name[basename] != digest:
+                raise ValueError(f"conflicting SHA-256 digests for {basename} in {p}")
+            by_name[basename] = digest
+    return by_name
 
 
 def _path_has_traversal(path: str) -> bool:
@@ -146,15 +180,30 @@ def compare_semver(a: str, b: str) -> int:
     return 0
 
 
-def compare_release_freshness(
-    cand_version: str, cand_build: int, existing_version: str, existing_build: int
-) -> int:
+def validate_release_freshness(
+    channel_key: str,
+    cand_version: str,
+    cand_build: int,
+    existing_version: str,
+    existing_build: int,
+) -> None:
+    """Ensures a same-channel publication never regresses SemVer or stalls/regresses Sparkle build."""
     cmp_v = compare_semver(cand_version, existing_version)
-    if cmp_v != 0:
-        return cmp_v
-    if cand_build != existing_build:
-        return -1 if cand_build < existing_build else 1
-    return 0
+    if cmp_v < 0:
+        raise ValueError(
+            f"refusing regressive {channel_key} publication: candidate v{cand_version} "
+            f"(build {cand_build}) is older than existing v{existing_version} (build {existing_build})"
+        )
+    if cmp_v > 0 and cand_build <= existing_build:
+        raise ValueError(
+            f"refusing {channel_key} publication: newer version v{cand_version} "
+            f"(build {cand_build}) must advance Sparkle build above existing build {existing_build}"
+        )
+    if cmp_v == 0 and cand_build < existing_build:
+        raise ValueError(
+            f"refusing regressive {channel_key} build: v{cand_version} build {cand_build} "
+            f"is lower than existing build {existing_build}"
+        )
 
 
 def verify_existing_channel_consistency(
@@ -459,7 +508,19 @@ def validate_manifest_channel_entry(
         if not isinstance(v, str):
             raise ValueError(f"asset URL for {k!r} must be a string")
         validated_assets[k] = validate_url(v, allow_loopback_http=allow_loopback_http)
-    return {
+    raw_digests = entry.get("asset_sha256")
+    validated_digests: dict[str, str] = {}
+    if raw_digests is not None:
+        if not isinstance(raw_digests, dict):
+            raise ValueError("manifest channel asset_sha256 must be an object")
+        for k, v in raw_digests.items():
+            if k not in ALLOWED_ASSET_KEYS:
+                raise ValueError(f"unexpected asset_sha256 key in manifest: {k!r}")
+            validated_digests[k] = validate_sha256(str(v), label=k)
+    for req_key in LINUX_DIGEST_REQUIRED_KEYS:
+        if req_key in validated_assets and req_key not in validated_digests:
+            raise ValueError(f"missing SHA-256 digest in asset_sha256 for {req_key!r}")
+    out = {
         "version": version,
         "tag": tag,
         "build": build,
@@ -468,6 +529,9 @@ def validate_manifest_channel_entry(
         "summary": summary.strip(),
         "assets": validated_assets,
     }
+    if validated_digests:
+        out["asset_sha256"] = validated_digests
+    return out
 
 
 def load_verified_existing_manifest(
@@ -734,6 +798,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--linux-arm64-deb-url", default="")
     parser.add_argument("--linux-x86-64-tar-url", default="")
     parser.add_argument("--linux-arm64-tar-url", default="")
+    parser.add_argument("--macos-zip-sha256", default="")
+    parser.add_argument("--macos-dmg-sha256", default="")
+    parser.add_argument("--linux-x86-64-deb-sha256", default="")
+    parser.add_argument("--linux-arm64-deb-sha256", default="")
+    parser.add_argument("--linux-x86-64-tar-sha256", default="")
+    parser.add_argument("--linux-arm64-tar-sha256", default="")
+    parser.add_argument(
+        "--sha256sums-file",
+        action="append",
+        default=[],
+        help="SHA256SUMS-*.txt file(s) used to bind asset SHA-256 digests into latest.json",
+    )
     parser.add_argument("--min-macos", default="11.0")
     parser.add_argument(
         "--existing-manifest",
@@ -787,10 +863,31 @@ def main(argv: list[str] | None = None) -> int:
     seed = load_private_seed_b64(args.ed_key_file, args.ed_key_env)
     sign_update_bin = args.sign_update or shutil.which("sign_update")
 
+    sums_by_name = load_sha256sums_files(args.sha256sums_file) if args.sha256sums_file else {}
+    asset_sha256: dict[str, str] = {}
+    for key, explicit_sha in (
+        ("macos_arm64_zip", args.macos_zip_sha256),
+        ("macos_arm64_dmg", args.macos_dmg_sha256),
+        ("linux_x86_64_deb", args.linux_x86_64_deb_sha256),
+        ("linux_arm64_deb", args.linux_arm64_deb_sha256),
+        ("linux_x86_64_tar", args.linux_x86_64_tar_sha256),
+        ("linux_arm64_tar", args.linux_arm64_tar_sha256),
+    ):
+        if explicit_sha:
+            asset_sha256[key] = validate_sha256(explicit_sha.strip().lower(), label=key)
+        elif key in assets:
+            url_basename = pathlib.PurePosixPath(urllib.parse.urlsplit(assets[key]).path).name
+            if url_basename in sums_by_name:
+                asset_sha256[key] = sums_by_name[url_basename]
+
     if args.macos_zip_file:
         zip_path = pathlib.Path(args.macos_zip_file)
         zip_bytes = zip_path.read_bytes()
         zip_length = len(zip_bytes)
+        computed_zip_sha = hashlib.sha256(zip_bytes).hexdigest()
+        if "macos_arm64_zip" in asset_sha256 and asset_sha256["macos_arm64_zip"] != computed_zip_sha:
+            raise ValueError("provided macOS ZIP SHA-256 does not match --macos-zip-file")
+        asset_sha256["macos_arm64_zip"] = computed_zip_sha
         zip_sig = sign_payload(
             zip_bytes,
             seed=seed,
@@ -800,9 +897,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.verify_public_key:
             verify_bytes_with_openssl(zip_bytes, zip_sig, args.verify_public_key)
     else:
-        if not args.macos_zip_length or not args.macos_zip_signature:
+        if args.macos_zip_length is None or args.macos_zip_length <= 0 or not args.macos_zip_signature:
             raise ValueError(
-                "Pass --macos-zip-file OR both --macos-zip-length and --macos-zip-signature."
+                "Pass --macos-zip-file OR both positive --macos-zip-length and --macos-zip-signature."
             )
         zip_length = args.macos_zip_length
         zip_sig = args.macos_zip_signature.strip()
@@ -856,20 +953,15 @@ def main(argv: list[str] | None = None) -> int:
     channel_key = "beta" if is_prerelease else "stable"
     existing_same_channel = existing_beta if is_prerelease else existing_stable
     if existing_same_channel is not None:
-        freshness = compare_release_freshness(
+        validate_release_freshness(
+            channel_key,
             version,
             args.build,
             existing_same_channel["version"],
             existing_same_channel["build"],
         )
-        if freshness < 0:
-            raise ValueError(
-                f"refusing regressive {channel_key} publication: candidate {args.tag} "
-                f"(build {args.build}) is older than existing {existing_same_channel['tag']} "
-                f"(build {existing_same_channel['build']})"
-            )
 
-    entry = {
+    raw_entry = {
         "version": version,
         "tag": args.tag,
         "build": args.build,
@@ -877,7 +969,13 @@ def main(argv: list[str] | None = None) -> int:
         "release_notes_url": args.release_notes_url,
         "summary": args.summary.strip(),
         "assets": assets,
+        "asset_sha256": asset_sha256,
     }
+    entry = validate_manifest_channel_entry(
+        raw_entry,
+        expected_prerelease=is_prerelease,
+        allow_loopback_http=args.allow_loopback_http,
+    )
 
     stable_entry = existing_stable
     beta_entry = existing_beta

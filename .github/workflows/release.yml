@@ -345,6 +345,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/release-assets" "$RUNNER_TEMP/update-feeds"
           gh release download "$TAG" \
             --pattern "Quarry-${TAG}-macos-arm64.zip" \
+            --pattern "SHA256SUMS-linux-x86_64.txt" \
+            --pattern "SHA256SUMS-linux-arm64.txt" \
+            --pattern "SHA256SUMS-macos-arm64.txt" \
             --dir "$RUNNER_TEMP/release-assets"
 
           # Fetch existing published feed files strictly; fail on transient/5xx errors so
@@ -370,6 +373,17 @@ jobs:
             exit 1
           fi
 
+          SUMS_ARGS=()
+          for sums in \
+            "$RUNNER_TEMP/release-assets/SHA256SUMS-linux-x86_64.txt" \
+            "$RUNNER_TEMP/release-assets/SHA256SUMS-linux-arm64.txt" \
+            "$RUNNER_TEMP/release-assets/SHA256SUMS-macos-arm64.txt"
+          do
+            if [[ -f "$sums" ]]; then
+              SUMS_ARGS+=(--sha256sums-file "$sums")
+            fi
+          done
+
           BASE_DL="https://github.com/danchamorro/quarry/releases/download/${TAG}"
           python3 -B scripts/generate-update-feeds.py \
             --tag "$TAG" \
@@ -384,6 +398,7 @@ jobs:
             --linux-arm64-deb-url "${BASE_DL}/Quarry-${TAG}-linux-arm64.deb" \
             --linux-x86-64-tar-url "${BASE_DL}/Quarry-${TAG}-linux-x86_64.tar.gz" \
             --linux-arm64-tar-url "${BASE_DL}/Quarry-${TAG}-linux-arm64.tar.gz" \
+            "${SUMS_ARGS[@]}" \
             "${EXISTING_ARGS[@]}" \
             --verify-public-key "G+Ar/3ShL2n+fmP3LlxqP4dkGyGmR3uPX+nYvODnD5U=" \
             --out-dir "$RUNNER_TEMP/update-feeds"
