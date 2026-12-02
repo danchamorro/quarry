@@ -9624,7 +9624,7 @@ async fn in_app_updates_banner_renders_hides_in_focus_mode_and_persists_dismissa
 async fn in_app_updates_disabling_beta_clears_or_downgrades_offered_beta_update(
     cx: &mut TestAppContext,
 ) {
-    let dir = tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let pref_path = dir.path().join("updates.toml");
     let ctx = quarry_workbench::InstallContext {
         current_version: quarry_workbench::AppVersion::parse("0.2.0-beta.8").unwrap(),
