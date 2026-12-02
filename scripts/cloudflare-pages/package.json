@@ -1,0 +1,8 @@
+{
+  "name": "quarry-update-feed-deploy",
+  "private": true,
+  "description": "Integrity-locked Wrangler CLI for deploying signed Quarry update feeds to Cloudflare Pages.",
+  "dependencies": {
+    "wrangler": "4.170.0"
+  }
+}
