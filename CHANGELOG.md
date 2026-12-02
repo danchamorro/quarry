@@ -18,6 +18,7 @@ GitHub pull requests.
 
 ### Changed
 
+- Published the `v0.2.0-beta.8` pre-release and updated `README.md` and `docs/LINUX_AND_OMARCHY.md` download links, Ubuntu/Debian `.deb` install steps, and capability summaries to point to `v0.2.0-beta.8`. (#264)
 - Updated `README.md` and `docs/LINUX_AND_OMARCHY.md` with stock Ubuntu `libxkbcommon-x11-0` guidance for tarball installs, `.deb` install and removal instructions, and GNOME Wayland window-control notes. (#263)
 
 ## [2026-11-30]
