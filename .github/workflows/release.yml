@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "v*"
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -25,6 +27,7 @@ concurrency:
 
 jobs:
   draft-release:
+    if: github.event_name != 'release'
     runs-on: macos-latest
     permissions:
       contents: write
@@ -70,9 +73,10 @@ jobs:
           echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
       - name: Verify reviewed multi-target notice inventories
         run: ./scripts/generate-notices.sh --release-check --all-targets
-      - name: Verify release note extractor and Linux packaging self-tests
+      - name: Verify release note extractor, update feed generator, and Linux packaging self-tests
         run: |
           python3 -B scripts/test_extract_release_notes.py
+          python3 -B scripts/test_generate_update_feeds.py
           ./scripts/linux-app.sh self-test
       - name: Extract release notes from CHANGELOG.md
         env:
@@ -293,3 +297,76 @@ jobs:
             "$OUT/Quarry-$TAG-linux-$ARCH.deb" \
             "$OUT/SHA256SUMS-linux-$ARCH.txt" \
             --clobber
+
+  publish-update-feeds:
+    if: github.event_name == 'release' && github.event.action == 'published'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check update feed signing and Cloudflare secrets
+        id: feed_secrets
+        env:
+          SIGN_KEY: ${{ secrets.QUARRY_UPDATE_SIGNING_KEY_B64 }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ -n "$SIGN_KEY" && -n "$CF_TOKEN" && -n "$CF_ACCOUNT" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### Manual Update Feed Publish Mode (CI Secrets Not Configured)
+
+          Release \`${TAG}\` is published. To sign and publish \`appcast.xml\`, \`latest.json\`, and \`latest.json.sig\` to \`https://updates.quarrycsv.com/\`, configure \`QUARRY_UPDATE_SIGNING_KEY_B64\`, \`CLOUDFLARE_API_TOKEN\`, and \`CLOUDFLARE_ACCOUNT_ID\` in the GitHub \`release\` environment or run \`scripts/generate-update-feeds.py\` locally.
+          EOF
+          fi
+      - name: Download published macOS ZIP and build signed update feeds
+        if: steps.feed_secrets.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          PUBLISHED_AT: ${{ github.event.release.published_at }}
+          QUARRY_UPDATE_SIGNING_KEY_B64: ${{ secrets.QUARRY_UPDATE_SIGNING_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          BUILD_NUM="$(git rev-list --count HEAD)"
+          mkdir -p "$RUNNER_TEMP/release-assets" "$RUNNER_TEMP/update-feeds"
+          gh release download "$TAG" \
+            --pattern "Quarry-${TAG}-macos-arm64.zip" \
+            --dir "$RUNNER_TEMP/release-assets"
+          curl -fsSL "https://updates.quarrycsv.com/latest.json" -o "$RUNNER_TEMP/existing-latest.json" || true
+          BASE_DL="https://github.com/danchamorro/quarry/releases/download/${TAG}"
+          python3 -B scripts/generate-update-feeds.py \
+            --tag "$TAG" \
+            --build "$BUILD_NUM" \
+            --published-at "$PUBLISHED_AT" \
+            --summary "Quarry ${TAG} is now available on GitHub Releases." \
+            --release-notes-url "https://github.com/danchamorro/quarry/releases/tag/${TAG}" \
+            --macos-zip-url "${BASE_DL}/Quarry-${TAG}-macos-arm64.zip" \
+            --macos-zip-file "$RUNNER_TEMP/release-assets/Quarry-${TAG}-macos-arm64.zip" \
+            --macos-dmg-url "${BASE_DL}/Quarry-${TAG}-macos-arm64.dmg" \
+            --linux-x86-64-deb-url "${BASE_DL}/Quarry-${TAG}-linux-x86_64.deb" \
+            --linux-arm64-deb-url "${BASE_DL}/Quarry-${TAG}-linux-arm64.deb" \
+            --linux-x86-64-tar-url "${BASE_DL}/Quarry-${TAG}-linux-x86_64.tar.gz" \
+            --linux-arm64-tar-url "${BASE_DL}/Quarry-${TAG}-linux-arm64.tar.gz" \
+            --existing-manifest "$RUNNER_TEMP/existing-latest.json" \
+            --verify-public-key "G+Ar/3ShL2n+fmP3LlxqP4dkGyGmR3uPX+nYvODnD5U=" \
+            --out-dir "$RUNNER_TEMP/update-feeds"
+      - name: Deploy signed update feeds to Cloudflare Pages (updates.quarrycsv.com)
+        if: steps.feed_secrets.outputs.enabled == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx --yes wrangler@4 pages deploy "$RUNNER_TEMP/update-feeds" \
+            --project-name quarry-updates \
+            --branch main \
+            --commit-dirty=true

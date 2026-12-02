@@ -10,7 +10,7 @@
   <a href="#download--install"><strong>Download</strong></a> ·
   <a href="https://github.com/danchamorro/quarry/releases">Releases</a> ·
   <a href="LICENSE-MIT">MIT</a> OR <a href="LICENSE-APACHE">Apache-2.0</a> ·
-  Zero telemetry &amp; zero network calls ·
+  Zero telemetry · Offline by default (optional signed updates) ·
   <a href="docs/USER_GUIDE.md">User Guide</a> ·
   <a href="docs/LINUX_AND_OMARCHY.md">Linux &amp; Omarchy</a> ·
   <a href="docs/README.md">Docs</a> ·

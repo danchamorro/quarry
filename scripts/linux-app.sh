@@ -330,7 +330,7 @@ Installed-Size: ${installed_size}
 Maintainer: Daniel Chamorro <https://github.com/danchamorro/quarry>
 Homepage: https://github.com/danchamorro/quarry
 Depends: libc6 (>= ${min_glibc}), libgcc-s1, libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libfontconfig1, libfreetype6, libxcb1
-Recommends: xdg-desktop-portal, mesa-vulkan-drivers
+Recommends: xdg-desktop-portal, mesa-vulkan-drivers, curl | wget
 Description: GPU-accelerated editor for multi-gigabyte CSV and delimited text files
  Quarry is a local-first, zero-telemetry desktop application and CLI
  for browsing, searching, filtering, sorting, splitting, joining, and

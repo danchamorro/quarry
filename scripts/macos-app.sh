@@ -26,7 +26,11 @@ INSTALL_COMMITTED=false
 BACKUP_TEMP=""
 BACKUP_VERIFY_DIR=""
 RELEASE_STAGE=""
-LICENSE_RESOURCES=(LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.html
+SPARKLE_VERSION="2.10.1"
+SPARKLE_URL="https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+SPARKLE_SHA256="1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
+SPARKLE_CACHE_DIR="${QUARRY_SPARKLE_CACHE_DIR:-$HOME/Library/Caches/Quarry/Sparkle/$SPARKLE_VERSION}"
+LICENSE_RESOURCES=(LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.html Sparkle-LICENSE.txt
     Rust/COPYRIGHT-library.html Rust/COPYRIGHT-backtrace.html
     Rust/LICENSE-MIT Rust/LICENSE-APACHE Rust/Unicode-3.0.txt
     Rust/compiler-builtins-libm-LICENSE.txt Rust/compiler-rt-CREDITS.TXT)
@@ -128,6 +132,66 @@ make_icon() {
     /usr/bin/sips -s format icns "$ICON_SOURCE" --out "$1" >/dev/null
 }
 
+ensure_sparkle_framework() {
+    if [[ -n "${QUARRY_SPARKLE_FRAMEWORK:-}" ]]; then
+        [[ -d "$QUARRY_SPARKLE_FRAMEWORK" ]] || fail "QUARRY_SPARKLE_FRAMEWORK not found: $QUARRY_SPARKLE_FRAMEWORK"
+        printf '%s\n' "$QUARRY_SPARKLE_FRAMEWORK"
+        return 0
+    fi
+    local tarball="$SPARKLE_CACHE_DIR/Sparkle-$SPARKLE_VERSION.tar.xz"
+    local extracted="$SPARKLE_CACHE_DIR/extracted"
+    local framework="$extracted/Sparkle.framework"
+    if [[ -d "$framework/Versions/B" ]]; then
+        printf '%s\n' "$framework"
+        return 0
+    fi
+    /bin/mkdir -p "$SPARKLE_CACHE_DIR"
+    if [[ ! -f "$tarball" ]]; then
+        printf 'Downloading Sparkle %s...\n' "$SPARKLE_VERSION" >&2
+        /usr/bin/curl -fsSL "$SPARKLE_URL" -o "$tarball.tmp.$$" || fail "failed to download Sparkle $SPARKLE_VERSION"
+        /bin/mv -f "$tarball.tmp.$$" "$tarball"
+    fi
+    local actual_sha
+    actual_sha="$(/usr/bin/shasum -a 256 "$tarball" | /usr/bin/awk '{print $1}')"
+    if [[ "$actual_sha" != "$SPARKLE_SHA256" ]]; then
+        /bin/rm -f "$tarball"
+        fail "Sparkle $SPARKLE_VERSION SHA-256 mismatch (expected $SPARKLE_SHA256, got $actual_sha)"
+    fi
+    /bin/rm -rf "$extracted"
+    /bin/mkdir -p "$extracted"
+    /usr/bin/tar -xf "$tarball" -C "$extracted" || fail "failed to extract Sparkle $SPARKLE_VERSION"
+    [[ -d "$framework/Versions/B" ]] || fail "Sparkle.framework missing after extraction"
+    printf '%s\n' "$framework"
+}
+
+sign_app_bundle() {
+    local app="$1"
+    local identity="$2"
+    local hardened="$3"
+    local flags=(--force --sign "$identity")
+    if [[ "$hardened" == "true" ]]; then
+        flags+=(--options runtime --timestamp)
+    else
+        flags+=(--timestamp=none)
+    fi
+
+    local fw="$app/Contents/Frameworks/Sparkle.framework"
+    if [[ -d "$fw" ]]; then
+        # Sign Sparkle 2 nested components inside-out (never `--deep` on XPCs).
+        for nested in \
+            "$fw/Versions/B/XPCServices/Installer.xpc" \
+            "$fw/Versions/B/XPCServices/Downloader.xpc" \
+            "$fw/Versions/B/Autoupdate" \
+            "$fw/Versions/B/Updater.app" \
+            "$fw"
+        do
+            [[ -e "$nested" ]] || continue
+            /usr/bin/codesign "${flags[@]}" "$nested"
+        done
+    fi
+    /usr/bin/codesign "${flags[@]}" "$app"
+}
+
 process_is_running() {
     local status
 
@@ -202,8 +266,8 @@ package_app() {
     [[ "$(git -C "$ROOT" rev-parse --is-shallow-repository)" == false ]] \
         || fail "packaging requires full Git history."
     revision="$(git -C "$ROOT" rev-parse --verify HEAD)"
-    build="$(git -C "$ROOT" rev-list --count HEAD)"
-    [[ "$build" =~ ^[1-9][0-9]{0,3}$ ]] \
+    build="${QUARRY_BUILD_NUMBER:-$(git -C "$ROOT" rev-list --count HEAD)}"
+    [[ "$build" =~ ^[1-9][0-9]{0,6}$ ]] \
         || fail "Git commit count is not a valid macOS build number: $build"
     if ! source_changes="$(git -C "$ROOT" status --porcelain --untracked-files=normal)"; then
         fail "could not determine whether the source checkout is clean."
@@ -236,7 +300,9 @@ package_app() {
     /bin/mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     /bin/mkdir -p "$app/Contents/Resources/Licenses"
     /bin/cp "$ROOT/LICENSE-MIT" "$ROOT/LICENSE-APACHE" \
-        "$ROOT/packaging/licenses/THIRD_PARTY_NOTICES.html" "$app/Contents/Resources/Licenses/"
+        "$ROOT/packaging/licenses/THIRD_PARTY_NOTICES.html" \
+        "$ROOT/packaging/licenses/Sparkle-LICENSE.txt" \
+        "$app/Contents/Resources/Licenses/"
     /bin/cp -R "$ROOT/packaging/licenses/rust" "$app/Contents/Resources/Licenses/Rust"
     /usr/bin/install -m 0755 "$binary" "$app/Contents/MacOS/$EXECUTABLE"
     /bin/cp "$PLIST_TEMPLATE" "$plist"
@@ -245,9 +311,30 @@ package_app() {
     /usr/bin/plutil -replace QuarryArchitecture -string "$architecture" "$plist"
     /usr/bin/plutil -replace QuarryGitRevision -string "$revision" "$plist"
     /usr/bin/plutil -replace QuarrySourceStatus -string "$source_status" "$plist"
+    if [[ -n "${QUARRY_RELEASE_TAG:-}" ]]; then
+        /usr/bin/plutil -replace QuarryReleaseTag -string "$QUARRY_RELEASE_TAG" "$plist"
+    fi
+    if [[ -n "${QUARRY_UPDATE_PUBLIC_KEY:-}" ]]; then
+        /usr/bin/plutil -replace SUPublicEDKey -string "$QUARRY_UPDATE_PUBLIC_KEY" "$plist"
+    fi
+    if [[ -n "${QUARRY_UPDATE_FEED_URL_PLIST:-}" ]]; then
+        /usr/bin/plutil -replace SUFeedURL -string "$QUARRY_UPDATE_FEED_URL_PLIST" "$plist"
+    fi
     make_icon "$app/Contents/Resources/Quarry.icns"
 
-    /usr/bin/codesign --force --deep --sign - --timestamp=none "$app"
+    # Bundle pinned Sparkle.framework when explicitly requested (e.g. `release` or
+    # QUARRY_BUNDLE_SPARKLE=1) or when already cached locally (unless QUARRY_BUNDLE_SPARKLE=0).
+    local bundle_sparkle="${QUARRY_BUNDLE_SPARKLE:-auto}"
+    if [[ "$bundle_sparkle" == "1" ]] \
+        || { [[ "$bundle_sparkle" == "auto" ]] && [[ -d "$SPARKLE_CACHE_DIR/extracted/Sparkle.framework/Versions/B" || -n "${QUARRY_SPARKLE_FRAMEWORK:-}" ]]; }
+    then
+        local sparkle_fw
+        sparkle_fw="$(ensure_sparkle_framework)"
+        /bin/mkdir -p "$app/Contents/Frameworks"
+        /usr/bin/ditto "$sparkle_fw" "$app/Contents/Frameworks/Sparkle.framework"
+    fi
+
+    sign_app_bundle "$app" "-" "false"
     verify_app "$app" || fail "packaged app verification failed."
 
     /bin/mkdir -p "$(dirname "$PACKAGE_APP")"
@@ -505,7 +592,7 @@ release_app() {
         identity="$(discover_developer_id)"
     fi
 
-    package_app
+    QUARRY_BUNDLE_SPARKLE=1 QUARRY_RELEASE_TAG="${tag:-}" package_app
 
     version="$(plist_value CFBundleShortVersionString "$PACKAGE_APP/Contents/Info.plist")"
     build="$(plist_value CFBundleVersion "$PACKAGE_APP/Contents/Info.plist")"
@@ -549,9 +636,11 @@ release_app() {
 
     /bin/mkdir -p "$app_stage" "$dmg_stage" "$verify_extract"
     /usr/bin/ditto "$PACKAGE_APP" "$app"
+    /usr/bin/plutil -replace QuarryReleaseTag -string "$tag" "$app/Contents/Info.plist"
 
     printf 'Signing %s with %s\n' "$app" "$identity"
-    /usr/bin/codesign --force --deep --options runtime --timestamp --sign "$identity" "$app"
+    [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]] || fail "release app is missing Sparkle.framework."
+    sign_app_bundle "$app" "$identity" "true"
     verify_app "$app" || fail "Developer ID signed app verification failed."
 
     printf 'Submitting %s for Apple notarization...\n' "$APP_NAME.app"
@@ -805,6 +894,7 @@ case "${1:-package}" in
         self_test_licenses
         python3 -B "$ROOT/packaging/licenses/test_generate.py"
         python3 -B "$ROOT/scripts/test_extract_release_notes.py"
+        python3 -B "$ROOT/scripts/test_generate_update_feeds.py"
         ;;
     *)
         usage >&2

@@ -664,6 +664,29 @@ const PALETTE_COMMANDS: &[PaletteCommand] = &[
         shortcut_other: Some("Ctrl+Shift+Tab"),
         keywords: &["switch", "tab"],
     },
+    PaletteCommand {
+        id: CommandId::CheckForUpdates,
+        label: "Check for Updates…",
+        category: "Quarry",
+        shortcut_macos: None,
+        shortcut_other: None,
+        keywords: &["update", "upgrade", "version", "release", "sparkle"],
+    },
+    PaletteCommand {
+        id: CommandId::UpdateSettings,
+        label: "Update Settings…",
+        category: "Quarry",
+        shortcut_macos: None,
+        shortcut_other: None,
+        keywords: &[
+            "update",
+            "auto",
+            "beta",
+            "channel",
+            "preferences",
+            "offline",
+        ],
+    },
 ];
 
 /// Returns the static Command Palette catalog.

@@ -9470,3 +9470,143 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
         "restored default primary-k must open Command Palette after conflict fallback"
     );
 }
+
+#[gpui_kit::test]
+async fn in_app_updates_opt_in_prompt_and_settings_persist_offline_by_default(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let pref_path = dir.path().join("quarry/update-preferences");
+    let ctx = quarry_workbench::InstallContext {
+        current_version: quarry_workbench::AppVersion::parse("0.2.0-beta.8").unwrap(),
+        current_build: Some(500),
+        install_method: quarry_workbench::InstallMethod::LinuxDeb,
+        arch: "arm64".into(),
+    };
+    let mut prefs = quarry_workbench::UpdatePreferences::load_from(Some(pref_path.clone()), true);
+    prefs.record_packaged_launch(&ctx).unwrap();
+    prefs.record_packaged_launch(&ctx).unwrap();
+    assert!(prefs.should_show_opt_in_prompt(&ctx));
+
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        let controller =
+            WorkbenchController::reset_for_test(cx, WorkbenchSchedulerConfig::default());
+        install_menus(cx);
+        controller.update(cx, |c, cx| {
+            c.set_update_state_for_test(prefs, ctx.clone(), true, cx);
+        });
+        controller
+    });
+    let (handle, view) = open_test_window(cx, &controller);
+
+    // 1. Deferred sync opens the one-time ask-before-first-check dialog cleanly.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| q.maybe_open_update_opt_in_prompt(window, cx));
+        window.render_frame(cx);
+        assert!(view.read(cx).editing);
+        window.click("update-opt-in-decline", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        cx.update(|cx| !controller.read(cx).update_prefs.auto_check_enabled()),
+        "declining opt-in must keep automatic checks disabled"
+    );
+    let saved = std::fs::read_to_string(&pref_path).unwrap();
+    assert!(saved.contains("auto_check=false\n"), "saved prefs: {saved}");
+
+    // 2. Open Update Settings… via menu action, toggle both checkboxes, and verify persistence.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.update_settings_action(&crate::menus::UpdateSettings, window, cx);
+        });
+        window.render_frame(cx);
+        window.click("update-settings-auto-toggle", cx);
+        window.click("update-settings-beta-toggle", cx);
+        window.render_frame(cx);
+        window.click("update-settings-close", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let reloaded = quarry_workbench::UpdatePreferences::load_from(Some(pref_path), true);
+    assert!(reloaded.auto_check_enabled());
+    assert!(!reloaded.include_beta_enabled(&ctx.current_version));
+}
+
+#[gpui_kit::test]
+async fn in_app_updates_banner_renders_hides_in_focus_mode_and_persists_dismissal(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let pref_path = dir.path().join("quarry/update-preferences");
+    let ctx = quarry_workbench::InstallContext {
+        current_version: quarry_workbench::AppVersion::parse("0.2.0-beta.8").unwrap(),
+        current_build: None,
+        install_method: quarry_workbench::InstallMethod::LinuxDeb,
+        arch: "arm64".into(),
+    };
+    let prefs = quarry_workbench::UpdatePreferences::load_from(Some(pref_path.clone()), true);
+    let manifest = quarry_workbench::UpdateManifest {
+        schema_version: 1,
+        generated_at: "2026-12-02T02:00:00Z".into(),
+        stable: None,
+        beta: Some(quarry_workbench::ReleaseChannelEntry {
+            version: "0.2.0-beta.9".into(),
+            tag: "v0.2.0-beta.9".into(),
+            build: Some(520),
+            published_at: "2026-12-02T02:00:00Z".into(),
+            release_notes_url: "https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9"
+                .into(),
+            summary: "Adds opt-in in-app updates.".into(),
+            assets: quarry_workbench::ReleaseAssets {
+                linux_arm64_deb: Some(
+                    "https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.deb"
+                        .into(),
+                ),
+                ..Default::default()
+            },
+        }),
+    };
+
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        let controller =
+            WorkbenchController::reset_for_test(cx, WorkbenchSchedulerConfig::default());
+        install_menus(cx);
+        controller.update(cx, |c, cx| {
+            c.set_update_state_for_test(prefs, ctx, false, cx);
+            c.apply_manifest_check_result(false, Ok(manifest), 1_800_000_000, cx);
+        });
+        controller
+    });
+    let (handle, _view) = open_test_window(cx, &controller);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(controller.read(cx).visible_available_update().is_some());
+        window.click("update-banner-copy-cmd", cx);
+        window.render_frame(cx);
+        let clip = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        assert_eq!(
+            clip,
+            "sudo apt-get install ./Quarry-v0.2.0-beta.9-linux-arm64.deb"
+        );
+        window.click("update-banner-dismiss", cx);
+        window.render_frame(cx);
+        assert!(controller.read(cx).visible_available_update().is_none());
+    })
+    .unwrap();
+
+    let reloaded = quarry_workbench::UpdatePreferences::load_from(Some(pref_path), true);
+    assert_eq!(reloaded.dismissed_version.as_deref(), Some("0.2.0-beta.9"));
+}
