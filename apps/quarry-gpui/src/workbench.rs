@@ -218,6 +218,7 @@ pub enum PendingReviewScope {
     },
     Quit {
         remaining_dirty: Vec<(WindowId, DocumentId)>,
+        for_sparkle_update: bool,
     },
 }
 
@@ -225,7 +226,9 @@ impl PendingReviewScope {
     fn current_window(&self) -> Option<WindowId> {
         match self {
             Self::SingleTab { window_id, .. } | Self::Window { window_id, .. } => Some(*window_id),
-            Self::Quit { remaining_dirty } => remaining_dirty.first().map(|(win, _)| *win),
+            Self::Quit {
+                remaining_dirty, ..
+            } => remaining_dirty.first().map(|(win, _)| *win),
         }
     }
 
@@ -235,7 +238,9 @@ impl PendingReviewScope {
             Self::Window {
                 remaining_dirty, ..
             } => remaining_dirty.first().copied(),
-            Self::Quit { remaining_dirty } => remaining_dirty.first().map(|(_, doc)| *doc),
+            Self::Quit {
+                remaining_dirty, ..
+            } => remaining_dirty.first().map(|(_, doc)| *doc),
         }
     }
 }
@@ -400,6 +405,8 @@ pub struct WorkbenchController {
     pub update_banner_dismissed_session: bool,
     pub update_command_copied: bool,
     pending_sparkle_quit_review: bool,
+    sparkle_wait_message_shown: bool,
+    sparkle_quit_approved: bool,
 }
 
 impl WorkbenchController {
@@ -565,6 +572,8 @@ impl WorkbenchController {
             update_banner_dismissed_session: false,
             update_command_copied: false,
             pending_sparkle_quit_review: false,
+            sparkle_wait_message_shown: false,
+            sparkle_quit_approved: false,
         }
     }
 
@@ -663,6 +672,7 @@ impl WorkbenchController {
                             this.hud_sampler.set_idle(!busy);
                             if sparkle_relaunch {
                                 this.pending_sparkle_quit_review = true;
+                                this.sparkle_wait_message_shown = false;
                                 cx.notify();
                             }
                             (busy, update, this.has_unsaved_or_busy_work())
@@ -1582,8 +1592,15 @@ impl WorkbenchController {
         false
     }
 
-    pub fn take_pending_sparkle_quit_review(&mut self) -> bool {
-        std::mem::take(&mut self.pending_sparkle_quit_review)
+    pub fn has_pending_sparkle_quit_review(&self) -> bool {
+        self.pending_sparkle_quit_review
+    }
+
+    #[cfg(test)]
+    pub fn queue_sparkle_quit_review_for_test(&mut self, cx: &mut Context<Self>) {
+        self.pending_sparkle_quit_review = true;
+        self.sparkle_wait_message_shown = false;
+        cx.notify();
     }
 
     pub fn take_update_opt_in_prompt_pending(&mut self) -> bool {
@@ -1607,6 +1624,9 @@ impl WorkbenchController {
             .update_prefs
             .set_auto_check(true)
             .map_err(|err| format!("Could not save update preference: {err}"));
+        if let Err(ref msg) = res {
+            self.update_prefs.load_error = Some(msg.clone());
+        }
         cx.notify();
         res
     }
@@ -1617,6 +1637,9 @@ impl WorkbenchController {
             .update_prefs
             .set_auto_check(false)
             .map_err(|err| format!("Could not save update preference: {err}"));
+        if let Err(ref msg) = res {
+            self.update_prefs.load_error = Some(msg.clone());
+        }
         cx.notify();
         res
     }
@@ -1631,6 +1654,9 @@ impl WorkbenchController {
             .update_prefs
             .set_auto_check(enabled)
             .map_err(|err| format!("Could not save update preference: {err}"));
+        if let Err(ref msg) = res {
+            self.update_prefs.load_error = Some(msg.clone());
+        }
         cx.notify();
         res
     }
@@ -1644,6 +1670,9 @@ impl WorkbenchController {
             .update_prefs
             .set_include_beta(include_beta)
             .map_err(|err| format!("Could not save update preference: {err}"));
+        if let Err(ref msg) = res {
+            self.update_prefs.load_error = Some(msg.clone());
+        }
         cx.notify();
         res
     }
@@ -3697,6 +3726,39 @@ impl WorkbenchController {
 
     /// Starts unified cross-window Quit review across every open window and dormant dirty tab.
     pub fn request_quit(&mut self, cx: &mut Context<Self>) -> CloseReviewAction {
+        self.request_quit_internal(false, cx)
+    }
+
+    /// Starts (or retries) unified cross-window Quit review initiated by macOS Sparkle relaunch.
+    /// Keeps `pending_sparkle_quit_review` armed across `Wait` states so finishing an active edit
+    /// or file write automatically retries the update review.
+    pub fn request_sparkle_quit(&mut self, cx: &mut Context<Self>) -> Option<CloseReviewAction> {
+        if !self.pending_sparkle_quit_review {
+            return None;
+        }
+        let action = self.request_quit_internal(true, cx);
+        match action {
+            CloseReviewAction::Wait { message } => {
+                if self.sparkle_wait_message_shown {
+                    None
+                } else {
+                    self.sparkle_wait_message_shown = true;
+                    Some(CloseReviewAction::Wait { message })
+                }
+            }
+            other => {
+                self.pending_sparkle_quit_review = false;
+                self.sparkle_wait_message_shown = false;
+                Some(other)
+            }
+        }
+    }
+
+    fn request_quit_internal(
+        &mut self,
+        for_sparkle_update: bool,
+        cx: &mut Context<Self>,
+    ) -> CloseReviewAction {
         if let Some(wait) = self.overlapping_review_wait(cx) {
             return wait;
         }
@@ -3746,6 +3808,7 @@ impl WorkbenchController {
             let review_token = self.allocate_review_token();
             self.pending_review = Some(PendingReviewScope::Quit {
                 remaining_dirty: dirty,
+                for_sparkle_update,
             });
             cx.notify();
             return CloseReviewAction::ConfirmTab {
@@ -3757,6 +3820,7 @@ impl WorkbenchController {
         }
 
         let _ = self.scheduler.finalize_quit();
+        self.sparkle_quit_approved = for_sparkle_update;
         self.quit_requested_complete = true;
         cx.notify();
         CloseReviewAction::Proceed
@@ -3785,9 +3849,20 @@ impl WorkbenchController {
                         self.scheduler.revoke_tab_close_approval(id);
                     }
                 }
-                PendingReviewScope::Quit { .. } => {
+                PendingReviewScope::Quit {
+                    for_sparkle_update, ..
+                } => {
                     self.scheduler.cancel_quit();
-                    crate::updates_ui::AppSparkleHandle::cancel_pending_relaunch(cx);
+                    if for_sparkle_update {
+                        self.pending_sparkle_quit_review = false;
+                        self.sparkle_wait_message_shown = false;
+                        self.sparkle_quit_approved = false;
+                        if crate::updates_ui::AppSparkleHandle::defer_pending_relaunch(cx) {
+                            self.update_status_message = Some(
+                                "Update ready to install. Finish editing, then choose Quarry > Check for Updates… to install and relaunch.".into(),
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -3949,6 +4024,7 @@ impl WorkbenchController {
             }
             PendingReviewScope::Quit {
                 mut remaining_dirty,
+                for_sparkle_update,
             } => {
                 if !remaining_dirty.is_empty() {
                     let (_, approved) = remaining_dirty.remove(0);
@@ -3960,6 +4036,10 @@ impl WorkbenchController {
                 if let Some(&(next_window, next_doc)) = remaining_dirty.first() {
                     if let Err(error) = self.scheduler.activate_tab(next_window, next_doc) {
                         self.scheduler.cancel_quit();
+                        if for_sparkle_update {
+                            self.pending_sparkle_quit_review = true;
+                            self.sparkle_wait_message_shown = false;
+                        }
                         return CloseReviewAction::Wait {
                             message: error.to_string(),
                         };
@@ -3972,7 +4052,10 @@ impl WorkbenchController {
                         .tab_display_name(next_doc)
                         .unwrap_or_else(|| "Untitled".into());
                     let review_token = self.allocate_review_token();
-                    self.pending_review = Some(PendingReviewScope::Quit { remaining_dirty });
+                    self.pending_review = Some(PendingReviewScope::Quit {
+                        remaining_dirty,
+                        for_sparkle_update,
+                    });
                     cx.notify();
                     CloseReviewAction::ConfirmTab {
                         review_token,
@@ -3983,6 +4066,10 @@ impl WorkbenchController {
                 } else {
                     if let Some(&editing_window) = self.editing_windows.first() {
                         self.scheduler.cancel_quit();
+                        if for_sparkle_update {
+                            self.pending_sparkle_quit_review = true;
+                            self.sparkle_wait_message_shown = false;
+                        }
                         if let Some(handle) = self.window_handle(editing_window) {
                             let _ = handle.update(cx, |_, window, _| window.activate_window());
                         }
@@ -3999,6 +4086,10 @@ impl WorkbenchController {
                                 .is_some_and(WorkbenchTab::document_writing)
                             {
                                 self.scheduler.cancel_quit();
+                                if for_sparkle_update {
+                                    self.pending_sparkle_quit_review = true;
+                                    self.sparkle_wait_message_shown = false;
+                                }
                                 cx.notify();
                                 return CloseReviewAction::Wait {
                                     message:
@@ -4010,12 +4101,17 @@ impl WorkbenchController {
                     }
                     match self.scheduler.finalize_quit() {
                         Ok(_) => {
+                            self.sparkle_quit_approved = for_sparkle_update;
                             self.quit_requested_complete = true;
                             cx.notify();
                             CloseReviewAction::Proceed
                         }
                         Err(SchedulerError::UnapprovedDirtyTabs(_)) => {
                             self.scheduler.cancel_quit();
+                            if for_sparkle_update {
+                                self.pending_sparkle_quit_review = true;
+                                self.sparkle_wait_message_shown = false;
+                            }
                             cx.notify();
                             CloseReviewAction::Wait {
                                 message: "Modified documents remain unapproved for quit.".into(),
@@ -4148,8 +4244,14 @@ impl WorkbenchController {
         std::mem::take(&mut self.pending_close_windows)
     }
 
-    pub fn take_quit_complete(&mut self) -> bool {
-        std::mem::take(&mut self.quit_requested_complete)
+    pub fn take_quit_complete(&mut self) -> (bool, bool) {
+        let done = std::mem::take(&mut self.quit_requested_complete);
+        let for_sparkle = if done {
+            std::mem::take(&mut self.sparkle_quit_approved)
+        } else {
+            false
+        };
+        (done, for_sparkle)
     }
 
     pub fn take_pending_reveal_cell(&mut self, window: WindowId) -> Option<(u64, usize)> {

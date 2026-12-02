@@ -302,6 +302,9 @@ jobs:
     if: github.event_name == 'release' && github.event.action == 'published'
     runs-on: ubuntu-latest
     environment: release
+    concurrency:
+      group: update-feeds-production
+      cancel-in-progress: false
     permissions:
       contents: read
     steps:
@@ -342,7 +345,30 @@ jobs:
           gh release download "$TAG" \
             --pattern "Quarry-${TAG}-macos-arm64.zip" \
             --dir "$RUNNER_TEMP/release-assets"
-          curl -fsSL "https://updates.quarrycsv.com/latest.json" -o "$RUNNER_TEMP/existing-latest.json" || true
+
+          # Fetch existing published feed files strictly; fail on transient/5xx errors so
+          # the other channel (stable vs beta) can never be silently dropped or spoofed.
+          fetch_code() {
+            curl -sS -L -o "$2" -w '%{http_code}' "$1"
+          }
+          CODE_MANIFEST="$(fetch_code "https://updates.quarrycsv.com/latest.json" "$RUNNER_TEMP/existing-latest.json")"
+          CODE_SIG="$(fetch_code "https://updates.quarrycsv.com/latest.json.sig" "$RUNNER_TEMP/existing-latest.json.sig")"
+          CODE_APPCAST="$(fetch_code "https://updates.quarrycsv.com/appcast.xml" "$RUNNER_TEMP/existing-appcast.xml")"
+
+          EXISTING_ARGS=()
+          if [[ "$CODE_MANIFEST" == "200" && "$CODE_SIG" == "200" && "$CODE_APPCAST" == "200" ]]; then
+            EXISTING_ARGS=(
+              --existing-manifest "$RUNNER_TEMP/existing-latest.json"
+              --existing-manifest-sig "$RUNNER_TEMP/existing-latest.json.sig"
+              --existing-appcast "$RUNNER_TEMP/existing-appcast.xml"
+            )
+          elif [[ "$CODE_MANIFEST" == "404" && "$CODE_SIG" == "404" && "$CODE_APPCAST" == "404" ]]; then
+            EXISTING_ARGS=(--allow-empty-existing)
+          else
+            echo "error: refusing to publish with inconsistent/unreachable existing feed (manifest=$CODE_MANIFEST sig=$CODE_SIG appcast=$CODE_APPCAST)" >&2
+            exit 1
+          fi
+
           BASE_DL="https://github.com/danchamorro/quarry/releases/download/${TAG}"
           python3 -B scripts/generate-update-feeds.py \
             --tag "$TAG" \
@@ -357,7 +383,7 @@ jobs:
             --linux-arm64-deb-url "${BASE_DL}/Quarry-${TAG}-linux-arm64.deb" \
             --linux-x86-64-tar-url "${BASE_DL}/Quarry-${TAG}-linux-x86_64.tar.gz" \
             --linux-arm64-tar-url "${BASE_DL}/Quarry-${TAG}-linux-arm64.tar.gz" \
-            --existing-manifest "$RUNNER_TEMP/existing-latest.json" \
+            "${EXISTING_ARGS[@]}" \
             --verify-public-key "G+Ar/3ShL2n+fmP3LlxqP4dkGyGmR3uPX+nYvODnD5U=" \
             --out-dir "$RUNNER_TEMP/update-feeds"
       - name: Deploy signed update feeds to Cloudflare Pages (updates.quarrycsv.com)

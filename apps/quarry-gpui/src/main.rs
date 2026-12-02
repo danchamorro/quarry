@@ -914,25 +914,31 @@ impl QuarryWindow {
     }
 
     fn sync_from_controller(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (close_windows, quit_done, sparkle_quit_review) =
+        let (close_windows, (quit_done, quit_for_sparkle), has_sparkle_quit_review) =
             self.controller.update(cx, |controller, _| {
                 (
                     controller.take_pending_close_windows(),
                     controller.take_quit_complete(),
-                    controller.take_pending_sparkle_quit_review(),
+                    controller.has_pending_sparkle_quit_review(),
                 )
             });
         if quit_done {
-            if updates_ui::AppSparkleHandle::invoke_pending_relaunch_install(cx) {
+            if quit_for_sparkle && updates_ui::AppSparkleHandle::invoke_pending_relaunch_install(cx)
+            {
                 return;
             }
             cx.quit();
             return;
         }
-        if sparkle_quit_review {
-            window.activate_window();
-            self.quit_requested(window, cx);
-            return;
+        if has_sparkle_quit_review && !self.confirming && !self.editing {
+            let action = self
+                .controller
+                .update(cx, |controller, cx| controller.request_sparkle_quit(cx));
+            if let Some(action) = action {
+                window.activate_window();
+                self.handle_review_action(action, window, cx);
+                return;
+            }
         }
         for win_id in close_windows {
             if win_id == self.window_id {

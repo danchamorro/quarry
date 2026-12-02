@@ -1,124 +1,279 @@
 #!/usr/bin/env python3
 """Unit tests for scripts/generate-update-feeds.py."""
 
+from __future__ import annotations
+
 import base64
 import importlib.util
 import json
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 
 SCRIPT_PATH = pathlib.Path(__file__).resolve().parent / "generate-update-feeds.py"
 SPEC = importlib.util.spec_from_file_location("generate_update_feeds", SCRIPT_PATH)
+assert SPEC and SPEC.loader
 MOD = importlib.util.module_from_spec(SPEC)
-assert SPEC.loader is not None
 SPEC.loader.exec_module(MOD)
 
 
-def derive_ed25519_pub_b64(seed: bytes) -> str:
+def derive_ed25519_public_key_b64(seed: bytes) -> str:
     openssl_bin = MOD.find_ed25519_openssl()
-    if openssl_bin is not None:
-        with tempfile.TemporaryDirectory() as tmp:
-            priv = pathlib.Path(tmp) / "priv.der"
-            priv.write_bytes(MOD.ED25519_PKCS8_PREFIX + seed)
-            res = subprocess.run(
-                [openssl_bin, "pkey", "-in", str(priv), "-inform", "DER", "-pubout", "-outform", "DER"],
-                capture_output=True,
-                check=True,
-            )
-            spki = res.stdout
-            assert spki.startswith(MOD.ED25519_SPKI_PREFIX)
-            raw_pub = spki[len(MOD.ED25519_SPKI_PREFIX) :]
-            assert len(raw_pub) == 32
-            return base64.b64encode(raw_pub).decode("ascii")
-    swift_src = """
+    if openssl_bin is None and sys.platform == "darwin":
+        swift_src = """
 import CryptoKit
 import Foundation
-let seed = Data(base64Encoded: CommandLine.arguments[1])!
+let stdinData = FileHandle.standardInput.readDataToEndOfFile()
+let seedStr = String(data: stdinData, encoding: .utf8)!.trimmingCharacters(in: .whitespacesAndNewlines)
+let seed = Data(base64Encoded: seedStr)!
 let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
 print(key.publicKey.rawRepresentation.base64EncodedString())
 """
-    return subprocess.check_output(
-        ["swift", "-e", swift_src, base64.b64encode(seed).decode("ascii")],
-        text=True,
-    ).strip()
+        res = subprocess.run(
+            ["swift", "-e", swift_src],
+            input=base64.b64encode(seed).decode("ascii") + "\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+    assert openssl_bin is not None
+    with tempfile.TemporaryDirectory() as td:
+        p = pathlib.Path(td)
+        priv = p / "priv.der"
+        pub = p / "pub.der"
+        priv.write_bytes(MOD.ED25519_PKCS8_PREFIX + seed)
+        subprocess.run(
+            [openssl_bin, "pkey", "-in", str(priv), "-inform", "DER", "-pubout", "-outform", "DER", "-out", str(pub)],
+            check=True,
+            capture_output=True,
+        )
+        raw_pub = pub.read_bytes()[-32:]
+        return base64.b64encode(raw_pub).decode("ascii")
 
 
-class GenerateUpdateFeedsTests(unittest.TestCase):
-    def test_generates_and_verifies_appcast_and_signed_manifest(self) -> None:
-        seed = os.urandom(32)
-        pub_b64 = derive_ed25519_pub_b64(seed)
+class GenerateUpdateFeedsTest(unittest.TestCase):
+    def test_generates_and_verifies_signed_appcast_and_preserves_stable_channel(self) -> None:
+        seed = bytes(range(1, 33))
+        pub_b64 = derive_ed25519_public_key_b64(seed)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = pathlib.Path(tmp)
-            key_file = tmp_path / "ed25519.key"
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            key_file = root / "ed.key"
             key_file.write_text(base64.b64encode(seed).decode("ascii") + "\n", encoding="utf-8")
-            zip_file = tmp_path / "Quarry-v0.2.0-beta.9-macos-arm64.zip"
-            zip_file.write_bytes(b"PK\x03\x04fake-quarry-archive")
-            out_dir = tmp_path / "feeds"
+            zip_v1 = root / "Quarry-v1.0.0-macos-arm64.zip"
+            zip_v1.write_bytes(b"PK\x03\x04stable-release-payload")
+            zip_beta = root / "Quarry-v1.1.0-beta.1-macos-arm64.zip"
+            zip_beta.write_bytes(b"PK\x03\x04beta-release-payload")
+            out1 = root / "feeds-stable"
+            out2 = root / "feeds-both"
 
+            # 1) Initial bootstrap publication of stable v1.0.0.
             rc = MOD.main(
                 [
                     "--tag",
-                    "v0.2.0-beta.9",
+                    "v1.0.0",
                     "--build",
-                    "525",
+                    "600",
                     "--published-at",
-                    "2026-12-02T02:00:00Z",
+                    "2026-12-01T12:00:00Z",
                     "--summary",
-                    "Adds opt-in in-app update notifications.",
+                    "Initial stable v1.0.0 release.",
                     "--release-notes-url",
-                    "https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9",
+                    "https://github.com/danchamorro/quarry/releases/tag/v1.0.0",
                     "--macos-zip-url",
-                    "https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-macos-arm64.zip",
+                    "https://github.com/danchamorro/quarry/releases/download/v1.0.0/Quarry-v1.0.0-macos-arm64.zip",
                     "--macos-zip-file",
-                    str(zip_file),
-                    "--linux-arm64-deb-url",
-                    "https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.deb",
+                    str(zip_v1),
+                    "--linux-x86-64-deb-url",
+                    "https://github.com/danchamorro/quarry/releases/download/v1.0.0/Quarry-v1.0.0-linux-x86_64.deb",
+                    "--allow-empty-existing",
                     "--ed-key-file",
                     str(key_file),
                     "--verify-public-key",
                     pub_b64,
                     "--out-dir",
-                    str(out_dir),
+                    str(out1),
                 ]
             )
             self.assertEqual(rc, 0)
 
-            manifest_bytes = (out_dir / "latest.json").read_bytes()
-            sig_b64 = (out_dir / "latest.json.sig").read_text(encoding="utf-8").strip()
-            MOD.verify_bytes_with_openssl(manifest_bytes, sig_b64, pub_b64)
+            # Verify signed appcast.xml with Ed25519 and confirm embedded CDATA notes (no unsigned releaseNotesLink).
+            signed_xml_1 = (out1 / "appcast.xml").read_bytes()
+            MOD.verify_signed_appcast_bytes(signed_xml_1, pub_b64)
+            self.assertNotIn(b"sparkle:releaseNotesLink", signed_xml_1)
+            self.assertIn(b"sparkle:fullReleaseNotesLink", signed_xml_1)
+            self.assertIn(b"<!-- sparkle-signatures:", signed_xml_1)
 
-            manifest = json.loads(manifest_bytes.decode("utf-8"))
-            self.assertEqual(manifest["schema_version"], 1)
-            self.assertIsNone(manifest["stable"])
-            self.assertEqual(manifest["beta"]["version"], "0.2.0-beta.9")
-            self.assertEqual(manifest["beta"]["build"], 525)
+            # Tampering with appcast.xml must fail signature verification.
+            with self.assertRaises(RuntimeError):
+                MOD.verify_signed_appcast_bytes(
+                    signed_xml_1.replace(b"Initial stable", b"Tampered title"), pub_b64
+                )
 
-            root = ET.fromstring((out_dir / "appcast.xml").read_text(encoding="utf-8"))
-            ns = {"sparkle": MOD.SPARKLE_NS}
-            item = root.find("./channel/item")
-            self.assertIsNotNone(item)
-            self.assertEqual(item.findtext("sparkle:version", namespaces=ns), "525")
-            self.assertEqual(
-                item.findtext("sparkle:shortVersionString", namespaces=ns), "0.2.0-beta.9"
+            # 2) Subsequent publication of beta v1.1.0-beta.1 must preserve authenticated stable item in BOTH latest.json and appcast.xml!
+            rc2 = MOD.main(
+                [
+                    "--tag",
+                    "v1.1.0-beta.1",
+                    "--build",
+                    "610",
+                    "--published-at",
+                    "2026-12-02T12:00:00Z",
+                    "--summary",
+                    "First v1.1 beta.",
+                    "--release-notes-url",
+                    "https://github.com/danchamorro/quarry/releases/tag/v1.1.0-beta.1",
+                    "--macos-zip-url",
+                    "https://github.com/danchamorro/quarry/releases/download/v1.1.0-beta.1/Quarry-v1.1.0-beta.1-macos-arm64.zip",
+                    "--macos-zip-file",
+                    str(zip_beta),
+                    "--existing-manifest",
+                    str(out1 / "latest.json"),
+                    "--existing-manifest-sig",
+                    str(out1 / "latest.json.sig"),
+                    "--existing-appcast",
+                    str(out1 / "appcast.xml"),
+                    "--ed-key-file",
+                    str(key_file),
+                    "--verify-public-key",
+                    pub_b64,
+                    "--out-dir",
+                    str(out2),
+                ]
             )
-            self.assertEqual(item.findtext("sparkle:channel", namespaces=ns), "beta")
-            enclosure = item.find("enclosure")
-            self.assertIsNotNone(enclosure)
-            enc_sig = enclosure.attrib[f"{{{MOD.SPARKLE_NS}}}edSignature"]
-            MOD.verify_bytes_with_openssl(zip_file.read_bytes(), enc_sig, pub_b64)
+            self.assertEqual(rc2, 0)
 
-    def test_rejects_untrusted_url(self) -> None:
-        with self.assertRaises(ValueError):
-            MOD.validate_url("https://evil.example.com/quarry.zip")
+            manifest = json.loads((out2 / "latest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["stable"]["tag"], "v1.0.0")
+            self.assertEqual(manifest["beta"]["tag"], "v1.1.0-beta.1")
+
+            root_xml = MOD.verify_signed_appcast_bytes((out2 / "appcast.xml").read_bytes(), pub_b64)
+            ns = {"sparkle": MOD.SPARKLE_NS}
+            items = root_xml.findall("channel/item")
+            self.assertEqual(len(items), 2)
+            # Item 0: stable (no sparkle:channel tag), visible to stable-only Macs!
+            self.assertEqual(items[0].findtext("sparkle:shortVersionString", namespaces=ns), "1.0.0")
+            self.assertIsNone(items[0].find("sparkle:channel", namespaces=ns))
+            # Item 1: beta
+            self.assertEqual(items[1].findtext("sparkle:shortVersionString", namespaces=ns), "1.1.0-beta.1")
+            self.assertEqual(items[1].findtext("sparkle:channel", namespaces=ns), "beta")
+
+    def test_rejects_tampered_or_unsigned_existing_manifest(self) -> None:
+        seed = bytes(range(10, 42))
+        pub_b64 = derive_ed25519_public_key_b64(seed)
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            key_file = root / "ed.key"
+            key_file.write_text(base64.b64encode(seed).decode("ascii") + "\n", encoding="utf-8")
+            zip_file = root / "fake.zip"
+            zip_file.write_bytes(b"PK\x03\x04payload")
+            out1 = root / "out1"
+            MOD.main(
+                [
+                    "--tag",
+                    "v1.0.0",
+                    "--build",
+                    "600",
+                    "--summary",
+                    "Stable",
+                    "--release-notes-url",
+                    "https://github.com/danchamorro/quarry/releases/tag/v1.0.0",
+                    "--macos-zip-url",
+                    "https://github.com/danchamorro/quarry/releases/download/v1.0.0/Quarry-v1.0.0-macos-arm64.zip",
+                    "--macos-zip-file",
+                    str(zip_file),
+                    "--allow-empty-existing",
+                    "--ed-key-file",
+                    str(key_file),
+                    "--verify-public-key",
+                    pub_b64,
+                    "--out-dir",
+                    str(out1),
+                ]
+            )
+            # Tamper with existing latest.json without updating latest.json.sig.
+            tampered = (out1 / "latest.json").read_text(encoding="utf-8").replace("Stable", "Evil")
+            (out1 / "latest.json").write_text(tampered, encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                MOD.main(
+                    [
+                        "--tag",
+                        "v1.0.1",
+                        "--build",
+                        "601",
+                        "--summary",
+                        "Patch",
+                        "--release-notes-url",
+                        "https://github.com/danchamorro/quarry/releases/tag/v1.0.1",
+                        "--macos-zip-url",
+                        "https://github.com/danchamorro/quarry/releases/download/v1.0.1/Quarry-v1.0.1-macos-arm64.zip",
+                        "--macos-zip-file",
+                        str(zip_file),
+                        "--existing-manifest",
+                        str(out1 / "latest.json"),
+                        "--existing-manifest-sig",
+                        str(out1 / "latest.json.sig"),
+                        "--ed-key-file",
+                        str(key_file),
+                        "--verify-public-key",
+                        pub_b64,
+                        "--out-dir",
+                        str(root / "out2"),
+                    ]
+                )
+
+    def test_cryptokit_fallback_never_passes_seed_in_argv(self) -> None:
+        seed = bytes(range(20, 52))
+        seed_b64 = base64.b64encode(seed).decode("ascii")
+        fake_sig = base64.b64encode(b"\x11" * 64).decode("ascii")
+        captured: dict[str, object] = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = list(cmd)
+            captured["input"] = kwargs.get("input")
+            return subprocess.CompletedProcess(cmd, 0, stdout=fake_sig + "\n", stderr="")
+
+        with mock.patch.object(MOD.subprocess, "run", side_effect=fake_run):
+            sig = MOD.sign_bytes_with_cryptokit(b"hello world", seed)
+        self.assertEqual(sig, fake_sig)
+        for arg in captured["cmd"]:
+            self.assertNotIn(seed_b64, arg)
+        self.assertEqual(captured["input"], seed_b64 + "\n")
+
+    def test_url_and_tag_validation_blocks_traversal_and_queries(self) -> None:
         self.assertEqual(
-            MOD.validate_url("http://127.0.0.1:8080/test.zip", allow_loopback_http=True),
-            "http://127.0.0.1:8080/test.zip",
+            MOD.validate_url("https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8"),
+            "https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8",
         )
+        self.assertEqual(
+            MOD.validate_url("https://updates.quarrycsv.com/latest.json"),
+            "https://updates.quarrycsv.com/latest.json",
+        )
+        for bad in (
+            "https://evil.example/Quarry.zip",
+            "http://updates.quarrycsv.com/appcast.xml",
+            "https://github.com/danchamorro/quarry/releases-evil/foo",
+            "https://github.com/danchamorro/quarry/releases/../../other/repo",
+            "https://github.com/danchamorro/quarry/releases/tag/v1.0.0?tracking=1",
+            "https://github.com/danchamorro/quarry/releases/tag/v1.0.0#frag",
+            "https://user@updates.quarrycsv.com/latest.json",
+            "https://updates.quarrycsv.com:8443/latest.json",
+            "https://github.com/danchamorro/quarry/releases/%2e%2e/other",
+        ):
+            with self.assertRaises(ValueError, msg=f"should reject {bad}"):
+                MOD.validate_url(bad)
+
+        self.assertEqual(MOD.parse_tag("v0.2.0-beta.9"), ("0.2.0-beta.9", True))
+        self.assertEqual(MOD.parse_tag("v1.0.0"), ("1.0.0", False))
+        for bad_tag in ("v1.0.0+evil;rm", "v01.0.0", "v1.0.0-01", "1.0.0", "v1.0.0 "):
+            with self.assertRaises(ValueError, msg=f"should reject {bad_tag}"):
+                MOD.parse_tag(bad_tag)
 
 
 if __name__ == "__main__":

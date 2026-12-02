@@ -133,18 +133,19 @@ make_icon() {
 }
 
 ensure_sparkle_framework() {
+    local mode="${1:-dev}"
     if [[ -n "${QUARRY_SPARKLE_FRAMEWORK:-}" ]]; then
+        if [[ "$mode" == "release" ]]; then
+            fail "QUARRY_SPARKLE_FRAMEWORK override is not permitted for release builds."
+        fi
         [[ -d "$QUARRY_SPARKLE_FRAMEWORK" ]] || fail "QUARRY_SPARKLE_FRAMEWORK not found: $QUARRY_SPARKLE_FRAMEWORK"
         printf '%s\n' "$QUARRY_SPARKLE_FRAMEWORK"
         return 0
     fi
     local tarball="$SPARKLE_CACHE_DIR/Sparkle-$SPARKLE_VERSION.tar.xz"
     local extracted="$SPARKLE_CACHE_DIR/extracted"
+    local sha_marker="$extracted/.sparkle-sha256"
     local framework="$extracted/Sparkle.framework"
-    if [[ -d "$framework/Versions/B" ]]; then
-        printf '%s\n' "$framework"
-        return 0
-    fi
     /bin/mkdir -p "$SPARKLE_CACHE_DIR"
     if [[ ! -f "$tarball" ]]; then
         printf 'Downloading Sparkle %s...\n' "$SPARKLE_VERSION" >&2
@@ -157,10 +158,25 @@ ensure_sparkle_framework() {
         /bin/rm -f "$tarball"
         fail "Sparkle $SPARKLE_VERSION SHA-256 mismatch (expected $SPARKLE_SHA256, got $actual_sha)"
     fi
+    if [[ "$mode" == "release" ]]; then
+        local fresh_dir="${2:-}"
+        [[ -n "$fresh_dir" ]] || fail "release mode requires a fresh extraction directory"
+        /bin/rm -rf "$fresh_dir"
+        /bin/mkdir -p "$fresh_dir"
+        /usr/bin/tar -xf "$tarball" -C "$fresh_dir" || fail "failed to extract verified Sparkle $SPARKLE_VERSION"
+        [[ -d "$fresh_dir/Sparkle.framework/Versions/B" ]] || fail "Sparkle.framework missing after release extraction"
+        printf '%s\n' "$fresh_dir/Sparkle.framework"
+        return 0
+    fi
+    if [[ -d "$framework/Versions/B" && -f "$sha_marker" && "$(cat "$sha_marker" 2>/dev/null)" == "$SPARKLE_SHA256" ]]; then
+        printf '%s\n' "$framework"
+        return 0
+    fi
     /bin/rm -rf "$extracted"
     /bin/mkdir -p "$extracted"
     /usr/bin/tar -xf "$tarball" -C "$extracted" || fail "failed to extract Sparkle $SPARKLE_VERSION"
     [[ -d "$framework/Versions/B" ]] || fail "Sparkle.framework missing after extraction"
+    printf '%s\n' "$SPARKLE_SHA256" > "$sha_marker"
     printf '%s\n' "$framework"
 }
 
@@ -637,6 +653,13 @@ release_app() {
     /bin/mkdir -p "$app_stage" "$dmg_stage" "$verify_extract"
     /usr/bin/ditto "$PACKAGE_APP" "$app"
     /usr/bin/plutil -replace QuarryReleaseTag -string "$tag" "$app/Contents/Info.plist"
+
+    printf 'Refreshing verified Sparkle %s framework for release...\n' "$SPARKLE_VERSION"
+    local release_sparkle_fw
+    release_sparkle_fw="$(ensure_sparkle_framework release "$RELEASE_STAGE/sparkle")"
+    /bin/rm -rf "$app/Contents/Frameworks/Sparkle.framework"
+    /bin/mkdir -p "$app/Contents/Frameworks"
+    /usr/bin/ditto "$release_sparkle_fw" "$app/Contents/Frameworks/Sparkle.framework"
 
     printf 'Signing %s with %s\n' "$app" "$identity"
     [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]] || fail "release app is missing Sparkle.framework."

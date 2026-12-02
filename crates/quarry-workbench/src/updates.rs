@@ -47,13 +47,6 @@ const MAX_RELEASE_METADATA_BYTES: u64 = 16 * 1024;
 const MAX_LAUNCH_COUNT: u32 = 1000;
 
 /// Strict allowlist of HTTPS prefixes permitted in signed update manifests and external links.
-const ALLOWED_EXTERNAL_URL_PREFIXES: &[&str] = &[
-    "https://github.com/danchamorro/quarry/releases/",
-    "https://github.com/danchamorro/quarry/releases",
-    "https://quarrycsv.com/",
-    "https://updates.quarrycsv.com/",
-];
-
 /// Semantic version with optional prerelease tag (SemVer 2.0.0 comparison semantics).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppVersion {
@@ -68,16 +61,19 @@ impl AppVersion {
     pub fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
         let without_v = trimmed.strip_prefix('v').unwrap_or(trimmed);
-        // Strip optional build metadata (`+...`) per SemVer 2.0.0.
-        let core_and_pre = without_v.split('+').next()?;
+        // Validate and strip optional build metadata (`+...`) per SemVer 2.0.0.
+        let core_and_pre = match without_v.split_once('+') {
+            Some((left, build_meta)) => {
+                if !is_valid_build_metadata(build_meta) {
+                    return None;
+                }
+                left
+            }
+            None => without_v,
+        };
         let (core, prerelease) = match core_and_pre.split_once('-') {
             Some((c, pre)) => {
-                if pre.is_empty()
-                    || !pre
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-                    || pre.split('.').any(str::is_empty)
-                {
+                if !is_valid_prerelease(pre) {
                     return None;
                 }
                 (c, Some(pre.to_string()))
@@ -108,6 +104,27 @@ impl AppVersion {
     }
 }
 
+fn is_valid_build_metadata(meta: &str) -> bool {
+    !meta.is_empty()
+        && meta
+            .split('.')
+            .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+fn is_valid_prerelease(pre: &str) -> bool {
+    !pre.is_empty()
+        && pre.split('.').all(|id| {
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                return false;
+            }
+            // SemVer 2.0.0: numeric prerelease identifiers MUST NOT include leading zeroes.
+            if id.bytes().all(|b| b.is_ascii_digit()) && id.len() > 1 && id.starts_with('0') {
+                return false;
+            }
+            true
+        })
+}
+
 fn parse_numeric_part(part: &str) -> Option<u64> {
     if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -116,6 +133,12 @@ fn parse_numeric_part(part: &str) -> Option<u64> {
         return None;
     }
     part.parse::<u64>().ok()
+}
+
+fn compare_ascii_uint(a: &str, b: &str) -> Ordering {
+    // Leading zeroes are rejected by `is_valid_prerelease`, so length then lexicographic
+    // byte order is an exact arbitrary-precision unsigned integer comparison.
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
 impl fmt::Display for AppVersion {
@@ -158,21 +181,13 @@ fn compare_prerelease(left: Option<&str>, right: Option<&str>) -> Ordering {
                     (None, Some(_)) => return Ordering::Less,
                     (Some(_), None) => return Ordering::Greater,
                     (Some(ap), Some(bp)) => {
-                        let a_num = ap
-                            .bytes()
-                            .all(|c| c.is_ascii_digit())
-                            .then(|| ap.parse::<u64>().ok())
-                            .flatten();
-                        let b_num = bp
-                            .bytes()
-                            .all(|c| c.is_ascii_digit())
-                            .then(|| bp.parse::<u64>().ok())
-                            .flatten();
-                        let ord = match (a_num, b_num) {
-                            (Some(an), Some(bn)) => an.cmp(&bn),
-                            (Some(_), None) => Ordering::Less, // SemVer: numeric < non-numeric
-                            (None, Some(_)) => Ordering::Greater,
-                            (None, None) => ap.cmp(bp),
+                        let a_is_num = ap.bytes().all(|c| c.is_ascii_digit());
+                        let b_is_num = bp.bytes().all(|c| c.is_ascii_digit());
+                        let ord = match (a_is_num, b_is_num) {
+                            (true, true) => compare_ascii_uint(ap, bp),
+                            (true, false) => Ordering::Less, // SemVer: numeric < non-numeric
+                            (false, true) => Ordering::Greater,
+                            (false, false) => ap.cmp(bp),
                         };
                         if ord != Ordering::Equal {
                             return ord;
@@ -570,73 +585,127 @@ impl UpdatePreferences {
         if !ctx.is_official_packaged_install() || self.auto_check.is_some() {
             return Ok(());
         }
-        let next = self.launch_count.saturating_add(1).min(MAX_LAUNCH_COUNT);
-        if next == self.launch_count {
-            return Ok(());
-        }
-        let previous = self.launch_count;
-        self.launch_count = next;
-        if let Err(error) = self.persist_current() {
-            self.launch_count = previous;
-            return Err(error);
-        }
-        self.load_error = None;
-        Ok(())
+        self.mutate_and_persist(UpdatePrefMutation::RecordPackagedLaunch)
     }
 
     pub fn set_auto_check(&mut self, enabled: bool) -> std::io::Result<()> {
-        let previous = self.auto_check;
-        self.auto_check = Some(enabled);
-        if let Err(error) = self.persist_current() {
-            self.auto_check = previous;
-            return Err(error);
-        }
-        self.load_error = None;
-        Ok(())
+        self.mutate_and_persist(UpdatePrefMutation::SetAutoCheck(enabled))
     }
 
     pub fn set_include_beta(&mut self, include_beta: bool) -> std::io::Result<()> {
-        let previous = self.include_beta;
-        self.include_beta = Some(include_beta);
-        if let Err(error) = self.persist_current() {
-            self.include_beta = previous;
-            return Err(error);
-        }
-        self.load_error = None;
-        Ok(())
+        self.mutate_and_persist(UpdatePrefMutation::SetIncludeBeta(include_beta))
     }
 
     pub fn set_dismissed_version(&mut self, version: Option<String>) -> std::io::Result<()> {
-        if let Some(ref v) = version
-            && (v.is_empty() || v.len() > 64 || v.contains('\n') || v.contains('\r'))
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Invalid dismissed version string.",
-            ));
+        if let Some(ref v) = version {
+            if v.is_empty() || v.len() > 64 || v.contains('\n') || v.contains('\r') {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Invalid dismissed version string.",
+                ));
+            }
+            if AppVersion::parse(v).is_none() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Dismissed version must be a valid semantic version.",
+                ));
+            }
         }
-        let previous = self.dismissed_version.clone();
-        self.dismissed_version = version;
-        if let Err(error) = self.persist_current() {
-            self.dismissed_version = previous;
-            return Err(error);
-        }
-        self.load_error = None;
-        Ok(())
+        self.mutate_and_persist(UpdatePrefMutation::SetDismissedVersion(version))
     }
 
     pub fn set_last_checked_unix(&mut self, timestamp: u64) -> std::io::Result<()> {
-        let previous = self.last_checked_unix;
-        self.last_checked_unix = Some(timestamp);
-        if let Err(error) = self.persist_current() {
-            self.last_checked_unix = previous;
-            return Err(error);
+        self.mutate_and_persist(UpdatePrefMutation::SetLastCheckedUnix(timestamp))
+    }
+
+    fn apply_mutation(&mut self, mutation: &UpdatePrefMutation) -> bool {
+        match mutation {
+            UpdatePrefMutation::RecordPackagedLaunch => {
+                if self.auto_check.is_some() {
+                    return false;
+                }
+                let next = self.launch_count.saturating_add(1).min(MAX_LAUNCH_COUNT);
+                if next == self.launch_count {
+                    return false;
+                }
+                self.launch_count = next;
+                true
+            }
+            UpdatePrefMutation::SetAutoCheck(enabled) => {
+                self.auto_check = Some(*enabled);
+                true
+            }
+            UpdatePrefMutation::SetIncludeBeta(include_beta) => {
+                self.include_beta = Some(*include_beta);
+                true
+            }
+            UpdatePrefMutation::SetDismissedVersion(version) => {
+                self.dismissed_version = version.clone();
+                true
+            }
+            UpdatePrefMutation::SetLastCheckedUnix(timestamp) => {
+                self.last_checked_unix = Some(*timestamp);
+                true
+            }
         }
+    }
+
+    /// Serializes read-modify-write across concurrent Quarry processes via an exclusive lock file,
+    /// reloading the latest on-disk state and merging ONLY the requested field so an older
+    /// instance can never restore a stale `auto_check` decision.
+    fn mutate_and_persist(&mut self, mutation: UpdatePrefMutation) -> std::io::Result<()> {
+        let Some(path) = self.path.clone() else {
+            if self.persist_enabled {
+                return Err(std::io::Error::other(
+                    "no writable configuration directory is available for saving update preferences",
+                ));
+            }
+            self.apply_mutation(&mutation);
+            self.load_error = None;
+            return Ok(());
+        };
+
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("Invalid update preference location"))?;
+        std::fs::create_dir_all(parent)?;
+        let lock_path = parent.join("update-preferences.lock");
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)?;
+        let _ = quarry_core::restrict_private_file(&lock_path, &lock_file);
+        lock_file.lock()?;
+
+        // Reload latest committed on-disk state while holding the lock.
+        let mut merged = Self::load_from(Some(path.clone()), true);
+        if merged.load_error.is_some() {
+            // Preserve current in-memory values if the on-disk file was unreadable/corrupt and
+            // we are writing a fresh preference state.
+            merged.auto_check = self.auto_check;
+            merged.include_beta = self.include_beta;
+            merged.launch_count = self.launch_count;
+            merged.dismissed_version = self.dismissed_version.clone();
+            merged.last_checked_unix = self.last_checked_unix;
+        }
+        let changed = merged.apply_mutation(&mutation);
+        if changed {
+            merged.write_atomic(&path, parent)?;
+        }
+        let _ = lock_file.unlock();
+
+        self.auto_check = merged.auto_check;
+        self.include_beta = merged.include_beta;
+        self.launch_count = merged.launch_count;
+        self.dismissed_version = merged.dismissed_version;
+        self.last_checked_unix = merged.last_checked_unix;
         self.load_error = None;
         Ok(())
     }
 
-    fn persist_current(&self) -> std::io::Result<()> {
+    fn write_atomic(&self, path: &Path, parent: &Path) -> std::io::Result<()> {
         let mut encoded = String::new();
         if let Some(auto_check) = self.auto_check {
             encoded.push_str(if auto_check {
@@ -670,18 +739,6 @@ impl UpdatePreferences {
                 "Update preferences exceed the maximum supported size.",
             ));
         }
-        let Some(path) = &self.path else {
-            if self.persist_enabled {
-                return Err(std::io::Error::other(
-                    "no writable configuration directory is available for saving update preferences",
-                ));
-            }
-            return Ok(());
-        };
-        let parent = path
-            .parent()
-            .ok_or_else(|| std::io::Error::other("Invalid update preference location"))?;
-        std::fs::create_dir_all(parent)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         quarry_core::restrict_private_file(file.path(), file.as_file())?;
         file.write_all(encoded.as_bytes())?;
@@ -689,6 +746,14 @@ impl UpdatePreferences {
         file.persist(path).map_err(|e| e.error)?;
         Ok(())
     }
+}
+
+enum UpdatePrefMutation {
+    RecordPackagedLaunch,
+    SetAutoCheck(bool),
+    SetIncludeBeta(bool),
+    SetDismissedVersion(Option<String>),
+    SetLastCheckedUnix(u64),
 }
 
 struct ParsedUpdatePrefs {
@@ -831,10 +896,15 @@ impl AvailableUpdate {
         asset.unwrap_or(&self.entry.release_notes_url)
     }
 
-    /// Returns a copyable install/upgrade hint tailored to how Quarry was installed on Linux.
+    /// Returns a copyable install/upgrade hint tailored to how Quarry was installed on Linux,
+    /// constructed exclusively from the canonically validated `AppVersion` and allowlisted arch.
     pub fn recommended_command(&self, ctx: &InstallContext) -> Option<String> {
-        let tag = &self.entry.tag;
-        let arch = ctx.arch.as_str();
+        let tag = self.version.display_tag();
+        let arch = match ctx.arch.as_str() {
+            "x86_64" => "x86_64",
+            "arm64" => "arm64",
+            _ => return None,
+        };
         match ctx.install_method {
             InstallMethod::LinuxDeb => Some(format!(
                 "sudo apt-get install ./Quarry-{tag}-linux-{arch}.deb"
@@ -915,37 +985,87 @@ impl fmt::Display for UpdateCheckError {
 
 impl std::error::Error for UpdateCheckError {}
 
-/// Validates that an external link from a signed manifest is strictly HTTPS on an allowlisted
-/// Quarry host with no whitespace or control characters.
-pub fn validate_release_url(url: &str) -> Result<(), UpdateCheckError> {
+fn split_url_parts(url: &str) -> Result<(&str, &str, &str), UpdateCheckError> {
     if url.is_empty() || url.len() > 512 || url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         return Err(UpdateCheckError::InvalidUrl(
             "URL contains invalid or control characters".into(),
         ));
     }
-    if ALLOWED_EXTERNAL_URL_PREFIXES
-        .iter()
-        .any(|prefix| url.starts_with(prefix))
-    {
+    if url.contains('?') || url.contains('#') {
+        return Err(UpdateCheckError::InvalidUrl(
+            "URL must not contain query parameters or fragments".into(),
+        ));
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err(UpdateCheckError::InvalidUrl("URL is missing scheme".into()));
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return Err(UpdateCheckError::InvalidUrl(
+            "URL authority is malformed or contains userinfo".into(),
+        ));
+    }
+    if path_has_traversal(path) {
+        return Err(UpdateCheckError::InvalidUrl(
+            "URL path contains forbidden traversal segments".into(),
+        ));
+    }
+    Ok((scheme, authority, path))
+}
+
+fn path_has_traversal(path: &str) -> bool {
+    if path.contains('\\') {
+        return true;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return true;
+    }
+    path.split('/').any(|seg| seg == "." || seg == "..")
+}
+
+/// Validates that an external link from a signed manifest is strictly HTTPS on an allowlisted
+/// Quarry host with exact path boundaries and no query parameters, fragments, or path traversal.
+pub fn validate_release_url(url: &str) -> Result<(), UpdateCheckError> {
+    let (scheme, authority, path) = split_url_parts(url)?;
+    if scheme != "https" {
+        return Err(UpdateCheckError::InvalidUrl(
+            "release URL must use https://".into(),
+        ));
+    }
+    if authority.contains(':') {
+        return Err(UpdateCheckError::InvalidUrl(
+            "release URL must not specify an explicit port".into(),
+        ));
+    }
+    let host = authority.to_ascii_lowercase();
+    let allowed = match host.as_str() {
+        "github.com" => {
+            path == "/danchamorro/quarry/releases"
+                || path.starts_with("/danchamorro/quarry/releases/")
+        }
+        "quarrycsv.com" | "updates.quarrycsv.com" => path.is_empty() || path.starts_with('/'),
+        _ => false,
+    };
+    if allowed {
         Ok(())
     } else {
         Err(UpdateCheckError::InvalidUrl(format!(
-            "URL host is not in Quarry's release allowlist: {url}"
+            "URL host or path is not in Quarry's release allowlist: {url}"
         )))
     }
 }
 
 /// Validates a manifest/signature feed URL before invoking `curl` or `wget`.
 pub fn validate_feed_url(url: &str, allow_loopback_http: bool) -> Result<(), UpdateCheckError> {
-    if url.is_empty() || url.len() > 512 || url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
-        return Err(UpdateCheckError::InvalidUrl(
-            "feed URL contains invalid characters".into(),
-        ));
-    }
-    if url.starts_with("https://") {
+    let (scheme, authority, _path) = split_url_parts(url)?;
+    if scheme == "https" {
         return Ok(());
     }
-    if allow_loopback_http && is_loopback_http_url(url) {
+    if allow_loopback_http && scheme == "http" && is_loopback_authority(authority) {
         return Ok(());
     }
     Err(UpdateCheckError::InvalidUrl(
@@ -954,19 +1074,30 @@ pub fn validate_feed_url(url: &str, allow_loopback_http: bool) -> Result<(), Upd
 }
 
 fn is_loopback_http_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else {
+    split_url_parts(url)
+        .is_ok_and(|(scheme, authority, _)| scheme == "http" && is_loopback_authority(authority))
+}
+
+fn is_loopback_authority(authority: &str) -> bool {
+    let host_port = if let Some(rest) = authority.strip_prefix("[::1]") {
+        if rest.is_empty() {
+            return true;
+        }
+        rest.strip_prefix(':')
+    } else if let Some((host, port)) = authority.split_once(':') {
+        let lower = host.to_ascii_lowercase();
+        if lower != "127.0.0.1" && lower != "localhost" {
+            return false;
+        }
+        Some(port)
+    } else {
+        let lower = authority.to_ascii_lowercase();
+        return lower == "127.0.0.1" || lower == "localhost";
+    };
+    let Some(port) = host_port else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or("");
-    if authority.contains('@') {
-        return false;
-    }
-    authority == "127.0.0.1"
-        || authority.starts_with("127.0.0.1:")
-        || authority == "localhost"
-        || authority.starts_with("localhost:")
-        || authority == "[::1]"
-        || authority.starts_with("[::1]:")
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
 }
 
 /// Verifies the detached Ed25519 signature over `manifest_bytes` (`verify_strict`), then parses
@@ -1009,24 +1140,37 @@ pub fn verify_and_parse_manifest(
         )));
     }
     if let Some(ref entry) = manifest.stable {
-        validate_channel_entry(entry)?;
+        validate_channel_entry(entry, false)?;
     }
     if let Some(ref entry) = manifest.beta {
-        validate_channel_entry(entry)?;
+        validate_channel_entry(entry, true)?;
     }
     Ok(manifest)
 }
 
-fn validate_channel_entry(entry: &ReleaseChannelEntry) -> Result<(), UpdateCheckError> {
-    if AppVersion::parse(&entry.version).is_none() {
+fn validate_channel_entry(
+    entry: &ReleaseChannelEntry,
+    expected_prerelease: bool,
+) -> Result<(), UpdateCheckError> {
+    let parsed = AppVersion::parse(&entry.version).ok_or_else(|| {
+        UpdateCheckError::InvalidManifest(format!("invalid version string {:?}", entry.version))
+    })?;
+    if entry.version != parsed.to_string() {
         return Err(UpdateCheckError::InvalidManifest(format!(
-            "invalid version string {:?}",
+            "version {:?} must be canonical SemVer without build metadata",
             entry.version
         )));
     }
-    if AppVersion::parse(&entry.tag).is_none() {
+    if entry.tag != parsed.display_tag() {
         return Err(UpdateCheckError::InvalidManifest(format!(
-            "invalid tag string {:?}",
+            "tag {:?} does not match canonical release tag {:?}",
+            entry.tag,
+            parsed.display_tag()
+        )));
+    }
+    if parsed.is_prerelease() != expected_prerelease {
+        return Err(UpdateCheckError::InvalidManifest(format!(
+            "channel entry {:?} has mismatched prerelease status",
             entry.tag
         )));
     }
@@ -1586,5 +1730,94 @@ mod tests {
         assert!(validate_feed_url("http://127.0.0.1:8080/latest.json", true).is_ok());
         assert!(validate_feed_url("http://example.com/latest.json", true).is_err());
         assert!(validate_feed_url("http://127.0.0.1@evil.com/latest.json", true).is_err());
+        assert!(
+            validate_feed_url("https://updates.quarrycsv.com/latest.json?id=1", false).is_err()
+        );
+        assert!(validate_feed_url("https://updates.quarrycsv.com/../secret", false).is_err());
+    }
+
+    #[test]
+    fn release_url_validation_blocks_prefix_bypass_traversal_and_queries() {
+        assert!(
+            validate_release_url("https://github.com/danchamorro/quarry/releases/tag/v1.0.0")
+                .is_ok()
+        );
+        assert!(validate_release_url("https://github.com/danchamorro/quarry/releases").is_ok());
+        assert!(validate_release_url("https://updates.quarrycsv.com/latest.json").is_ok());
+        for bad in [
+            "https://github.com/danchamorro/quarry/releases-evil/foo",
+            "https://github.com/danchamorro/quarry/releases/../../other/repo",
+            "https://github.com/danchamorro/quarry/releases/%2e%2e/other",
+            "https://github.com/danchamorro/quarry/releases/tag/v1.0.0?tracking=1",
+            "https://github.com/danchamorro/quarry/releases/tag/v1.0.0#section",
+            "https://github.com:443/danchamorro/quarry/releases/tag/v1.0.0",
+            "https://user@github.com/danchamorro/quarry/releases/tag/v1.0.0",
+            "http://github.com/danchamorro/quarry/releases/tag/v1.0.0",
+        ] {
+            assert!(
+                validate_release_url(bad).is_err(),
+                "expected URL to be rejected: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn semver_rejects_leading_zero_prerelease_and_compares_large_numbers() {
+        assert!(AppVersion::parse("1.0.0-01").is_none());
+        assert!(AppVersion::parse("1.0.0-beta.01").is_none());
+        assert!(AppVersion::parse("1.0.0+").is_none());
+        assert!(AppVersion::parse("1.0.0+bad;cmd").is_none());
+
+        let small = AppVersion::parse("1.0.0-9").unwrap();
+        let huge = AppVersion::parse("1.0.0-999999999999999999999999999999").unwrap();
+        assert!(huge > small);
+    }
+
+    #[test]
+    fn manifest_rejects_tag_with_build_metadata_or_shell_injection() {
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let pk_b64 = BASE64_STANDARD.encode(signing_key.verifying_key().to_bytes());
+        let bad_manifest = br#"{
+  "schema_version": 1,
+  "generated_at": "2026-12-01T12:00:00Z",
+  "stable": null,
+  "beta": {
+    "version": "0.2.0-beta.9",
+    "tag": "v0.2.0-beta.9+$(id)",
+    "build": 901,
+    "published_at": "2026-12-01T12:00:00Z",
+    "release_notes_url": "https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9",
+    "summary": "Tampered tag",
+    "assets": {}
+  }
+}"#;
+        let sig = signing_key.sign(bad_manifest);
+        let sig_b64 = BASE64_STANDARD.encode(sig.to_bytes());
+        let err = verify_and_parse_manifest(bad_manifest, &sig_b64, &pk_b64).unwrap_err();
+        assert!(matches!(err, UpdateCheckError::InvalidManifest(_)));
+    }
+
+    #[test]
+    fn concurrent_preference_instances_preserve_opt_out_during_timestamp_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-preferences");
+
+        let mut initial = UpdatePreferences::load_from(Some(path.clone()), true);
+        initial.set_auto_check(true).unwrap();
+
+        // Two separate processes load the same file while auto_check=true.
+        let mut proc_a = UpdatePreferences::load_from(Some(path.clone()), true);
+        let mut proc_b = UpdatePreferences::load_from(Some(path.clone()), true);
+
+        // Process A opts out.
+        proc_a.set_auto_check(false).unwrap();
+        // Process B finishes a background check and records last_checked_unix.
+        proc_b.set_last_checked_unix(1_800_000_999).unwrap();
+
+        let reloaded = UpdatePreferences::load_from(Some(path), true);
+        assert_eq!(reloaded.auto_check, Some(false));
+        assert_eq!(reloaded.last_checked_unix, Some(1_800_000_999));
+        // Process B's in-memory cache also reflects the merged committed opt-out.
+        assert_eq!(proc_b.auto_check, Some(false));
     }
 }

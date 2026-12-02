@@ -69,5 +69,9 @@
 	<string>https://updates.quarrycsv.com/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>G+Ar/3ShL2n+fmP3LlxqP4dkGyGmR3uPX+nYvODnD5U=</string>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
 </dict>
 </plist>

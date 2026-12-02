@@ -139,18 +139,17 @@ impl AppSparkleHandle {
         }
     }
 
-    pub fn cancel_pending_relaunch(cx: &App) {
+    pub fn defer_pending_relaunch(cx: &App) -> bool {
         #[cfg(target_os = "macos")]
         {
-            if let Some(handle) = cx.try_global::<Self>()
-                && let Some(ref bridge) = handle.bridge
-            {
-                bridge.cancel_pending_relaunch();
-            }
+            cx.try_global::<Self>()
+                .and_then(|h| h.bridge.as_ref())
+                .is_some_and(SparkleBridge::defer_pending_relaunch)
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = cx;
+            false
         }
     }
 }
@@ -215,16 +214,28 @@ pub fn trigger_update_check(
         if let Some(handle) = cx.try_global::<AppSparkleHandle>()
             && let Some(ref bridge) = handle.bridge
         {
-            if interactive {
-                bridge.check_for_updates_interactive();
+            let status_msg = if interactive {
+                match bridge.check_for_updates_interactive() {
+                    crate::sparkle_macos::SparkleCheckOutcome::StartedSparkleCheck => {
+                        Some("Opened Sparkle updater.".into())
+                    }
+                    crate::sparkle_macos::SparkleCheckOutcome::InvokedDeferredInstall => {
+                        Some("Installing downloaded update and relaunching…".into())
+                    }
+                    crate::sparkle_macos::SparkleCheckOutcome::ResumedUnsavedReview => Some(
+                        "Save or discard unsaved edits to finish installing the downloaded update."
+                            .into(),
+                    ),
+                }
             } else {
                 bridge.check_for_updates_in_background();
-            }
+                None
+            };
             let now = current_unix_timestamp();
             controller.update(cx, |c, cx| {
                 let _ = c.update_prefs.set_last_checked_unix(now);
-                if interactive {
-                    c.update_status_message = Some("Opened Sparkle updater.".into());
+                if let Some(msg) = status_msg {
+                    c.update_status_message = Some(msg);
                 }
                 cx.notify();
             });
@@ -239,9 +250,14 @@ pub fn trigger_update_check(
     // Check if running a source/dev build without a test feed override: allow manual checks
     // against the live signed manifest too (so users on source builds can still check manually),
     // while background checks stay blocked above for non-packaged builds.
+    let dispatch_unix = current_unix_timestamp();
     controller.update(cx, |c, cx| {
         c.update_check_in_progress = true;
-        if interactive {
+        if !interactive {
+            // Advance throttle timestamp on background dispatch so offline/failed checks still
+            // respect the 24-hour background interval instead of retrying on every launch.
+            let _ = c.update_prefs.set_last_checked_unix(dispatch_unix);
+        } else {
             c.update_status_message = Some("Checking for updates…".into());
         }
         cx.notify();
@@ -350,15 +366,21 @@ pub fn open_update_opt_in_dialog(
                             .label("Don't Check")
                             .small()
                             .on_click(move |_, window, cx| {
-                                controller_decline.update(cx, |c, cx| {
-                                    let _ = c.decline_update_opt_in(cx);
-                                });
-                                let include_beta = {
-                                    let c = controller_decline.read(cx);
-                                    c.update_prefs
-                                        .include_beta_enabled(&c.install_context.current_version)
-                                };
-                                AppSparkleHandle::sync_preferences(false, include_beta, cx);
+                                let (committed_auto, committed_beta) =
+                                    controller_decline.update(cx, |c, cx| {
+                                        let _ = c.decline_update_opt_in(cx);
+                                        (
+                                            c.update_prefs.auto_check_enabled(),
+                                            c.update_prefs.include_beta_enabled(
+                                                &c.install_context.current_version,
+                                            ),
+                                        )
+                                    });
+                                AppSparkleHandle::sync_preferences(
+                                    committed_auto,
+                                    committed_beta,
+                                    cx,
+                                );
                                 anchor_decline.cancel(window, cx);
                             }),
                     )
@@ -369,16 +391,25 @@ pub fn open_update_opt_in_dialog(
                             .primary()
                             .small()
                             .on_click(move |_, window, cx| {
-                                controller_accept.update(cx, |c, cx| {
-                                    let _ = c.accept_update_opt_in(cx);
-                                });
-                                let include_beta = {
-                                    let c = controller_accept.read(cx);
-                                    c.update_prefs
-                                        .include_beta_enabled(&c.install_context.current_version)
-                                };
-                                AppSparkleHandle::sync_preferences(true, include_beta, cx);
-                                trigger_update_check(controller_accept.clone(), false, cx);
+                                let (saved_ok, committed_auto, committed_beta) =
+                                    controller_accept.update(cx, |c, cx| {
+                                        let ok = c.accept_update_opt_in(cx).is_ok();
+                                        (
+                                            ok,
+                                            c.update_prefs.auto_check_enabled(),
+                                            c.update_prefs.include_beta_enabled(
+                                                &c.install_context.current_version,
+                                            ),
+                                        )
+                                    });
+                                AppSparkleHandle::sync_preferences(
+                                    committed_auto,
+                                    committed_beta,
+                                    cx,
+                                );
+                                if saved_ok && committed_auto {
+                                    trigger_update_check(controller_accept.clone(), false, cx);
+                                }
                                 anchor_accept.cancel(window, cx);
                             }),
                     ),
@@ -479,27 +510,46 @@ pub fn open_update_settings_dialog(
                         Checkbox::new("update-settings-auto-toggle")
                             .label("Check for updates automatically")
                             .checked(auto_check)
-                            .on_click(move |checked, _, cx| {
+                            .on_click(move |checked, window, cx| {
                                 let enabled = *checked;
-                                let beta = c_auto.update(cx, |c, cx| {
+                                let (committed_auto, committed_beta) = c_auto.update(cx, |c, cx| {
                                     let _ = c.set_auto_update_checks(enabled, cx);
-                                    c.update_prefs
-                                        .include_beta_enabled(&c.install_context.current_version)
+                                    (
+                                        c.update_prefs.auto_check_enabled(),
+                                        c.update_prefs.include_beta_enabled(
+                                            &c.install_context.current_version,
+                                        ),
+                                    )
                                 });
-                                AppSparkleHandle::sync_preferences(enabled, beta, cx);
+                                AppSparkleHandle::sync_preferences(
+                                    committed_auto,
+                                    committed_beta,
+                                    cx,
+                                );
+                                window.refresh();
                             }),
                     )
                     .child(
                         Checkbox::new("update-settings-beta-toggle")
                             .label("Include beta releases")
                             .checked(include_beta)
-                            .on_click(move |checked, _, cx| {
+                            .on_click(move |checked, window, cx| {
                                 let beta = *checked;
-                                let auto_on = c_beta.update(cx, |c, cx| {
+                                let (committed_auto, committed_beta) = c_beta.update(cx, |c, cx| {
                                     let _ = c.set_include_beta_updates(beta, cx);
-                                    c.update_prefs.auto_check_enabled()
+                                    (
+                                        c.update_prefs.auto_check_enabled(),
+                                        c.update_prefs.include_beta_enabled(
+                                            &c.install_context.current_version,
+                                        ),
+                                    )
                                 });
-                                AppSparkleHandle::sync_preferences(auto_on, beta, cx);
+                                AppSparkleHandle::sync_preferences(
+                                    committed_auto,
+                                    committed_beta,
+                                    cx,
+                                );
+                                window.refresh();
                             }),
                     );
 

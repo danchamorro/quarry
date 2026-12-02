@@ -29,6 +29,17 @@ const SPU_UPDATE_CHECK_UPDATES: isize = 0;
 
 type PendingInstallHandler = Rc<RefCell<Option<RcBlock<dyn Fn()>>>>;
 
+/// Outcome of an interactive macOS Sparkle update trigger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SparkleCheckOutcome {
+    /// Started a normal Sparkle interactive check (`checkForUpdates:`).
+    StartedSparkleCheck,
+    /// A previously postponed update was ready and no dirty/busy work remains; relaunch started.
+    InvokedDeferredInstall,
+    /// A previously postponed update is ready, but dirty/busy work still exists; reopened review.
+    ResumedUnsavedReview,
+}
+
 struct SparkleDelegateState {
     auto_check_allowed: Arc<AtomicBool>,
     include_beta: Arc<AtomicBool>,
@@ -126,6 +137,20 @@ define_class!(
                 Bool::NO
             }
         }
+
+        /// Clears any retained postponed install continuation once Sparkle finishes an update cycle.
+        #[unsafe(method(updater:didFinishUpdateCycleForUpdateCheck:error:))]
+        fn did_finish_update_cycle(
+            &self,
+            _updater: *mut AnyObject,
+            _update_check: isize,
+            _error: *mut NSError,
+        ) {
+            self.ivars()
+                .relaunch_review_needed
+                .store(false, Ordering::SeqCst);
+            self.ivars().pending_install_handler.borrow_mut().take();
+        }
     }
 );
 
@@ -146,6 +171,7 @@ pub struct SparkleBridge {
     include_beta: Arc<AtomicBool>,
     has_unsaved_or_busy_work: Arc<AtomicBool>,
     relaunch_review_needed: Arc<AtomicBool>,
+    relaunch_wakeup: Arc<dyn Fn() + Send + Sync>,
     pending_install_handler: PendingInstallHandler,
 }
 
@@ -234,7 +260,7 @@ impl SparkleBridge {
                 include_beta: Arc::clone(&include_beta_flag),
                 has_unsaved_or_busy_work: Arc::clone(&has_unsaved_or_busy_work),
                 relaunch_review_needed: Arc::clone(&relaunch_review_needed),
-                relaunch_wakeup,
+                relaunch_wakeup: Arc::clone(&relaunch_wakeup),
                 feed_url_override: validated_feed_url_override(),
                 pending_install_handler: Rc::clone(&pending_install_handler),
             },
@@ -303,6 +329,7 @@ impl SparkleBridge {
             include_beta: include_beta_flag,
             has_unsaved_or_busy_work,
             relaunch_review_needed,
+            relaunch_wakeup,
             pending_install_handler,
         }))
     }
@@ -319,12 +346,27 @@ impl SparkleBridge {
         }
     }
 
-    pub fn check_for_updates_interactive(&self) {
+    /// Starts an interactive Sparkle update check, or resumes a previously postponed update
+    /// installation if the user had chosen "Keep Editing" earlier in this session.
+    pub fn check_for_updates_interactive(&self) -> SparkleCheckOutcome {
+        if self.pending_install_handler.borrow().is_some() {
+            if self.has_unsaved_or_busy_work.load(Ordering::SeqCst) {
+                self.relaunch_review_needed.store(true, Ordering::SeqCst);
+                (self.relaunch_wakeup)();
+                return SparkleCheckOutcome::ResumedUnsavedReview;
+            }
+            if let Some(block) = self.pending_install_handler.borrow_mut().take() {
+                self.relaunch_review_needed.store(false, Ordering::SeqCst);
+                block.call(());
+                return SparkleCheckOutcome::InvokedDeferredInstall;
+            }
+        }
         let sender: *const AnyObject = std::ptr::null();
         // SAFETY: `-[SPUStandardUpdaterController checkForUpdates:]` is an IBAction taking nullable sender.
         unsafe {
             let _: () = msg_send![&*self.controller, checkForUpdates: sender];
         }
+        SparkleCheckOutcome::StartedSparkleCheck
     }
 
     pub fn check_for_updates_in_background(&self) {
@@ -349,6 +391,9 @@ impl SparkleBridge {
     /// Invokes Sparkle's postponed `installHandler` block after Quarry's unsaved-edit review
     /// finishes cleanly. Returns `true` if Sparkle took over termination/relaunch.
     pub fn invoke_pending_relaunch_install(&self) -> bool {
+        if self.has_unsaved_or_busy_work.load(Ordering::SeqCst) {
+            return false;
+        }
         let handler = self.pending_install_handler.borrow_mut().take();
         if let Some(block) = handler {
             block.call(());
@@ -358,9 +403,11 @@ impl SparkleBridge {
         }
     }
 
-    /// Clears a postponed relaunch handler if the user chose "Keep Editing" during unsaved-edit review.
-    pub fn cancel_pending_relaunch(&self) {
+    /// Defers a postponed relaunch when the user chooses "Keep Editing" during unsaved-edit
+    /// review: keeps Sparkle's continuation alive so choosing "Check for Updates…" later can
+    /// re-run unsaved-edit review and complete installation instead of stalling Sparkle's session.
+    pub fn defer_pending_relaunch(&self) -> bool {
         self.relaunch_review_needed.store(false, Ordering::SeqCst);
-        self.pending_install_handler.borrow_mut().take();
+        self.pending_install_handler.borrow().is_some()
     }
 }
