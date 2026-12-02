@@ -284,7 +284,12 @@ jobs:
             exit 1
           fi
           OUT="target/release-artifacts/$TAG"
+          [[ -f "$OUT/Quarry-$TAG-linux-$ARCH.deb" ]] || {
+            echo "error: expected Debian package $OUT/Quarry-$TAG-linux-$ARCH.deb was not built." >&2
+            exit 1
+          }
           gh release upload "$TAG" \
             "$OUT/Quarry-$TAG-linux-$ARCH.tar.gz" \
+            "$OUT/Quarry-$TAG-linux-$ARCH.deb" \
             "$OUT/SHA256SUMS-linux-$ARCH.txt" \
             --clobber

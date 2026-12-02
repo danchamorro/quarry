@@ -60,10 +60,10 @@ grep '\.dmg$' SHA256SUMS-macos-arm64.txt | shasum -a 256 -c -
 
 Use `\.zip$` for the ZIP archive, and continue when the downloaded filename is reported as `OK`.
 
-### Linux & Omarchy (`x86_64` & `arm64`)
+### Linux, Ubuntu & Omarchy (`x86_64` & `arm64`)
 
 1. Download **`Quarry-v0.2.0-beta.7-linux-x86_64.tar.gz`** (most desktops/laptops) or **`Quarry-v0.2.0-beta.7-linux-arm64.tar.gz`** along with its matching `SHA256SUMS-linux-*.txt` from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.7).
-2. From the directory containing the downloaded files, verify, extract, and run the included user installer (no `sudo` required):
+2. From the directory containing the downloaded files, verify, extract, and run the included user installer:
 
 ```bash
 ARCH="x86_64" # or "arm64"
@@ -74,9 +74,9 @@ awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.
   ./install.sh
 ```
 
-This installs the GPU-rendered desktop app (`~/.local/bin/quarry-gpui`), the headless CLI (`~/.local/bin/quarry`), an XDG launcher entry (**Quarry** in Omarchy's app launcher / Walker and *"Open With"* for `.csv`/`.tsv`), the app icon, and third-party notices into `~/.local/bin` and `${XDG_DATA_HOME:-~/.local/share}`. On Omarchy, choose **View → Theme → Omarchy** to follow your active theme live. To uninstall cleanly (keeping `~/.config/quarry`), run `"${XDG_DATA_HOME:-$HOME/.local/share}/doc/quarry/uninstall.sh"`.
+This installs the GPU-rendered desktop app (`~/.local/bin/quarry-gpui`), the headless CLI (`~/.local/bin/quarry`), an XDG launcher entry (**Quarry** in GNOME Overview, Omarchy's app launcher / Walker, and *"Open With"* for `.csv`/`.tsv`), the app icon, and third-party notices into `~/.local/bin` and `${XDG_DATA_HOME:-~/.local/share}` without needing `sudo` once runtime libraries are present. On a stock **Ubuntu** desktop (24.04 LTS+), `./install.sh` checks required shared libraries before copying files and stops with a `sudo apt-get install -y` command (including `libxkbcommon-x11-0`) if any are missing. On Omarchy, choose **View → Theme → Omarchy** to follow your active theme live. To uninstall cleanly (keeping `~/.config/quarry`), run `"${XDG_DATA_HOME:-$HOME/.local/share}/doc/quarry/uninstall.sh"`.
 
-See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for Wayland/Hyprland, theme sync, system-wide `--prefix /usr/local` installs, and AT-SPI accessibility, or jump to [Build from Source](#build-from-source) below.
+See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for Debian/Ubuntu `.deb` packaging (`./scripts/linux-app.sh deb`), GNOME Wayland and Hyprland notes, theme sync, system-wide `--prefix /usr/local` installs, and AT-SPI accessibility, or jump to [Build from Source](#build-from-source) below.
 
 ---
 

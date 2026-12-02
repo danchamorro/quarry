@@ -9,6 +9,17 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-12-01]
+
+### Added
+
+- Added an integrated Linux titlebar with window dragging, double-click maximize/restore, right-click window menu, and keyboard-accessible Minimize, Maximize/Restore, and Close controls on floating Wayland desktops such as Ubuntu GNOME, while keeping server-side decoration desktops like Hyprland/Omarchy free of duplicate buttons. (#263)
+- Added native Debian/Ubuntu `.deb` packaging (`./scripts/linux-app.sh deb` and automated Linux release uploads) under package name `quarry-editor`, declaring `libxkbcommon-x11-0` and all required runtime libraries so `apt` installs dependencies automatically. (#263)
+
+### Changed
+
+- Updated `README.md` and `docs/LINUX_AND_OMARCHY.md` with stock Ubuntu `libxkbcommon-x11-0` guidance for tarball installs, `.deb` install and removal instructions, and GNOME Wayland window-control notes. (#263)
+
 ## [2026-11-30]
 
 ### Added

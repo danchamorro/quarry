@@ -9,6 +9,7 @@ mod query_bar;
 mod section_modal;
 mod split_dialog;
 mod whitespace_ui;
+mod window_chrome;
 mod workbench;
 mod workflows_ui;
 
@@ -309,6 +310,8 @@ impl QuarryWindow {
                     apply_resolved_theme(&resolved, cx);
                     cx.refresh_windows();
                 }
+                #[cfg(not(target_os = "macos"))]
+                cx.notify();
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -946,10 +949,9 @@ impl QuarryWindow {
             let schema_changed = columns_layout_changed
                 || self.last_headers != info.headers
                 || self.last_row_gutter_anchor != row_gutter_anchor;
-            window.set_window_title(&format!(
-                "{}{} · Quarry",
-                info.filename,
-                if info.dirty { " *" } else { "" }
+            window.set_window_title(&window_chrome::format_window_title(
+                Some(&info.filename),
+                info.dirty,
             ));
             self.panels
                 .update(cx, |panels, cx| panels.sync_document(&info, window, cx));
@@ -7127,6 +7129,7 @@ impl QuarryWindow {
         info: Option<&DocumentSnapshot>,
         total_open_tabs: usize,
         tokens: &quarry_workbench::theme::Palette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let visible_rows = self.table.read(cx).delegate().visible_rows();
@@ -7388,6 +7391,7 @@ impl QuarryWindow {
             "Quarry".into()
         };
 
+        let corner_radii = gpui_kit::component::window_corner_radii(window, cx);
         let mut status_bar = div()
             .id("document-status")
             .role(Role::Group)
@@ -7399,6 +7403,8 @@ impl QuarryWindow {
             .flex_shrink_0()
             .px_3()
             .gap_3()
+            .rounded_bl(corner_radii.bottom_left)
+            .rounded_br(corner_radii.bottom_right)
             .border_t_1()
             .border_color(cx.theme().border)
             .bg(rgb(tokens.chrome.to_rgb_hex()))
@@ -7872,18 +7878,23 @@ impl Render for QuarryWindow {
         if !focus_mode {
             #[cfg(not(target_os = "macos"))]
             {
-                body = body.child(
-                    div()
-                        .h(px(28.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .px_1()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .bg(rgb(tokens.chrome.to_rgb_hex()))
-                        .child(self.menu_bar.clone()),
+                let window_title = window_chrome::format_window_title(
+                    info.as_ref().map(|snap| snap.filename.as_str()),
+                    info.as_ref().is_some_and(|snap| snap.dirty),
                 );
+                let weak_self = cx.weak_entity();
+                body = body.child(window_chrome::render_linux_top_bar(
+                    self.menu_bar.clone(),
+                    window_title,
+                    tokens.chrome.to_rgb_hex(),
+                    move |window, cx| {
+                        let _ = weak_self.update(cx, |this, cx| {
+                            this.close_window_requested(window, cx);
+                        });
+                    },
+                    window,
+                    cx,
+                ));
             }
 
             if !tabs.is_empty() {
@@ -8089,7 +8100,13 @@ impl Render for QuarryWindow {
                 body = body.child(self.render_status_banner(msg, pending_diag_msg, &tokens, cx));
             }
 
-            body = body.child(self.render_status_bar(info.as_ref(), total_open_tabs, &tokens, cx));
+            body = body.child(self.render_status_bar(
+                info.as_ref(),
+                total_open_tabs,
+                &tokens,
+                window,
+                cx,
+            ));
         } else {
             if let Some(msg) = message {
                 let pending_diag_msg = info

@@ -6,7 +6,7 @@ Quarry runs natively on Linux (`x86_64` and `arm64`) and [Omarchy](https://omarc
 
 ## Highlights on Linux & Omarchy
 
-- **Native Wayland & Hyprland (`xwayland: false`):** No XWayland blur. Supports fractional display scaling (`1.2×`, `1.5×`, `2.0×`) and tiling window manager ergonomics cleanly.
+- **Native Wayland (GNOME, Hyprland, and KDE; `xwayland: false`):** No XWayland blur. Supports fractional display scaling (`1.2×`, `1.5×`, `2.0×`), tiling window manager ergonomics cleanly, and integrated client-side window controls (draggable titlebar, minimize, maximize/restore, right-click window menu, and unsaved-edit-guarded close) automatically when the compositor uses client-side decorations such as Ubuntu GNOME Wayland. Under server-side decoration compositors (such as Hyprland/Omarchy or KDE), Quarry keeps the compact menu bar without duplicate window buttons.
 - **Live Omarchy theme sync:** Select **View → Theme → Omarchy** to follow your active Omarchy theme automatically. Theme changes reload live without restarting Quarry.
 - **Live Watch Mode:** Opt-in append-only watching of actively growing CSV/TSV writers through native Linux `inotify`, with provisional tail handling, scroll-preserving tail follow, and rename-rotation or truncation recovery (`Ctrl+Shift+L`).
 - **Native desktop integration:** Uses XDG desktop portals for file pickers, in-window application menus (`Quarry`, `File`, `Edit`, `Data`, `View`, `Window`), and Linux **AT-SPI** (`accesskit_unix`) accessibility.
@@ -33,11 +33,11 @@ awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.
   ./install.sh
 ```
 
-By default `./install.sh` installs cleanly into `~/.local/bin` and `${XDG_DATA_HOME:-~/.local/share}` (no `sudo` needed; pass `--prefix /usr/local` for a system-wide install, ensuring `<prefix>/share` is in `XDG_DATA_DIRS` for custom prefixes):
+By default `./install.sh` installs cleanly into `~/.local/bin` and `${XDG_DATA_HOME:-~/.local/share}` without needing `sudo` once required runtime libraries are installed (pass `--prefix /usr/local` for a system-wide install, ensuring `<prefix>/share` is in `XDG_DATA_DIRS` for custom prefixes). On a stock **Ubuntu** desktop (24.04 LTS+), `libxkbcommon-x11-0` is not pre-installed by default; `./install.sh` detects this before copying files and prints the exact `sudo apt-get install` command.
 
 - Desktop app: `~/.local/bin/quarry-gpui`
 - Headless CLI: `~/.local/bin/quarry`
-- App launcher entry: `${XDG_DATA_HOME:-~/.local/share}/applications/dev.quarry.gpui.desktop` (appears as **Quarry** in Omarchy's app launcher / Walker and *"Open With"* for `.csv`/`.tsv`)
+- App launcher entry: `${XDG_DATA_HOME:-~/.local/share}/applications/dev.quarry.gpui.desktop` (appears as **Quarry** in GNOME Overview, Omarchy's app launcher / Walker, and *"Open With"* for `.csv`/`.tsv`)
 - App icon: `${XDG_DATA_HOME:-~/.local/share}/icons/hicolor/512x512/apps/dev.quarry.gpui.png`
 - Licenses, third-party notices, and ownership manifest: `${XDG_DATA_HOME:-~/.local/share}/doc/quarry/`
 
@@ -49,6 +49,27 @@ Before writing any files, `install.sh` verifies bundle architecture parity, runs
 
 # System-wide install (e.g. --prefix /usr/local):
 sudo /usr/local/share/doc/quarry/uninstall.sh
+```
+
+### Debian & Ubuntu `.deb` Packages
+
+The Linux release workflow also builds native `.deb` packages (`Quarry-<tag>-linux-x86_64.deb` and `Quarry-<tag>-linux-arm64.deb`) declaring all required runtime dependencies—including `libxkbcommon-x11-0`, Wayland, Vulkan, Fontconfig, FreeType, and XCB—so `apt` resolves them automatically with no manual `ldd` step:
+
+```bash
+# Install a downloaded .deb package (set ARCH and TAG to match the downloaded file):
+ARCH="x86_64" # or "arm64"
+TAG="v0.2.0-beta.8"
+sudo apt-get install -y "./Quarry-${TAG}-linux-${ARCH}.deb"
+
+# Remove cleanly (keeping ~/.config/quarry):
+sudo apt-get remove quarry-editor
+```
+
+To build a `.deb` package locally on Ubuntu or Debian from source:
+
+```bash
+./scripts/linux-app.sh deb
+sudo apt-get install -y ./target/package/linux-*/quarry-editor_*.deb
 ```
 
 ---
