@@ -44,11 +44,11 @@ Quarry opens, searches, filters, cleans, sorts, deduplicates, joins, splices, an
 
 ## Download & Install
 
-Prebuilt releases for **macOS (Apple Silicon)** and **Linux / Ubuntu / Omarchy (`x86_64` & `arm64`)** are available on [GitHub Releases](https://github.com/danchamorro/quarry/releases) (latest: **[v0.2.0-beta.8](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8)**)—no Rust toolchain required. Save open work and quit Quarry before updating an existing installation.
+Prebuilt releases for **macOS (Apple Silicon)** and **Linux / Ubuntu / Omarchy (`x86_64` & `arm64`)** are available on [GitHub Releases](https://github.com/danchamorro/quarry/releases) (latest: **[v0.2.0-beta.9](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9)**)—no Rust toolchain required. Save open work and quit Quarry before updating an existing installation.
 
 ### macOS (Apple Silicon)
 
-1. Download **`Quarry-v0.2.0-beta.8-macos-arm64.dmg`** (or `.zip`) from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8).
+1. Download **`Quarry-v0.2.0-beta.9-macos-arm64.dmg`** (or `.zip`) from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9).
 2. Open the `.dmg` and drag **Quarry** into **Applications** (or if you downloaded the `.zip`, extract it and move `Quarry.app` into **Applications**).
 3. Launch **Quarry**—official releases are Developer ID signed, Apple-notarized, and stapled.
 
@@ -64,11 +64,11 @@ Use `\.zip$` for the ZIP archive, and continue when the downloaded filename is r
 
 **Ubuntu 24.04 LTS+ & Debian (`.deb` package, glibc 2.39+):**
 
-Download **`Quarry-v0.2.0-beta.8-linux-x86_64.deb`** (most desktops/laptops) or **`Quarry-v0.2.0-beta.8-linux-arm64.deb`** along with its matching `SHA256SUMS-linux-*.txt` from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8), then verify and install (`apt` resolves `libxkbcommon-x11-0` and all runtime libraries automatically):
+Download **`Quarry-v0.2.0-beta.9-linux-x86_64.deb`** (most desktops/laptops) or **`Quarry-v0.2.0-beta.9-linux-arm64.deb`** along with its matching `SHA256SUMS-linux-*.txt` from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9), then verify and install (`apt` resolves `libxkbcommon-x11-0` and all runtime libraries automatically):
 
 ```bash
 ARCH="x86_64" # or "arm64"
-DEB="Quarry-v0.2.0-beta.8-linux-${ARCH}.deb"
+DEB="Quarry-v0.2.0-beta.9-linux-${ARCH}.deb"
 awk -v file="$DEB" 'substr($0, 67) == file' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
   sudo apt-get install -y "./${DEB}"
 ```
@@ -77,12 +77,12 @@ Remove cleanly at any time (keeping `~/.config/quarry`) with `sudo apt-get remov
 
 **Universal Linux & Omarchy (`.tar.gz` user install):**
 
-1. Download **`Quarry-v0.2.0-beta.8-linux-x86_64.tar.gz`** or **`Quarry-v0.2.0-beta.8-linux-arm64.tar.gz`** along with its matching `SHA256SUMS-linux-*.txt` from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8).
+1. Download **`Quarry-v0.2.0-beta.9-linux-x86_64.tar.gz`** or **`Quarry-v0.2.0-beta.9-linux-arm64.tar.gz`** along with its matching `SHA256SUMS-linux-*.txt` from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9).
 2. From the directory containing the downloaded files, verify, extract, and run the included user installer:
 
 ```bash
 ARCH="x86_64" # or "arm64"
-ARCHIVE="Quarry-v0.2.0-beta.8-linux-${ARCH}.tar.gz"
+ARCHIVE="Quarry-v0.2.0-beta.9-linux-${ARCH}.tar.gz"
 awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
   tar -xzf "$ARCHIVE" &&
   cd "${ARCHIVE%.tar.gz}" &&
@@ -119,7 +119,7 @@ See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for GNOME Wayland and
 | **Out-of-Core Transforms** | Adaptive **300 MB** in-RAM fast path with automatic bounded out-of-core disk spilling and a persisted scratch directory (`File → Temporary Storage…`). Stable multi-column **Sort** (1–16 levels: Text, exact Number, Natural, Date / time, Character count, Word count, Shuffle, Reverse), **Find & Remove Duplicates** (selected columns or whole rows), **Clean Selected Columns** (Trim, Collapse spaces, Uppercase, Lowercase, Fill empty), **Split**, **Combine**, **Move**, **Insert**, and **Delete** rows or columns. |
 | **Multi-File & Formats** | **Split File…** (`File → Split File…`, split by row count or bookmarks with part preview, header modes, and optional footer), **Combine Files…** (exact-schema streaming append), **Join Files…** (Inner, Left, Right, Full with searchable column pickers, compound keys, preview, and partitioned multi-threaded hash-join + sort-merge skew fallback), direct read-only **`.csv.gz`** reading, and **UTF-8**, **UTF-16 LE/BE**, **Windows-1252**, and **ISO-8859-1** encodings. |
 
-> **Note:** All capabilities listed above are included in **[v0.2.0-beta.8](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8)**. See the [User Guide](docs/USER_GUIDE.md) for usage details.
+> **Note:** All capabilities listed above are included in **[v0.2.0-beta.9](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9)**. See the [User Guide](docs/USER_GUIDE.md) for usage details.
 
 ---
 

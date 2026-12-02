@@ -20,12 +20,12 @@ Quarry runs natively on Linux (`x86_64` and `arm64`) and [Omarchy](https://omarc
 
 Choose the tarball matching the output of `uname -m`. Pick `x86_64` for an x86-64 desktop or `arm64` for an `aarch64` machine.
 
-1. Download the tarball and its matching `SHA256SUMS-linux-*.txt` from the [beta.8 release](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8).
+1. Download the tarball and its matching `SHA256SUMS-linux-*.txt` from the [beta.9 release](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9).
 2. From the directory containing the downloaded files, verify the checksum and run the included user installer:
 
 ```bash
 ARCH="x86_64" # or "arm64"
-TAG="v0.2.0-beta.8" # set to the downloaded release tag
+TAG="v0.2.0-beta.9" # set to the downloaded release tag
 ARCHIVE="Quarry-${TAG}-linux-${ARCH}.tar.gz"
 awk -v archive="$ARCHIVE" 'substr($0, 67) == archive' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
   tar -xzf "$ARCHIVE" &&
@@ -53,14 +53,14 @@ sudo /usr/local/share/doc/quarry/uninstall.sh
 
 ### Debian & Ubuntu `.deb` Packages
 
-Official Linux releases starting with [v0.2.0-beta.8](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8) ship native `.deb` packages (`Quarry-v0.2.0-beta.8-linux-x86_64.deb` and `Quarry-v0.2.0-beta.8-linux-arm64.deb`) under package name `quarry-editor`, declaring all required runtime dependencies—including `libxkbcommon-x11-0`, Wayland, Vulkan, Fontconfig, FreeType, and XCB—so `apt` resolves them automatically with no manual `ldd` step.
+Official Linux releases starting with `v0.2.0-beta.8` ship native `.deb` packages (latest: `Quarry-v0.2.0-beta.9-linux-x86_64.deb` and `Quarry-v0.2.0-beta.9-linux-arm64.deb` on [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9)) under package name `quarry-editor`, declaring all required runtime dependencies—including `libxkbcommon-x11-0`, Wayland, Vulkan, Fontconfig, FreeType, and XCB—so `apt` resolves them automatically with no manual `ldd` step.
 
 Download the `.deb` package and its matching `SHA256SUMS-linux-*.txt` file into the same directory, then verify and install from that directory (if you previously installed an earlier `.tar.gz` bundle into `~/.local`, run `"${XDG_DATA_HOME:-$HOME/.local/share}/doc/quarry/uninstall.sh"` first so user-level files do not shadow the `.deb` package):
 
 ```bash
 # Verify and install a downloaded .deb package (set ARCH and TAG to match the downloaded file):
 ARCH="x86_64" # or "arm64"
-TAG="v0.2.0-beta.8"
+TAG="v0.2.0-beta.9"
 DEB="Quarry-${TAG}-linux-${ARCH}.deb"
 awk -v file="$DEB" 'substr($0, 67) == file' "SHA256SUMS-linux-${ARCH}.txt" | sha256sum -c - &&
   sudo apt-get install -y "./${DEB}"

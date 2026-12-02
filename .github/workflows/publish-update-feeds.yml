@@ -1,0 +1,255 @@
+name: Publish Update Feeds
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release tag to sign and deploy to updates.quarrycsv.com (e.g. v0.2.0-beta.9)"
+        required: true
+        type: string
+      bootstrap:
+        description: "Allow initial bootstrap publication when updates.quarrycsv.com has no existing feed (all three URLs return 404)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-feeds-production
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  publish-update-feeds:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && github.event.action == 'published')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      # Always execute the signer script from the trusted default branch (`main`), never
+      # from an arbitrary release tag, so tag contents cannot execute with signing secrets.
+      # Full history (`fetch-depth: 0`) lets us verify that the release tag and attested
+      # build commits are ancestors of `main`.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check update feed signing and Cloudflare secrets
+        id: feed_secrets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SIGN_KEY: ${{ secrets.QUARRY_UPDATE_SIGNING_KEY_B64 }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+        run: |
+          if [[ -n "$SIGN_KEY" && -n "$CF_TOKEN" && -n "$CF_ACCOUNT" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "error: missing required update-feed secrets in the 'release' environment (QUARRY_UPDATE_SIGNING_KEY_B64, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID)." >&2
+            exit 1
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### Manual Update Feed Publish Mode
+
+          Automatic CI update-feed publishing is skipped because one or more required secrets (\`QUARRY_UPDATE_SIGNING_KEY_B64\`, \`CLOUDFLARE_API_TOKEN\`, \`CLOUDFLARE_ACCOUNT_ID\`) are not configured in the GitHub \`release\` environment.
+
+          When using Local Keychain Signing Mode, run \`scripts/generate-update-feeds.py\` locally for \`${TAG}\` and deploy the output directory with the pinned Wrangler CLI (\`npm ci --prefix scripts/cloudflare-pages --ignore-scripts && ./scripts/cloudflare-pages/node_modules/.bin/wrangler pages deploy <out-dir> --project-name quarry-updates --branch main\`).
+          EOF
+          fi
+      - name: Download published release assets, verify provenance, and build signed feeds
+        if: steps.feed_secrets.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          ALLOW_BOOTSTRAP: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap }}
+          TAG: ${{ github.event.inputs.tag || github.event.release.tag_name }}
+          QUARRY_UPDATE_SIGNING_KEY_B64: ${{ secrets.QUARRY_UPDATE_SIGNING_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "error: invalid release tag '$TAG'" >&2
+            exit 1
+          fi
+          TAG_COMMIT="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" HEAD; then
+            echo "error: release tag '$TAG' ($TAG_COMMIT) is not an ancestor of main ($(git rev-parse HEAD))" >&2
+            exit 1
+          fi
+
+          # Verify the GitHub Release exists, matches TAG, and is published (not a draft).
+          RELEASE_META="$(gh release view "$TAG" --json isDraft,publishedAt,tagName)"
+          PUBLISHED_AT="$(RELEASE_META="$RELEASE_META" python3 - "$TAG" <<'PY'
+          import json, os, sys
+          expected_tag = sys.argv[1]
+          data = json.loads(os.environ["RELEASE_META"])
+          if data.get("tagName") != expected_tag:
+              raise SystemExit(f"release tagName mismatch: {data.get('tagName')!r} != {expected_tag!r}")
+          if data.get("isDraft") is not False:
+              raise SystemExit(f"refusing to publish update feeds for draft release {expected_tag}")
+          published_at = str(data.get("publishedAt") or "").strip()
+          if not published_at:
+              raise SystemExit(f"release {expected_tag} is missing publishedAt")
+          print(published_at)
+          PY
+          )"
+
+          mkdir -p "$RUNNER_TEMP/release-assets" "$RUNNER_TEMP/update-feeds"
+          gh release download "$TAG" \
+            --pattern "Quarry-${TAG}-macos-arm64.zip" \
+            --pattern "Quarry-${TAG}-macos-arm64.dmg" \
+            --pattern "Quarry-${TAG}-linux-x86_64.deb" \
+            --pattern "Quarry-${TAG}-linux-arm64.deb" \
+            --pattern "Quarry-${TAG}-linux-x86_64.tar.gz" \
+            --pattern "Quarry-${TAG}-linux-arm64.tar.gz" \
+            --dir "$RUNNER_TEMP/release-assets"
+
+          # Verify GitHub build-provenance attestations for every release package
+          # (macOS ZIP/DMG and all Linux packages) against the trusted `main` tag commit
+          # before inspecting Info.plist, hashing bytes, or signing update feeds.
+          verify_and_hash() {
+            local file="$1"
+            local expected_name sha
+            expected_name="$(basename "$file")" || return 1
+            sha="$(sha256sum "$file" | awk '{print $1}')" || return 1
+            gh attestation verify "$file" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-digest "$TAG_COMMIT" \
+              --signer-digest "$TAG_COMMIT" \
+              --deny-self-hosted-runners \
+              --format json | python3 -c '
+          import json, sys
+          items = json.load(sys.stdin)
+          expected_name, tag, expected_sha, tag_commit = (
+              sys.argv[1],
+              sys.argv[2],
+              sys.argv[3].lower(),
+              sys.argv[4].lower(),
+          )
+          allowed_refs = {f"refs/tags/{tag}", "refs/heads/main"}
+          matched = False
+          for item in items:
+              vr = item.get("verificationResult", {})
+              cert = vr.get("signature", {}).get("certificate", {})
+              ref = cert.get("sourceRepositoryRef") or ""
+              source_digest = str(cert.get("sourceRepositoryDigest") or "").lower()
+              signer_digest = str(cert.get("buildSignerDigest") or "").lower()
+              subjects = vr.get("statement", {}).get("subject", [])
+              if (
+                  ref in allowed_refs
+                  and source_digest == tag_commit
+                  and signer_digest == tag_commit
+                  and any(
+                      s.get("name") == expected_name
+                      and str((s.get("digest") or {}).get("sha256", "")).lower() == expected_sha
+                      for s in subjects
+                  )
+              ):
+                  matched = True
+                  break
+          if not matched:
+              raise SystemExit(
+                  f"attestation for {expected_name} ({expected_sha}) did not match trusted main commit ({tag_commit}), subject name, and digest"
+              )
+          ' "$expected_name" "$TAG" "$sha" "$TAG_COMMIT" || return 1
+            printf '%s\n' "$sha"
+          }
+          verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-macos-arm64.zip" >/dev/null
+          verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-macos-arm64.dmg" >/dev/null
+          SHA_X86_DEB="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-x86_64.deb")"
+          SHA_ARM_DEB="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-arm64.deb")"
+          SHA_X86_TAR="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-x86_64.tar.gz")"
+          SHA_ARM_TAR="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-arm64.tar.gz")"
+
+          # Read CFBundleVersion directly from Quarry.app/Contents/Info.plist inside the
+          # provenance-verified macOS archive and confirm it matches the trusted `main` tag commit.
+          BUILD_NUM="$(python3 - "$RUNNER_TEMP/release-assets/Quarry-${TAG}-macos-arm64.zip" "$TAG" "$TAG_COMMIT" <<'PY'
+          import plistlib, sys, zipfile
+          zip_path, expected_tag, expected_commit = sys.argv[1], sys.argv[2], sys.argv[3].lower()
+          with zipfile.ZipFile(zip_path) as zf:
+              plist = plistlib.loads(zf.read("Quarry.app/Contents/Info.plist"))
+          if plist.get("CFBundleIdentifier") != "io.github.danchamorro.quarry":
+              raise SystemExit(f"unexpected CFBundleIdentifier: {plist.get('CFBundleIdentifier')!r}")
+          rel_tag = plist.get("QuarryReleaseTag")
+          if rel_tag != expected_tag:
+              raise SystemExit(f"QuarryReleaseTag mismatch: {rel_tag!r} != {expected_tag!r}")
+          rel_rev = str(plist.get("QuarryGitRevision", "")).strip().lower()
+          if rel_rev != expected_commit:
+              raise SystemExit(f"QuarryGitRevision mismatch: {rel_rev!r} != {expected_commit!r}")
+          if plist.get("QuarrySourceStatus") != "clean":
+              raise SystemExit(f"unexpected QuarrySourceStatus: {plist.get('QuarrySourceStatus')!r}")
+          build = str(plist.get("CFBundleVersion", "")).strip()
+          if not build.isdigit() or int(build) <= 0:
+              raise SystemExit(f"invalid CFBundleVersion: {build!r}")
+          print(build)
+          PY
+          )"
+
+          # Fetch existing published feed files strictly; fail on transient/5xx errors or
+          # unexpected 404s so the other channel (stable vs beta) can never be silently dropped
+          # or downgraded. Initial bootstrap requires explicit workflow_dispatch bootstrap=true.
+          fetch_code() {
+            curl -sS -L -o "$2" -w '%{http_code}' "$1"
+          }
+          CODE_MANIFEST="$(fetch_code "https://updates.quarrycsv.com/latest.json" "$RUNNER_TEMP/existing-latest.json")"
+          CODE_SIG="$(fetch_code "https://updates.quarrycsv.com/latest.json.sig" "$RUNNER_TEMP/existing-latest.json.sig")"
+          CODE_APPCAST="$(fetch_code "https://updates.quarrycsv.com/appcast.xml" "$RUNNER_TEMP/existing-appcast.xml")"
+
+          EXISTING_ARGS=()
+          if [[ "$CODE_MANIFEST" == "200" && "$CODE_SIG" == "200" && "$CODE_APPCAST" == "200" ]]; then
+            EXISTING_ARGS=(
+              --existing-manifest "$RUNNER_TEMP/existing-latest.json"
+              --existing-manifest-sig "$RUNNER_TEMP/existing-latest.json.sig"
+              --existing-appcast "$RUNNER_TEMP/existing-appcast.xml"
+            )
+          elif [[ "$ALLOW_BOOTSTRAP" == "true" && "$CODE_MANIFEST" == "404" && "$CODE_SIG" == "404" && "$CODE_APPCAST" == "404" ]]; then
+            EXISTING_ARGS=(--allow-empty-existing)
+          else
+            echo "error: refusing to publish with missing/inconsistent/unreachable existing feed (manifest=$CODE_MANIFEST sig=$CODE_SIG appcast=$CODE_APPCAST allow_bootstrap=$ALLOW_BOOTSTRAP). For first-ever feed bootstrap, trigger workflow_dispatch with bootstrap=true." >&2
+            exit 1
+          fi
+
+          BASE_DL="https://github.com/danchamorro/quarry/releases/download/${TAG}"
+          python3 -B scripts/generate-update-feeds.py \
+            --tag "$TAG" \
+            --build "$BUILD_NUM" \
+            --published-at "$PUBLISHED_AT" \
+            --summary "Quarry ${TAG} is now available on GitHub Releases." \
+            --release-notes-url "https://github.com/danchamorro/quarry/releases/tag/${TAG}" \
+            --macos-zip-url "${BASE_DL}/Quarry-${TAG}-macos-arm64.zip" \
+            --macos-zip-file "$RUNNER_TEMP/release-assets/Quarry-${TAG}-macos-arm64.zip" \
+            --macos-dmg-url "${BASE_DL}/Quarry-${TAG}-macos-arm64.dmg" \
+            --linux-x86-64-deb-url "${BASE_DL}/Quarry-${TAG}-linux-x86_64.deb" \
+            --linux-arm64-deb-url "${BASE_DL}/Quarry-${TAG}-linux-arm64.deb" \
+            --linux-x86-64-tar-url "${BASE_DL}/Quarry-${TAG}-linux-x86_64.tar.gz" \
+            --linux-arm64-tar-url "${BASE_DL}/Quarry-${TAG}-linux-arm64.tar.gz" \
+            --linux-x86-64-deb-sha256 "$SHA_X86_DEB" \
+            --linux-arm64-deb-sha256 "$SHA_ARM_DEB" \
+            --linux-x86-64-tar-sha256 "$SHA_X86_TAR" \
+            --linux-arm64-tar-sha256 "$SHA_ARM_TAR" \
+            "${EXISTING_ARGS[@]}" \
+            --verify-public-key "G+Ar/3ShL2n+fmP3LlxqP4dkGyGmR3uPX+nYvODnD5U=" \
+            --out-dir "$RUNNER_TEMP/update-feeds"
+      - name: Install integrity-locked Wrangler CLI
+        if: steps.feed_secrets.outputs.enabled == 'true'
+        run: npm ci --prefix scripts/cloudflare-pages --ignore-scripts --no-audit --no-fund
+      - name: Deploy signed update feeds to Cloudflare Pages (updates.quarrycsv.com)
+        if: steps.feed_secrets.outputs.enabled == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          ./scripts/cloudflare-pages/node_modules/.bin/wrangler pages deploy "$RUNNER_TEMP/update-feeds" \
+            --project-name quarry-updates \
+            --branch main \
+            --commit-dirty=true
