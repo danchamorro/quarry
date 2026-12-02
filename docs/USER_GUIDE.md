@@ -1,212 +1,694 @@
 # Quarry User Guide
 
-This guide explains how to open, inspect, edit, filter, reshape, sort, slice, bookmark, and save
-delimited files in the Quarry desktop app on **macOS** and **Linux / Omarchy**.
+This guide explains how to open, inspect, edit, filter, query, reshape, sort, slice, split, bookmark, watch, and save delimited files in the Quarry desktop app and `quarry` CLI on **macOS** and **Linux / Omarchy**.
 
-This guide follows `main`. For a downloaded build, use the matching release tag in GitHub’s branch selector.
+This guide covers all user-facing features shipped through **v0.2.0-beta.9** (and `main`). For an earlier downloaded build, use the matching release tag in GitHub’s branch selector.
 
 ## Contents
 
 - [Getting started](#getting-started)
-- [Use the CLI](#use-the-cli)
-- [Version and feedback](#version-and-feedback)
-- [How to](#how-to)
-  - [Choose a theme](#choose-a-theme)
-  - [Wrap long cells (Adaptive Word Wrap)](#wrap-long-cells-adaptive-word-wrap)
+  - [1. Install and open Quarry](#1-install-and-open-quarry)
+  - [2. Open a file](#2-open-a-file)
+  - [Character encodings](#character-encodings)
+  - [3. Understand the grid](#3-understand-the-grid)
+  - [4. Make a safe first edit](#4-make-a-safe-first-edit)
+- [Opening, slicing, and watching files](#opening-slicing-and-watching-files)
   - [Work with tabs and multiple windows](#work-with-tabs-and-multiple-windows)
   - [Pause indexing and read the Live Resource HUD](#pause-indexing-and-read-the-live-resource-hud)
   - [Open a section of a huge file](#open-a-section-of-a-huge-file)
-  - [Bookmark rows for quick navigation](#bookmark-rows-for-quick-navigation)
   - [Watch a growing file with Live Watch Mode](#watch-a-growing-file-with-live-watch-mode)
   - [Open compressed files](#open-compressed-files)
+  - [Split a file into parts](#split-a-file-into-parts)
   - [Combine files](#combine-files)
   - [Join files](#join-files)
+- [Navigating, inspecting, and copying data](#navigating-inspecting-and-copying-data)
   - [Navigate the grid](#navigate-the-grid)
-  - [Keyboard navigation, Vim motions, and the Command Palette](#keyboard-navigation-vim-motions-command-palette-and-column-jump)
-  - [Cell Inspector and hover previews](#cell-inspector-and-hover-previews)
+  - [Keyboard navigation, Vim motions, Command Palette, and Go to Row / Column](#keyboard-navigation-vim-motions-command-palette-and-go-to-row--column)
+  - [Bookmark rows for quick navigation](#bookmark-rows-for-quick-navigation)
+  - [Cell Inspector (Pretty JSON, stack traces, Markdown) and Hover-to-Peek](#cell-inspector-pretty-json-stack-traces-markdown-and-hover-to-peek)
   - [Use grid context menus](#use-grid-context-menus)
+  - [Select cells and Smart Copy (TSV, CSV, JSON, SQL IN, Markdown)](#select-cells-and-smart-copy-tsv-csv-json-sql-in-markdown)
   - [Inspect whitespace](#inspect-whitespace)
-  - [Select and copy data](#select-and-copy-data)
-  - [Add rows and columns](#add-rows-and-columns)
-  - [Delete rows](#delete-rows)
-  - [Find and remove duplicates](#find-and-remove-duplicates)
-  - [Edit cells and headers](#edit-cells-and-headers)
-  - [Undo and redo changes](#undo-and-redo-changes)
+- [Searching, filtering, and querying](#searching-filtering-and-querying)
   - [Find and replace text](#find-and-replace-text)
   - [Filter rows](#filter-rows)
+  - [Filter expressions (Query Bar & CLI `--where`)](#filter-expressions-query-bar--cli---where)
+  - [Bounded regular expressions](#bounded-regular-expressions)
+  - [Case matching](#case-matching)
   - [Export filtered rows](#export-filtered-rows)
+- [Editing and reshaping data](#editing-and-reshaping-data)
+  - [Edit cells and headers](#edit-cells-and-headers)
+  - [Undo and redo changes](#undo-and-redo-changes)
+  - [Add rows and columns](#add-rows-and-columns)
+  - [Delete rows](#delete-rows)
   - [Select columns](#select-columns)
   - [Clean up columns](#clean-up-columns)
   - [Split columns](#split-columns)
   - [Combine columns](#combine-columns)
   - [Move or delete columns](#move-or-delete-columns)
+  - [Find and remove duplicates](#find-and-remove-duplicates)
   - [Sort rows](#sort-rows)
-  - [Manage the visible columns](#manage-the-visible-columns)
-  - [Temporary storage, index cache, and free space](#temporary-storage-index-cache-and-free-space)
+- [Viewing, themes, and customization](#viewing-themes-and-customization)
+  - [Manage visible and pinned columns](#manage-visible-and-pinned-columns)
+  - [Freeze header preamble rows](#freeze-header-preamble-rows)
+  - [Wrap long cells (Adaptive Word Wrap)](#wrap-long-cells-adaptive-word-wrap)
+  - [Semantic value tinting and Focus Mode](#semantic-value-tinting-and-focus-mode)
+  - [Choose a theme (System, Light, Dark, Omarchy, Custom TOML)](#choose-a-theme-system-light-dark-omarchy-custom-toml)
+  - [Customize keybindings (`keymap.toml`)](#customize-keybindings-keymaptoml)
+- [Saving, storage, recovery, and updates](#saving-storage-recovery-and-updates)
   - [Save, Save As, and discard](#save-save-as-and-discard)
-- [Case matching](#case-matching)
-  - [Bounded regular expressions](#bounded-regular-expressions)
-  - [Filter expressions in the Query Bar and CLI](#filter-expressions-query-bar--cli---where)
+  - [Temporary storage, index cache, and free space](#temporary-storage-index-cache-and-free-space)
+  - [Inspecting file issues and creating recovery copies](#inspecting-file-issues-and-creating-recovery-copies)
+  - [In-app updates (opt-in, zero telemetry)](#in-app-updates-opt-in-zero-telemetry)
+  - [Version and feedback](#version-and-feedback)
+- [Use the CLI](#use-the-cli)
 - [Mouse and keyboard reference](#mouse-and-keyboard-reference)
 - [Troubleshooting](#troubleshooting)
-- [Inspecting file issues and creating recovery copies](#inspecting-file-issues-and-creating-recovery-copies)
+
+---
 
 ## Getting started
 
 ### 1. Install and open Quarry
 
-Follow [Build from Source](../README.md#build-from-source) in the README, or use
-[Download & Install](../README.md#download--install) for a prebuilt release.
-For macOS packaging, updates, and rollback, see the [macOS packaging guide](MACOS_PACKAGING.md).
-For Linux and Omarchy Wayland/Hyprland builds and theme sync, see the [Linux & Omarchy guide](LINUX_AND_OMARCHY.md).
+Follow [Download & Install](../README.md#download--install) for a prebuilt macOS `.dmg`, Debian/Ubuntu `.deb`, or Linux/Omarchy `.tar.gz` archive, or follow [Build from Source](../README.md#build-from-source) in the README.
+
+- For macOS packaging, updates, and rollback, see the [macOS packaging guide](MACOS_PACKAGING.md).
+- For Linux `.deb` packages, Wayland/Hyprland builds, GNOME titlebar controls, and Omarchy theme sync, see the [Linux & Omarchy guide](LINUX_AND_OMARCHY.md).
 
 ### 2. Open a file
 
-Quarry supports comma, tab, pipe, and semicolon-delimited files. It also opens
-gzip-compressed (`.gz`) files read-only; see
-[Open compressed files](#open-compressed-files). Open a file in any of these ways:
+Quarry supports comma, tab, pipe, and semicolon-delimited files. It also opens gzip-compressed (`.gz`) files read-only; see [Open compressed files](#open-compressed-files). Open a file in any of these ways:
 
-- Choose **File → Open…** (Command+O on macOS, Ctrl+O on Linux).
+- Choose **File → Open…** (`Command+O` on macOS, `Ctrl+O` on Linux), or click **Open file…** on the welcome screen (which also offers **Open Section…**, **Combine Files…**, and **Join Files…**).
+- Drag and drop one or more files onto any Quarry window.
 - Double-click a CSV in Finder on macOS after associating its file type with Quarry.
 - Pass one or more file paths on the command line (for example, `quarry-gpui data.csv`).
 
-Each file opens in a tab. Selecting multiple files in **Open…** opens all of them.
-Opening the same file again focuses its existing tab and preserves its state.
+Each file opens in a tab. Selecting multiple files in **Open…** opens all of them. Opening the same file again focuses its existing tab and preserves its state.
 
-Quarry detects the delimiter and header row automatically. If the result is
-wrong, open **Format**, choose the correct delimiter, header, and encoding settings, then
-click **Reopen**. You must save or discard unsaved changes before
-reopening the file with different settings.
+Quarry detects the delimiter and header row automatically. If the result is wrong, open **Format** in the toolbar, choose the correct delimiter, header, header offset, and encoding settings, then click **Reopen**. You must save or discard unsaved changes (and stop Live Watch if active) before reopening with different settings.
 
 ### Character encodings
 
-Quarry supports UTF-8, UTF-16 LE, UTF-16 BE, Windows-1252, and ISO-8859-1
-(Latin-1). **Auto** recognizes Unicode byte-order marks (BOMs); without a BOM,
-it uses UTF-8. It does not guess legacy encodings.
+Quarry supports **UTF-8**, **UTF-16 LE**, **UTF-16 BE**, **Windows-1252**, and **ISO-8859-1** (Latin-1). **Auto** recognizes Unicode byte-order marks (BOMs); without a BOM, it uses UTF-8. It does not guess legacy encodings.
 
-If accented characters look wrong, choose the encoding in **Format** and
-click **Reopen**. For a file that cannot open with Auto, use
-**File → Open with Encoding**. UTF-16 without a BOM needs an explicit
-little-endian or big-endian choice. The Format panel shows the resolved encoding.
+If accented characters look wrong, choose the encoding in **Format** and click **Reopen**. For a file that cannot open with Auto, use **File → Open with Encoding** (**UTF-8…**, **UTF-16 LE…**, **UTF-16 BE…**, **Windows-1252…**, or **ISO-8859-1…**). UTF-16 without a BOM needs an explicit little-endian or big-endian choice. The Format popover shows the resolved encoding.
 
-**Save**, **Save As…**, working changes, and filtered exports retain the source
-encoding and its BOM policy, including a BOM-only file when a headerless filtered export has no matches. Untouched records retain their original bytes.
-If a character cannot be represented in that encoding, the save fails without
-replacing the source or publishing a partial copy. Choose **Save As UTF-8…**
-to save all current changes in a Unicode copy instead. This option is also
-available for an unchanged non-UTF-8 file.
+**Save**, **Save As…**, working changes, and filtered exports retain the source encoding and its BOM policy, including a BOM-only file when a headerless filtered export has no matches. Untouched records retain their original bytes. If a character cannot be represented in that encoding, the save fails without replacing the source or publishing a partial copy. Choose **File → Save As UTF-8…** to save all current changes in a Unicode copy instead. This option is also available for an unchanged non-UTF-8 file.
 
-Malformed UTF-16 and undefined Windows-1252 bytes produce errors rather than
-replacement characters. Existing invalid UTF-8 bytes remain read-only.
-UTF-32 and other legacy encodings are not supported.
+Malformed UTF-16 and undefined Windows-1252 bytes produce errors rather than replacement characters. Existing invalid UTF-8 bytes remain read-only. UTF-32 and other legacy encodings are not supported.
 
-The CLI accepts **--encoding** on file commands: **auto**, **utf-8**,
-**utf-16le**, **utf-16be**, **windows-1252**, or **iso-8859-1**. For example:
+The CLI accepts `--encoding` on file commands: `auto`, `utf-8` (`utf8`), `utf-16le` (`utf16le`), `utf-16be` (`utf16be`), `windows-1252` (`windows1252`, `cp1252`), or `iso-8859-1` (`latin1`). For example:
 
-    quarry convert-utf8 legacy.csv --encoding windows-1252 --output unicode.csv
+```sh
+quarry convert-utf8 legacy.csv --encoding windows-1252 --output unicode.csv
+```
 
 ### 3. Understand the grid
 
-- The top menu bar (`Quarry`, `File`, `Edit`, `Data`, `View`, `Window`) holds
-  every command and its platform shortcut (the native system menu bar on macOS,
-  or an in-window menu bar on Linux).
-- The tab strip switches between open documents and includes **Move to Window**
-  and **+ Window** controls. An accent dot marks unsaved changes.
-- The toolbar provides quick access to the active file or section badge,
-  **Format**, **Row** jump + **Go**, **Undo** / **Redo**, **Columns**,
-  **Filters**, **Bookmarks**, **Find**, **Sort**, **Duplicates**, **Clean**,
-  **Query**, **Inspect**, **Watch**, **Wrap**, **Whitespace**, and save actions.
-- The numbered column ruler identifies one-based file columns. View-only hiding
-  and reordering preserve those column numbers.
-- The row below the ruler contains column headers when the file has a header row.
-- The `#` gutter on the left shows one-based data-row numbers (excluding the
-  header) and marks bookmarked rows with an accent dot.
-- Text cells align left and numeric cells align right using tabular figures (`tnum`).
-- Quarry supports **System**, **Light**, **Dark**, **Omarchy**, and local **Custom** TOML themes via **View → Theme**.
-- The footer shows row counts, file or section size, column counts, and encoding
-  on the left, and the indexing state plus **Live Resource HUD** (memory, free
-  disk, and tab counts) on the right.
-- Warnings and errors appear in a dismissible strip; ordinary status updates
-  stay in the footer.
+- **Menu bar:** `Quarry`, `File`, `Edit`, `Data`, `View`, and `Window` hold every command and its platform shortcut (the native system menu bar on macOS; on Linux, an in-window menu bar that integrates window drag, double-click maximize/restore, right-click window menu, and Minimize/Maximize/Close buttons on client-decorated Wayland desktops such as Ubuntu GNOME while staying compact without duplicate buttons on server-decorated desktops such as Hyprland/Omarchy).
+- **Tab strip:** Switches between open documents and includes **Move to Window** and **+ Window** controls. An accent dot marks unsaved changes.
+- **Toolbar:** Provides quick access to the active file button, **Format**, **Row** jump + **Go**, **Undo**, **Redo**, **Columns**, **Filters**, **Query**, **Inspect**, **Bookmarks**, **Find**, **Sort**, **Duplicates**, **Clean**, **Whitespace**, **Tint**, **Wrap**, **Focus**, **Watch**, **Save**, and **Save As…**.
+- **Column ruler & headers:** The numbered ruler identifies one-based file columns. View-only hiding, pinning, and reordering preserve those column numbers. Below the ruler sit any frozen header preamble rows (`H1`, `H2`, …) and the column headers when the file has a header row.
+- **Row gutter (`#`):** Shows one-based data-row numbers (excluding the header and frozen preamble) and marks bookmarked rows with an accent dot.
+- **Data grid:** Text cells align left and numeric cells align right using tabular figures (`tnum`). Full horizontal and vertical grid lines separate cells, with a stronger divider after left-pinned columns.
+- **Footer / status bar:** Shows row counts, visible row range, active selection counts (`R×C cells selected`), file or section size, column counts, and encoding on the left; and indexing status (with inline **Pause**/**Resume** and **Cancel** buttons), save cancellation, the **Live Resource HUD** (memory, free disk space, and tab counts), and the `VIM` / `g…` badges on the right.
+- **Banners:** Warnings, errors, Live Watch controls, section boundary notices, duplicate previews, and Linux update notifications appear in dedicated dismissible/actionable banners above the grid; ordinary status updates stay in the footer.
 
-Quarry displays the first rows before the complete file index is ready. You can
-start reading, editing, bookmarking, and filtering immediately. Find actions and
-Sort become available after indexing finishes.
+Quarry displays the first rows before the complete file index is ready. You can start reading, editing, bookmarking, and filtering immediately. Sort becomes available after indexing finishes; Find becomes available once indexing finishes or while indexing is paused (searching up to the indexed prefix).
 
 ### 4. Make a safe first edit
 
-1. Double-click a cell (or select it and press Enter or F2).
-2. Change its value and use **Apply edit**.
+1. Double-click a cell (or select it and press `Enter` or `F2`).
+2. Change its value and click **Apply edit**.
 3. Confirm the unsaved indicator on the tab and in the footer.
 4. Choose **File → Save As…** (or click **Save As…**) and select a new filename.
 
 This creates an edited copy and preserves the original file.
 
-## Use the CLI
+---
 
-The Linux archive installs the desktop launcher and a separate `quarry` command. On macOS, build the CLI using the [source instructions](../README.md#build-from-source). Use the path to that binary in place of `quarry` if it is outside your shell’s search path.
+## Opening, slicing, and watching files
 
-For a quick preview or literal search, run:
+### Work with tabs and multiple windows
+
+Use **File → Open…** (`Command+O` on macOS, `Ctrl+O` on Linux), drag-and-drop, Finder on macOS, or CLI paths to open files in separate tabs. Click a tab, or use **`Command+Shift+]` / `Command+Shift+[`** on macOS (**`Ctrl+Tab` / `Ctrl+Shift+Tab`** on Linux), to switch tabs. Choose **Window → New Window** (`Command+N` / `Ctrl+N`) to open another window, or **Window → Move Tab to New Window** (or **Move to Window** in the tab bar) to detach the active tab into its own window.
+
+Each tab keeps its edits, Undo/Redo history, bookmarks, selection, visible and pinned columns, row position, search, filters, Query Bar draft, and background progress. Menus, copying, and save shortcuts act on the active tab in the focused window.
+
+Click a tab’s **×**, choose **File → Close Tab**, or press `Command+W` / `Ctrl+W` to close it. Unsaved changes prompt with **Keep Editing**, **Discard**, and **Save** (or **Save As…** for a speculative section). Active file operations finish before the tab closes; you can keep editing or cancel the operation. Quitting (`Command+Q` / `Ctrl+Q`) reviews every modified document across all windows. Cancelling any quit prompt retains all tabs and their edits.
+
+Quarry runs in a single process and is verified with **200 open tabs** across multiple windows while keeping at most **two simultaneous file-writing operations** running at once. Clean idle tabs automatically transition to a dormant state so open file descriptors stay strictly below 128 and RAM stays bounded; clicking a dormant tab rehydrates it automatically. **Save As…** and export cannot overwrite a file currently open or being written in another tab.
+
+### Pause indexing and read the Live Resource HUD
+
+When you open a multi-gigabyte file, Quarry shows the first rows immediately and indexes the rest in the background:
+
+- Choose **Data → Pause / Resume Indexing**, use the Command Palette (**Pause / Resume Indexing**), or click **Pause** / **Resume** in the status bar to pause background indexing without holding worker threads, then resume whenever you are ready. You can also click **Cancel** in the status bar to stop indexing at the current frontier (choose **File → Reload from Disk** later to re-index).
+- While indexing is paused, you can still inspect, bookmark, and edit already indexed rows. Find and Filter scans note when they reach the current partial index frontier.
+- The **Live Resource HUD** in the bottom-right status bar reports live process memory (`phys_footprint` on macOS, `VmRSS` on Linux), free disk space on the active document and temporary-storage volumes (highlighted as a warning when low), and open vs. active tab counts without blocking the UI thread.
+
+### Open a section of a huge file
+
+For multi-gigabyte to multi-terabyte files where you only need a slice of the file right away, choose **File → Open Section…** (`Command+Shift+O` on macOS, `Ctrl+Shift+O` on Linux):
+
+1. Click **Browse…** to pick the file (if a document is already active, the modal pre-populates its path and format settings), and adjust **Encoding**, **Delimiter**, and **Header** if needed.
+2. Enter a **From** offset and **Size** (or **To** offset) in `Bytes`, `KiB`, `MiB`, `GiB`, or `TiB`, or use the **Coarse position** controls (`-1%`, `+1%`, `0%`, `25%`, `50%`, `75%`). The typed **From**, **To**, and **Size** fields use exact checked 64-bit integer arithmetic (safe above 2^53 and verified on a 20 TiB sparse file), while the coarse percentage controls compute approximate floating-point fractions—enter exact byte boundaries directly in **From** or **To** when precision matters.
+3. Leave **No quoted fields (quote = None)** unchecked for normal CSVs with quoting. Only check it if you know the file contains no quoted fields and want Quarry to snap boundaries outward on encoding-aligned line endings immediately as **`Verified`** (global row numbers remain unknown until you run **Verify Boundary**).
+4. Click **Open Section**. With quoting enabled, Quarry snaps boundaries outward to newline boundaries so ordinary rows align cleanly. However, complete logical record boundaries are guaranteed only for **`Verified`** sections: if an interior offset lands inside a quoted multiline field, `Speculative` alignment can treat an embedded newline as a row start. Verify boundaries before relying on boundary rows or exporting them via **Save As…**.
+5. Inspect the displayed trust status in the section banner above the grid (starting at byte 0 does not automatically guarantee `Verified` when the range exceeds the 16 MiB synchronous checkpoint scan limit without a parent index, whereas a nearby validated parent checkpoint can verify an interior section immediately):
+   - **`Verified`:** Record boundaries are proven from byte 0 (via a synchronous scan within 16 MiB, a validated parent checkpoint, a background boundary verification scan, or quote-free mode). Both **Save** (Guarded Section Splice-Save) and **Save As…** (Save Section As New File) are enabled, along with section-scoped cell edits, **Insert Rows…**, **Delete Selected Rows**, **Replace All**, **Undo / Redo**, and **Split File…**. *(If you reordered columns in **Columns**, click **Reset** in **Columns** before in-place **Save**, or use **Save As…**.)*
+   - **`Speculative`:** Opened without a verified boundary scan. You can browse, filter, bookmark, edit cells, and **Save As…** (Save Section As New File), while in-place splice-save and **Split File…** stay blocked until the boundary is verified.
+6. To upgrade a `Speculative` section to `Verified`, choose **Data → Verify Section Boundary** or click **Verify Boundary** in the section banner. Verification runs in the background and can be paused, resumed, or cancelled cleanly. If verification shifts the section boundaries while you have unsaved edits, saving back to the parent file is blocked; use **Save Section As New…** to preserve your draft, or **Reopen Verified** to reload the section at the verified boundaries.
+7. Choosing **Save** (`Command+S` / `Ctrl+S`) on a `Verified` section performs a **Guarded Section Splice-Save**, assembling `prefix + edited section + suffix` in private staging (using APFS copy-on-write on macOS or Linux `FICLONE` when supported, with a bounded streaming fallback) and atomically replacing the source only after confirming the source file did not change externally. Open sibling tabs pointing at the parent file receive a reload notice automatically.
+
+Whole-file schema operations—header edits, column insert/delete/move/split/combine, **Sort Rows…**, **Find & Remove Duplicates…**, and **Join Files…**—cannot be splice-saved into a parent file; use **Save Section As New…** (or open the full file) instead.
+
+### Watch a growing file with Live Watch Mode
+
+Point Quarry at an actively appended CSV or TSV file (such as an ETL export or log stream) and watch new rows appear without losing your scroll position:
+
+- **Start or stop Live Watch:** Click **Watch** in the toolbar (which changes to **Watching**), choose **Data → Live Watch**, run **Toggle Live Watch** from the Command Palette, or press **`Command+Shift+L`** (macOS) / **`Ctrl+Shift+L`** (Linux). Live Watch is opt-in and available on clean, uncompressed whole files once initial indexing finishes (compressed `.gz` files, dirty tabs, and bounded sections cannot enter Live Watch).
+- **Read-only while watching:** Editing, Undo/Redo, format changes, Save, Save As, **Split File…**, and structural transforms stay disabled until you click **Stop Watch** (or press `Command+Shift+L` / `Ctrl+Shift+L`). Stopping Live Watch cleanly returns the tab to normal editable mode, reconciles the final EOF state, and refreshes any enabled sidecar index cache once.
+- **Tail-follow and scroll preservation:** Live Watch starts following the tail automatically. Scroll up at any time to inspect earlier rows—tail-follow pauses automatically while Quarry keeps reading new rows in the background with zero scroll jump. Click **Follow Tail** in the watch banner (or scroll back to the bottom) to resume following live output.
+- **Incremental filters and provisional tail:** Any active filter evaluates only newly appended rows instead of rescanning the file. An unterminated trailing line stays provisional (capped at the 64 MiB record limit) until its newline arrives, safely carrying partial UTF-8 sequences, odd UTF-16 bytes, surrogate pairs, quoted fields, and split `CRLF` endings across writes.
+- **Rotation, truncation, and rewrite detection:** Quarry uses native OS notifications (`kqueue` on macOS, `inotify` on Linux) and bounded polling on network volumes, checking the file size, path identity, and committed tail seam (`4 KiB`) on every growth event. Rename rotation drains remaining bytes from the old file handle, stops Live Watch, and offers **Open New File**; truncation or `copytruncate` / seam overwrites stop Live Watch and offer **Reload from Disk**. *(Note: an append-only tail watcher cannot detect a silent in-place overwrite strictly earlier than the 4 KiB tail seam that keeps total file size unchanged; stop Live Watch and reload if you need full-file re-verification.)*
+
+### Open compressed files
+
+Quarry opens gzip-compressed delimited files, such as `sales.csv.gz`, read-only. Open them like any other file via **File → Open…**, **File → Open with Encoding**, drag-and-drop, Finder on macOS, or CLI arguments.
+
+1. Quarry shows the first rows as a preview. When prompted, choose **Decompress Full File** to expand and index the data in private temporary storage, or **Preview Only** to keep just the initial rows.
+2. After full decompression, you can navigate the file, inspect cells, find values, filter rows, and export matches. Check free space on the scratch volume if decompression fails.
+3. To edit the data, choose **Save As…**. Quarry suggests the name without `.gz` (`sales.csv`) and writes an uncompressed copy, which then opens as an ordinary, editable document. **Save As UTF-8…** also converts the encoding.
+
+A compressed document never changes. Save, cell and header editing, Replace, inserting or deleting rows and columns, column tools, sorting, duplicates, **Split File…**, Live Watch, Undo, and Discard Changes are unavailable. Quarry writes only uncompressed files, so it refuses output names that end in `.gz` or `.tgz`. **Combine Files…** and **Join Files…** need an uncompressed copy.
+
+If a valid gzip file fails to open because its delimited text is malformed, the error banner offers **Inspect…**. Quarry decompresses the file, without reading it as rows, into a private temporary copy and reports where the text is malformed. Quarry removes the copy when you inspect another file, close the tab, or quit. When the malformed text comes after the first rows, the tab keeps those rows as a preview, and **Inspect…** or **File → Inspect File & Recovery…** inspects the whole file the same way.
+
+The temporary copy needs free space equal to the expanded size. It goes in the folder chosen in **File → Temporary Storage…**, and Quarry removes it when you close the tab or quit. Decompression counts toward the two simultaneous file operations. If you cancel, or the file is damaged or the disk fills, Quarry removes the copy and keeps only the first rows as a preview; choose **File → Reload from Disk** to try again. Changing the delimiter, header, or encoding reuses the finished copy instead of decompressing again.
+
+Quarry checks every gzip member’s checksum and length, and rejects truncated, damaged, or trailing data. It does not open Zstandard (`.zst`), bzip2, XZ, ZIP, or tar archives (`.tar.gz`, `.tgz`). Decompress those first, or recompress the file with gzip.
+
+In the CLI, `open`, `inspect`, `viewport`, `search`, `filter`, `export`, `suggest-date-format`, and `convert-utf8` read `.gz` files. `--temp-dir DIRECTORY` chooses the folder for the temporary copy, and `--max-decompressed-bytes` caps its size (for example `1GB`). `quarry open FILE.gz --no-wait` reads only the first rows and writes no temporary file. The CLI removes the temporary copy when the command ends, fails, or is interrupted with `Ctrl+C`.
 
 ```sh
-quarry open orders.csv --rows 10 --no-wait
-quarry search orders.csv --query "pending"
+quarry convert-utf8 sales.csv.gz --output sales.csv --max-decompressed-bytes 20GB
 ```
 
-On `main`, a header named `total` can be used directly in a numeric filter. Give the export a new filename. The original file stays intact.
+### Split a file into parts
+
+Open a document (or a `Verified` section) and choose **File → Split File…** (or run **Split File…** from the Command Palette):
+
+1. **Choose how to split:**
+   - **Rows per part** (default: `1000`): enter a positive number of data rows per output file (quoted multiline fields count as one row).
+   - **Split at bookmarks:** check **Split at bookmarks** after bookmarking the first data row of each new part. The first part starts at the beginning of the data. This option requires completed indexing and resolved bookmark offsets.
+2. **Choose Headers:** select **Every file** (default), **First file only**, or **No headers**. If you froze multiple header preamble rows, the choice applies to the whole header band. Header rows do not count toward **Rows per part**. If the document has neither column names nor a frozen preamble, the field stays fixed to **No headers**.
+3. **Optional Footer:** enter a single-line record (no embedded CR/LF line breaks) using the document’s delimiter and encoding to append at the end of every part.
+4. **Choose output folder:** adjust **New folder name** (defaults to `<stem>_parts`, so `orders.csv` suggests `orders_parts`) and click **Choose Location…** if you want a different parent directory. Existing folders are never overwritten, and folder names beginning with `.quarry-split-` are reserved for temporary staging.
+5. **Check & Split:** click **Check Split** to scan the document in the background and preview the exact data-row count, part count, filename range, and required output bytes. Click **Change Settings** to revise options, or click **Split** to write all numbered parts together and publish the new folder atomically. Use **Cancel Job** at any time during checking or writing to abort cleanly without leaving partial output.
+
+**Important behavior:**
+
+- Unsaved cell and header edits are included in the split output; the open document and original source file stay unchanged.
+- With a filter active, the split still includes all data rows in the document (hidden rows as well as visible rows).
+- Each split can produce up to **10,000 files**.
+- For a `Speculative` section, run **Data → Verify Section Boundary** before splitting so no part can start inside a multiline record.
+- **Split File…** is disabled while Live Watch is active, on compressed `.gz` files, or while another conflicting file operation or inline edit is open.
+
+### Combine files
+
+Use **File → Combine Files…** (also available with no file open) to stack the rows from two or more matching files into one new file.
+
+1. Click **+ Add Files…** and select the files. Add more files if needed.
+2. Use **↑**, **↓**, and **×** to set the output order or remove inputs.
+3. Leave **First row is header** checked when every file has a header. For headerless files, uncheck it so every first row remains data. Choose the delimiter (or leave **Auto** to detect it independently in each input) and encoding.
+4. Click **Check Files**. Quarry scans all records in the background and reports the matching file, column, and data-row counts. Click **Cancel Job** to stop early.
+5. Click **Choose Output…**, select a new file name, review output size and available space, then click **Combine**.
+6. When complete, click **Open Combined File** to inspect or edit the result.
+
+All files must have the same encoding, delimiter, and number of columns in every record. Choose an explicit encoding in Combine Files for legacy or BOM-less UTF-16 inputs; convert mixed encodings to UTF-8 first. For files with headers, the decoded column names must match exactly in the same order, including case and spaces. Quarry identifies the input and record when a mismatch or malformed record is found. Empty files and repeated selection of the same path are rejected; header-only files are allowed.
+
+With headers enabled, the output contains one header and every data row in the selected file order, including duplicates. Without headers, every row remains data. Values, quoting, and record endings are preserved; an unterminated record receives a line ending to keep the next file separate (`CRLF` when needed to preserve a trailing carriage return in the last field, otherwise `LF`). Encoding BOMs from subsequent inputs are omitted. The 64 MiB record and 65,536-column limits apply. A missing field is an incompatible row; an explicitly empty field is preserved.
+
+Combining reads the selected **saved files on disk**. It leaves every input and the current document unchanged; unsaved edits in an open document are not included. Save those edits first if they should be combined. The output must be a new file: an existing destination is never overwritten. Cancellation or failure removes unpublished output. Changes to an input after the file check require checking again.
+
+Opening the result creates a tab and retains every other document’s unsaved work. Because combining creates a separate file, it is not part of the current document’s Undo history.
+
+### Join files
+
+Use **File → Join Files…** to match records from two different files and bring their columns into a new file (for example, matching an orders file’s customer ID to a customers file’s ID to add the customer’s city to each order).
+
+1. Under **Main input** and **Additional input**, click **Browse File…** for a saved file or pick an open tab under **Use open tab:** to include its current edits. For a saved file, set **First row is header** in the join dialog. An open tab uses its existing header setting; change it via **Format** in that tab before starting the join.
+2. Choose the **Join mode**: **Inner** keeps matching pairs; **Left** also keeps unmatched Main rows; **Right** also keeps unmatched Additional rows; **Full Outer** keeps unmatched rows from both inputs.
+3. Under **Match rows where**, open the searchable **Main** and **Additional** dropdowns and choose a column from each file (type to filter by name or number). Use **+ Add matching condition** to add composite key pairs (all conditions must match, up to 16). Check **Require unique keys on this input** if repeated nonempty keys should stop the join.
+4. In **Output columns**, check the fields to write and use **↑** / **↓** to set their order.
+5. Click **Preview** and review the counts and sample rows. Two Main rows and three Additional rows with the same key produce six matching pairs. Check the acknowledgement box if many-to-many keys expand the output or if the full scan discovers extra columns beyond the initial headers.
+6. Click **Choose Output…**, select a new filename, and click **Create Joined File**. When it finishes, click **Open Joined File** to inspect the result.
+
+Keys match complete text values. Comparison is case-sensitive by default; check **Ignore ASCII case** to ignore English-letter case in keys. Leading zeros, whitespace, non-ASCII case, and Unicode normalization differences remain significant, and matching never modifies saved values. A missing or zero-length key component never matches another row (including another empty key). In the default mode, `001` and `1` are different keys.
+
+Main-retaining and matching-only results follow Main row order, then Additional row order for multiple matches. **Full Outer** appends Additional-only rows in their original order. **Right** follows Additional row order, then Main row order for multiple matches.
+
+Joining uses all current rows, including hidden columns independently of their display order. Clear filters and wait for selected inputs to become idle first. While analysis, a retained preview, or creation owns selected documents, Quarry reserves them against editing, saving, reloading, and closing while other documents remain usable. Clicking **Reset** or closing the dialog releases those reservations after cleanup.
+
+A full scan can find columns beyond those initially shown, including extra fields in later ragged rows. New columns are included by default and require renewed review. Missing fields become empty output cells. Automatic headings identify unnamed columns and disambiguate conflicting names by source and number. Select at least one output column (at most 65,536 in the result). The 64 MiB serialized-record limit applies to the result and its header. Header-only inputs are supported; a completely empty file needs a usable schema before it can be joined.
+
+The result is UTF-8 without a BOM, uses Main’s delimiter and `LF` record separators, and correctly quotes embedded delimiters, quotes, and line breaks. Large joins use Quarry’s multi-threaded partitioned hash-join engine (with automatic external sort-merge fallback for skewed keys) and can need substantial temporary disk space; choose a suitable **File → Temporary Storage…** folder beforehand. Creation never overwrites an existing destination, input, or active writer, and cancellation or failure cleans up unpublished temporary data.
+
+---
+
+## Navigating, inspecting, and copying data
+
+### Navigate the grid
+
+- Scroll vertically with the mouse, trackpad, or the right-side scrollbar.
+- Scroll horizontally with trackpad gestures, the bottom scrollbar, or **Shift+scroll**.
+- Enter a one-based data-row number in the toolbar’s **Row** field, then click **Go** or press `Enter` (or use **`Command+L`** / **`Ctrl+L`** for quick keyboard jumps).
+- Press `Page Up` and `Page Down` to move one viewport page at a time.
+
+The number of visible rows follows the available window height. When a filter is active, the toolbar’s direct physical row jump is disabled because the grid is showing matches rather than a continuous source-row range (use `Command+L` / `Ctrl+L` to jump to a visible match row instead).
+
+### Keyboard navigation, Vim motions, Command Palette, and Go to Row / Column
+
+#### Native arrow cursor and Tab behavior
+
+With focus in the data grid:
+
+- **Arrow keys (`Up`, `Down`, `Left`, `Right`)** move cell by cell across visible (including filtered) rows and shown columns without wrapping at edges or entering the row-number gutter.
+- **`Home` / `End`** (or **`Command+Left` / `Command+Right`** on macOS, **`Ctrl+Left` / `Ctrl+Right`** on Linux) jump to the first or last shown column in the current row.
+- **`Command+Up` / `Command+Down`** on macOS (**`Ctrl+Up` / `Ctrl+Down`** or **`Ctrl+Home` / `Ctrl+End`** on Linux) jump to the first or last visible row.
+- **`Page Up` / `Page Down`** step by one viewport page of rows.
+- **`Enter` or `F2`** opens the cell editor for the selected cell.
+- **`/`** opens and focuses the inline Filter Query Bar when the grid is focused outside text fields and IME composition.
+- **`Tab`** follows an explicit accessibility contract: outside edit mode, `Tab` moves focus out of the grid to the next control; inside the cell editor, `Tab` commits the edit and moves one cell right (`Shift+Tab` commits and moves one cell left, wrapping cleanly across row ends).
+
+#### Opt-in Vim motions
+
+Vim motions are **off by default** and persisted when enabled via **View → Vim Motions** or the Command Palette (**Toggle Vim Motions**). When enabled (indicated by the `VIM` badge in the status bar), single-key motions work strictly while the data grid is focused and never fire inside text inputs, during IME composition, or with system/VoiceOver modifier chords (`Ctrl+Option`):
+
+- `h`, `j`, `k`, `l`: move left, down, up, right
+- `0` / `$`: jump to the first or last shown column in the current row
+- `gg` / `G`: jump to the first or last visible row (`g` displays a `g…` pending-key badge in the status bar and expires after 800 ms)
+- `n` / `N`: jump to the next or previous Find match
+
+#### Command Palette (`Command+K` / `Ctrl+K`) and Go to Row / Column (`Command+L` / `Ctrl+L`)
+
+- Press **`Command+K`** on macOS (**`Ctrl+K`** on Linux) or choose **View → Command Palette…** to fuzzy-search and run enabled commands for the active window and tab.
+- Prefix a Command Palette query with **`#`** (for example `#142` or `#amount`) to search and jump directly to a 1-based source column by index or header name.
+- Press **`Command+L`** on macOS (**`Ctrl+L`** on Linux) or choose **Edit → Go to Row / Column…** to jump directly to:
+  - A 1-based visible row: enter `42` (offers visible row 42 first, then column `#42`), or force a row jump with `row:42`, `r:42`, or `:42`.
+  - A 1-based source column: enter `#142` or type part of a column header name.
+- Duplicate header names display their 1-based `#index` and occurrence count (for example `#2: amount` and `#10: amount`). Jumping to a hidden column automatically unhides it and centers it horizontally in the grid.
+
+### Bookmark rows for quick navigation
+
+Mark rows of interest while inspecting large datasets (or preparing boundaries for **File → Split File…**) without modifying the file:
+
+- **Toggle a bookmark:** Press **`Command+B`** (macOS) or **`Ctrl+B`** (Linux), right-click a row number in the `#` gutter and choose **Add Bookmark** / **Remove Bookmark**, choose **Edit → Toggle Bookmark**, or click **Toggle Row** inside the **Bookmarks** popover.
+- **Jump between bookmarks:** Press **`Command+]` / `Command+[`** on macOS (**`Ctrl+]` / `Ctrl+[`** on Linux), use **Edit → Next Bookmark / Previous Bookmark**, or click **Prev** / **Next** or any listed row inside the toolbar’s **Bookmarks** popover (**View → Bookmarks…**).
+- **Remove or clear bookmarks:** Click **×** next to a bookmark in the popover, choose **Edit → Clear Bookmarks**, or click **Clear All**.
+
+Bookmarks are session-only (up to **10,000** per document) and never alter saved file bytes. They stay attached across cell edits, filtering, saves, and tab dormancy, shift deterministically when you insert or delete rows, and clear cleanly with a notice (restorable via Undo) when a full-file Sort or Duplicate removal reorders or removes rows.
+
+### Cell Inspector (Pretty JSON, stack traces, Markdown) and Hover-to-Peek
+
+Inspect long, multiline, or structured cell payloads without widening columns or stalling scrolling:
+
+- **Hover-to-Peek:** Hover over any truncated or multiline cell to view a fast, bounded preview tooltip (up to 1 KiB, 8 lines, and 120 characters per line) read strictly from already-parsed viewport rows with zero extra file I/O. Short single-line cells stay uncluttered.
+- **Open the Cell Inspector drawer:** Press **`Command+I`** on macOS (**`Ctrl+I`** on Linux), click **Inspect** in the toolbar, choose **View → Cell Inspector**, right-click a cell and choose **Inspect Cell**, or run **Toggle Cell Inspector** from the Command Palette.
+- **Automatic format detection & syntax highlighting:** Automatically detects and highlights **JSON**, **Java/Python/Rust stack traces**, and **Markdown** (headings, fenced code blocks, inline code, lists, and blockquotes) using bounded per-line byte (`4 KiB`) and token (`256` tokens/line) budgets so multi-megabyte single-line cells stay responsive. Up to 1,000,000 lines are indexed per cell on a background thread.
+- **Pretty JSON preview & error diagnostics:** Valid JSON cells (up to **4 MiB** input, **16 MiB** formatted output, and **256** nesting levels) are pretty-printed in the background while preserving duplicate keys and exact numeric lexemes (`1.00`, arbitrary-precision integers, large exponents). Switch between **`Raw`** and **`Pretty JSON`** in the drawer’s action strip. Invalid JSON keeps the raw text visible and displays the exact line, column, and byte offset of the syntax error. For cells that are not auto-detected as JSON (such as top-level JSON primitives or ambiguous text), click **`Parse JSON`** to validate and format explicitly.
+- **Navigation, Copy, & Edit:** Inside the drawer, use `Up`/`Down`/`Page Up`/`Page Down` (and `Command/Ctrl+Up`/`Down` for top/bottom) to scroll lines, and `Left`/`Right`/`Home`/`End` (or **`◀`** / **`▶`**) to pan horizontally across long lines up to the 4 KiB per-line preview budget. Press **`Command+C`** / **`Ctrl+C`** or click **`Copy`** to copy the active view (raw text or formatted JSON, up to 64 MiB). Click **`Edit…`** to open the inline cell editor (cells up to **1 MiB** can be edited inline; larger cells stay inspectable and copyable). Press **`Escape`** inside the drawer to close it and return focus to the data grid.
+
+### Use grid context menus
+
+Right-click a column header, a row number in the `#` gutter, or a data cell to open a context menu for that part of the grid. **`Shift+F10`** opens the same menu from the keyboard, targeting the selected column first, then the selected row, then the selected cell.
+
+- **Column header:** **Insert Columns Before…**, **Insert Columns After…**, **Rename Column Header…**, **Pin Column Left** (or **Unpin Column**), **Unpin All Columns**, **Clean Up Columns…**, **Split Selected Column…**, **Combine Selected Columns…**, **Move Selected Columns…**, **Delete Selected Columns**, **Find Duplicates…**, and **Sort Rows…**. The clicked column becomes the selection anchor for these actions.
+- **Row number (`#` gutter):** **Add Bookmark** or **Remove Bookmark**, **Insert Rows Above…**, **Insert Rows Below…**, **Copy Row**, and **Delete Selected Rows**.
+- **Data cell:** **Inspect Cell**, **Filter to This Value**, **Filter Out This Value**, **Copy Cell** (or **Copy Range (R×C cells)** when right-clicking inside an active rectangular range), **Copy as TSV** (for single-cell clicks), **Copy as CSV**, **Copy as JSON**, **Copy as SQL IN (…)**, **Copy as Markdown**, and **Edit Cell…**. The two quick-filter actions replace the current filter with a single rule on the clicked cell’s column.
+
+Actions stay disabled while a conflicting operation or a pending split confirmation is in progress, on empty files that cannot take the action, and on documents that cannot be edited (compressed files, Live Watch tabs, or `Speculative` sections for disallowed actions), matching the equivalent menu and toolbar commands.
+
+### Select cells and Smart Copy (TSV, CSV, JSON, SQL IN, Markdown)
+
+- Click a cell to select it.
+- Hold **Shift** with **Arrow keys**, **Home/End**, **Page Up/Page Down**, **Command/Ctrl+Arrows**, or **Shift+Click** another cell to select a rectangular range in display space. The status bar shows the active `R×C cells selected` count. Filtering, sorting, reloading, or changing visible columns clears the range cleanly.
+- Click a row number in the `#` gutter on the left to select the whole displayed row.
+- Press **`Command+C`** on macOS or **`Ctrl+C`** on Linux (or choose **Edit → Copy Selection**):
+  - On a **selected row** (`#` gutter), **Copy Row** serializes every actual source field in the underlying file-column order as UTF-8 TSV, including columns hidden in the current view.
+  - On a **rectangular cell range**, **Copy Range** copies only the selected visible rows (including filtered views) in display order × shown columns in display order as TSV, never including hidden columns.
+- Choose **Edit → Copy As** (or right-click a cell/range, or open the Command Palette with `Command+K` / `Ctrl+K`) to Smart Copy the selected cell or range as:
+  - **TSV** or **CSV:** verbatim strings; absent ragged fields become empty.
+  - **JSON:** array of objects using displayed column headers (or array-of-arrays when headers are absent, empty, or duplicated); values stay verbatim strings so `007` and large IDs are never coerced; absent ragged fields become `null`, empty cells `""`, and literal `NULL` `"NULL"`.
+  - **SQL IN (…):** ANSI SQL string literals with single-column `IN ('a', 'b')` or multi-column row tuples `IN (('a', 'b'), ...)`; absent fields become `NULL`, empty cells `''`, and literal `NULL` `'NULL'`. Quarry keeps backslashes literal—check your destination SQL dialect and string settings when pasting values containing backslashes.
+  - **Markdown:** pipe table escaping `\` and `|` and converting line breaks to `<br>`.
+
+Large or unbuffered ranges stream on a cancellable background worker with a **64 MiB** post-escape limit. Invalid UTF-8 or selections exceeding 64 MiB refuse the copy cleanly without overwriting your existing clipboard.
+
+### Inspect whitespace
+
+Quarry marks leading and trailing whitespace, repeated spaces, tabs, line breaks, and special Unicode whitespace in the grid automatically. Ordinary single spaces between words stay unmarked in the normal view.
+
+Choose **View → Show All Whitespace** or click **Whitespace** in the toolbar to reveal those single spaces too. The setting applies to every document tab and is remembered when Quarry restarts.
+
+Spaces appear as muted dots (`·`). Tabs, carriage returns, line feeds, and non-breaking spaces appear as `[TAB]`, `[CR]`, `[LF]`, and `[NBSP]`; other Unicode whitespace uses its code point, such as `[U+202F]`. A small triangle at the cell’s upper-right corner remains visible when relevant whitespace is clipped. Hover over the cell for counts describing its full value; a hollow circle means full-value inspection is still running.
+
+These marks only affect the view—editing, copying, filtering, and saving use the actual field values, and toggling whitespace does not modify the document or add an Undo entry. Use [Clean up columns](#clean-up-columns) when you want to change the data itself.
+
+---
+
+## Searching, filtering, and querying
+
+### Find and replace text
+
+Find and Replace use literal text, not regular expressions. (For regex filtering, use the **Query Bar** or **Filters** popover; for CLI regex search, use `quarry search --regex`.)
+
+1. Click **Find** in the toolbar, choose **Edit → Find…**, or press **`Command+F`** (macOS) / **`Ctrl+F`** (Linux).
+2. Enter the text in **Find in file…**. Leave **Match case** off to ignore ASCII letter case.
+3. Click **Next** (or press `Enter`, or `Command+G` / `Ctrl+G`) to jump to the next matching cell. Click **Previous** (or press `Shift+Enter`, or `Command+Shift+G` / `Ctrl+Shift+G`) to move back through earlier matches.
+4. Click **▸ Replace** (or press `Command+Option+F` on macOS / `Ctrl+H` on Linux), enter the replacement in **Replace with…**, and choose **Replace** (or press `Enter` in the Replace box) for the current cell, or **Replace All** for the whole file.
+
+In the current cell, **Replace** changes every non-overlapping occurrence of the matching text and continues the search; it stays unavailable until Find has selected a current match. **Replace All** scans the whole file on a background worker and creates an unsaved working version, changing data cells only and leaving the header and frozen preamble unchanged. Click **Cancel Search** in the Find bar to stop an active search, or click **Cancel** in the progress banner to stop **Replace All**. Click **×** (or press `Escape` while a Find/Replace field has focus) to close the Find bar.
+
+Find actions become available after indexing finishes or while indexing is paused (searching up to the currently indexed prefix), and are disabled while a filter or Live Watch is active. Use the **Filter…** button in the Find bar (or press `/` while the data grid has focus outside text inputs) to switch directly to the inline **Query Bar**, and use the **Find…** button in the Query Bar to switch back to Find.
+
+### Filter rows
+
+#### Build one or more rules
+
+1. Click **Filters** in the toolbar or choose **View → Filters…** (or click **Rules…** from the Query Bar).
+2. Open the rule’s **Column** picker. Search by name or original one-based file-column number, then choose a column. Each result shows its number and name, including columns hidden or reordered in the grid.
+3. Choose a text condition (**Contains**, **Equals**, **Does not equal**, or **Matches regex**) or a numeric condition (**Greater than**, **At least**, **Less than**, **At most**, or **Between (inclusive)**).
+4. Enter the text value or numeric bound. Text values preserve spaces and line breaks. **Between (inclusive)** shows a second upper-bound field and includes both endpoints.
+5. Click **+ Add rule** for another condition, or **×** to remove a rule.
+6. Set **Match case** for text rules as needed, then click **Apply filters**.
+
+Validation appears inside the popover and keeps **Apply filters** disabled until invalid rules (such as an empty **Contains** rule or invalid numeric bounds) are fixed. Click **Clear filter** to return to all rows. The **Query Bar** stays synchronized with the equivalent filter expression.
+
+Filter rules combine as follows:
+
+- Every filtered column must match (`AND` across columns).
+- Multiple inclusion rules on the **same column** are alternatives (`OR`). This includes **Equals**, **Contains**, **Matches regex**, and all numeric rules. For example, `State Equals TX` and `State Equals FL` shows both states.
+- Use one **Between (inclusive)** rule for a numeric range. Two separate same-column numeric rules are alternatives, so `Greater than 100` plus `Less than 1000` does not restrict rows to that range.
+- Multiple **Does not equal** rules on the same column all apply. For example, `State Does not equal TX` and `State Does not equal FL` excludes both states.
+- When inclusion and exclusion rules share a column, a value must match an inclusion rule and must not match any exclusion rule.
+- **Contains** requires a value. **Equals** and **Does not equal** can compare against an empty cell.
+
+Text filtering is case-insensitive by default. After applying rules, the toolbar button changes to **Filters (N)…**, where `N` is the number of active rules. While a filter scan is running, click **Cancel** in the progress banner, Filters popover, or Query Bar to stop it.
+
+Filters evaluate your current working cell values, including unsaved edits. Once a scan completes, you can edit cells in the filtered view; committing an edit or using Undo/Redo refreshes matching rows, so a row can disappear if it no longer matches. Find/Replace and structural transforms require clearing the filter first. **Save** and **Save As…** write the whole working file and clear the filter.
+
+#### Numeric values and bounds
+
+Numeric rules use the same exact interpretation as **Number** sorting, without floating-point rounding. For example, `9007199254740993` is greater than `9007199254740992`, and `2`, `02`, `2.00`, and `2e0` are equal numbers. Enter `1000`, rather than `1,000`, for a thousand.
+
+Signed dot decimals and scientific notation are accepted, with exponents from `-1000000` through `1000000`. Leading and trailing ASCII whitespace is ignored. Currency symbols, grouping separators, locale decimal commas, `NaN`, infinity, and other nonnumeric text are not numbers.
+
+Blank, missing, and nonnumeric data values do not match a numeric rule and do not stop the scan. A text alternative on the same column can still match a present blank or nonnumeric value. Filter bounds must be valid, nonblank numbers, and **Between (inclusive)** requires its lower bound to be no greater than its upper bound. **Match case** does not affect numeric rules. Text **Equals** compares literal text, so use **Between (inclusive)** with equal bounds to match numerically equivalent spellings.
+
+### Filter expressions (Query Bar & CLI `--where`)
+
+In the desktop app, open the inline **Query Bar** with the toolbar **Query** button, **View → Query Bar**, **`Command+Shift+F`** (macOS) / **`Ctrl+Shift+F`** (Linux), or by pressing **`/`** while the data grid has focus. In the CLI, `quarry filter` and `quarry export` accept `--where EXPR` (mutually exclusive with `--column`/`--operator`/`--value`/`--and`) to express any representable filter query in one readable string:
 
 ```sh
-quarry export orders.csv --header first-row --where 'total >= 100' --output large-orders.csv
+quarry export orders.csv --output filtered.csv \
+  --where 'state == "TX" OR state == "FL" AND [order total] BETWEEN 10 AND 100 AND code =~ /^ERR-\d+$/'
 ```
 
-Run `quarry --help` for the commands and flags in your installed version. See [filter expressions](#filter-expressions-query-bar--cli---where) for quoting header names, matching text, and combining rules.
+- **Desktop Query Bar & two-way rule sync:** Expressions applied in the Query Bar stay in sync with the **Filters** popover rule builder (**Rules…**) and with right-click **Filter to This Value** / **Filter Out This Value**. Each tab retains its own draft. Press `Enter` (or click **Apply**) to run a filter, click **Clear** to remove it, or toggle **Live** for debounced (180 ms) as-you-type filtering (**Live** defaults on for files up to 10 MiB and defaults to Enter-to-apply above 10 MiB). Invalid or unrepresentable syntax shows an inline diagnostic with the byte position without disturbing the active filter, and submitting a new query supersedes any in-flight scan cleanly without rendering stale rows. Press `Escape` to close the Query Bar and return focus to the grid.
+- **Exact grammar:** Expressions represent a conjunction (`AND`) of per-column groups, where `OR` combines alternative inclusion rules on the **same column** and `!=` excludes exact text values on that column. Cross-column `OR`, parentheses, `NOT`, `!=` inside `OR`, and unrepresentable same-column `AND` (such as `amount > 1 AND amount < 5`) are rejected explicitly with a byte position and reason. Inclusive range pairs (`amount >= 10 AND amount <= 100`) fold automatically into `amount BETWEEN 10 AND 100`.
+- **Column references:** Use bare header names (`state`), bracketed names for headers containing spaces, punctuation, or keywords (`[order total]`, `[and]`; escape a literal `]` as `]]`), or 1-based `#N` column indices (`#1`, `#142`). Duplicate/ambiguous header names are rejected explicitly (never “first match wins”) with the matching `#N` indices.
+- **Exact text vs. numeric comparisons:** Text operators (`==`, `!=`, `CONTAINS`, and `=~` / `regex`) require double-quoted strings (`"..."`, supporting `\"`, `\\`, `\n`, `\r`, `\t`, and `\xHH`; `=~` also accepts `/pattern/` literals). Numeric operators (`>`, `>=`, `<`, `<=`, and `BETWEEN lower AND upper`) require unquoted numbers (`100`, `-12.5`, `1e3`) and never coerce quoted strings. Toggle **Match case** in the Query Bar (or pass `--ignore-case` in the CLI) to control case sensitivity.
 
-## Version and feedback
+<a id="bounded-regular-expressions-cli--core"></a>
 
-Choose **Quarry → About Quarry** to view Quarry's version, build metadata, and
-open-source license details. Unpackaged source builds show the Cargo version.
+### Bounded regular expressions
 
-Quarry collects zero telemetry and stays offline by default. On official
-packaged builds, Quarry asks once on the second launch whether you want to check
-for updates automatically; you can also trigger **Quarry → Check for Updates…**
-or configure automatic checks and beta releases anytime in **Quarry → Update
-Settings…** (or via the Command Palette). When enabled or triggered manually,
-Quarry fetches only signed static feeds from `https://updates.quarrycsv.com/`
-(Sparkle 2 with EdDSA + Developer ID verification and unsaved-edit protection on
-macOS; Ed25519-verified `latest.json` update notifications on Linux).
+Choose **Matches regex** in the desktop **Filters** popover or use `=~` in the **Query Bar**. Desktop Find and Replace use literal text. Bounded regular expressions are also available in the CLI via `quarry search --regex --query PATTERN`, `quarry filter` / `quarry export` with `--operator regex --value PATTERN` (combinable with `--and`), or `quarry filter` / `quarry export` with `--where 'col =~ /PATTERN/'` (combine multiple predicates using `AND` / `OR` inside `--where`, not `--and`). All of these accept `--ignore-case`:
 
-To report a bug or request a feature, open an issue on
-[GitHub Issues](https://github.com/danchamorro/quarry/issues). Include your
-Quarry version/commit, OS and architecture (plus Wayland/Hyprland details on
-Linux/Omarchy), reproduction steps, and expected vs. actual results. Use a small
-synthetic example and never upload private data.
+- **Per-field evaluation:** Patterns match against unquoted, decoded field values (including unsaved cell edits in the desktop app). Anchors `^` and `$` match the start and end of each field—not embedded line breaks inside a multiline quoted cell, unless you opt in with inline `(?m)`.
+- **Unicode mode & case folding:** Regex patterns run with Unicode mode enabled (supporting classes such as `\p{L}` and `\d`). When case-insensitive matching is active, **regex matching uses Unicode simple case folding** (for example, `café` matches `CAFÉ`), whereas literal matching uses **ASCII case folding**.
+- **Encodings:** UTF-16 LE, UTF-16 BE, Windows-1252, and ISO-8859-1 (Latin-1) records are decoded to UTF-8 bytes before matching. UTF-8 files are matched directly on raw field bytes without lossy UTF-8 replacement.
+- **Safety bounds:** To guarantee linear-time matching and prevent pathological patterns from exhausting memory or stack depth, patterns are validated before scanning with explicit limits: **4,096-byte** maximum pattern length, **2 MiB** compiled program limit, **2 MiB** DFA cache limit, syntax nesting limit of **64**, and at most **16** regex predicates per compound filter query. Empty, malformed, or oversized patterns fail immediately with a clear error.
 
-## How to
+### Case matching
 
-### Choose a theme
+Find and Replace, Filters / Query Bar, Text sorting, and Find Duplicates each have an independent **Match case** setting in the desktop app:
 
-Open **View → Theme** and choose:
+- **Off (desktop default):** Literal Find/Replace, literal text filters, Text sorting, and Find Duplicates treat ASCII uppercase and lowercase letters as equivalent (**ASCII case folding**). Regex filters use **Unicode simple case folding**.
+- **On:** Case is compared exactly.
+
+In **Join Files…**, key matching is **case-sensitive by default** (check **Ignore ASCII case** to fold ASCII letters). Search inside the **Columns** popover is always case-insensitive. **Split Selected Column…** matches its separator literally, and **Combine Selected Columns…** inserts its separator literally.
+
+In the CLI:
+- `quarry search`, `quarry filter`, and `quarry export` are **case-sensitive by default** and accept `--ignore-case`.
+- `quarry sort-save-as` is **case-sensitive by default** and accepts `--ignore-case` for `text` and `natural` sort modes only.
+- `quarry duplicates` is **case-insensitive (ASCII) by default** and accepts `--match-case`.
+- `quarry replace-all-save-as` matches literals case-sensitively.
+
+### Export filtered rows
+
+After a filter finishes over the **complete** file index (when indexing is paused, a filter only scans the indexed prefix—resume indexing and rerun the filter over the full file before exporting; Live Watch also blocks export):
+
+1. Open **Filters (N)…** and click **Export Filtered…**, choose **File → Export Filtered…**, or run **Export Filtered Rows…** from the Command Palette.
+2. Choose a new destination filename.
+3. Wait for the export to finish, or click **Cancel** in the progress banner or Filters popover.
+
+The export contains the header (and any frozen preamble rows), when present, plus every matching row. It writes a new file and does not replace the source. Unsaved cell values and header renames are included. The document stays unsaved after exporting; use **Save** separately if you want those changes in the original file.
+
+---
+
+## Editing and reshaping data
+
+### Edit cells and headers
+
+#### Edit a cell
+
+1. Double-click the cell, select it and press `Enter` or `F2`, choose **Edit → Edit Selected Cell…**, right-click → **Edit Cell…**, or click **Edit…** in the Cell Inspector.
+2. Enter the new value in the editor. Newlines typed here are kept in the value. (Cells larger than 1 MiB cannot be edited inline.)
+3. Click **Apply edit** to keep the edit, press `Tab` / `Shift+Tab` to commit and step to the adjacent cell, or click **Cancel** (`Escape`) to discard it.
+
+The source file is not changed until you choose **File → Save** (`Command+S` on macOS, `Ctrl+S` on Linux).
+
+#### Rename a header
+
+1. Double-click the column header directly, right-click it → **Rename Column Header…**, or select the column in the numbered ruler and choose **Edit → Rename Selected Column Header…**.
+2. Enter the new name and click **Rename** (or click **Cancel** / press `Escape`).
+
+Header editing is available only when the file has a real, text-decodable header row (not on headerless files or bounded sections).
+
+### Undo and redo changes
+
+Use the toolbar’s **Undo** and **Redo** buttons, **Edit → Undo / Redo**, or press **`Command+Z` / `Command+Shift+Z`** on macOS (**`Ctrl+Z` / `Ctrl+Shift+Z`** on Linux) to reverse and reapply committed cell values, header names, and frozen preamble edits one at a time, including replacements in the current cell. Repeated changes to the same cell remain separate steps. Keeping an unchanged value or cancelling an editor does not create a step or clear Redo.
+
+While typing in a text field, these shortcuts act on that field’s text; close the cell editor or header rename dialog before using document Undo or Redo. Document Undo/Redo is unavailable while a conflicting operation is active or after a source-file conflict, and structural Undo/Redo requires clearing any active filter first.
+
+Whole-file structural operations retain one adjacent working version. For example, after editing a cell, sorting, and renaming a header, Undo restores the header, then undoes the sort, then undoes the earlier cell edit. Redo follows the opposite order. A new effective edit clears Redo. A second whole-file operation replaces the older adjacent version, so structural history is one level deep rather than unlimited.
+
+Each retained document version holds up to **1,000** combined Undo and Redo entries and **16 MiB** of before-and-after text. Oldest entries are dropped when either limit would be exceeded. If a single edit’s payload exceeds 16 MiB, it clears that version’s history and cannot be undone. Individual edits store only the changed values without copying the file. Successful Save, Save As (followed by reopening the saved copy), Discard Changes, and opening or reopening a document reset history.
+
+### Add rows and columns
+
+Choose **Data → Insert Rows…** or **Data → Insert Columns…** (or right-click a row number / column header for **Insert Rows Above…**, **Insert Rows Below…**, **Insert Columns Before…**, or **Insert Columns After…**):
+
+1. Set the one-based position and number to insert. Row positions count data rows (excluding headers and frozen preamble); column positions follow the numbered **file columns** (including hidden columns).
+2. For a file with headers, optionally name the first new column. Additional new columns start blank and can be renamed later.
+3. Click **Insert**. Progress and a **Cancel** button appear in the progress banner for large rewrites.
+4. Edit new cells as usual, then choose **Save** or **Save As…**.
+
+Insertion includes pending cell and header edits and leaves the saved source unchanged until Save. **Undo / Redo** reverses or reapplies the insertion using one-level structural history; **Discard Changes** restores the last opened or saved file. Wait for indexing and conflicting operations to finish, and clear filters first.
+
+Rows are inserted in the current physical order (including any prior sort). After inserting columns, the grid resets view-only hiding and reordering to show all columns in file order. Inserting columns preserves late extra fields in ragged rows and pads short records with empty fields to the currently known width. Headerless files gain blank values without a header; header-only files support both operations. To start from an empty file, set **Format → Header → No header**, add a row (creating one blank column), then add columns. The 64 MiB record and 65,536-column limits apply.
+
+### Delete rows
+
+1. Click a numbered row gutter to select one data row.
+2. `Shift+Click` another row number to select a range.
+3. `Command+Click` on macOS, or `Ctrl+Click` on Linux, to add or remove separate rows.
+4. Choose **Data → Delete Selected Rows** (or right-click the `#` gutter → **Delete Selected Rows**).
+
+The row selection remains active while you scroll. Deletion creates an unsaved working version without altering the source until Save. Use **Undo** to restore the previous working version, or **Discard Changes** to return to the last opened or saved file. Clear any active filter before selecting or deleting rows so every selected number identifies a physical data row.
+
+### Select columns
+
+Column operations begin from the numbered ruler above the header names:
+
+- Click a number to select one column.
+- `Shift+Click` another number to select a visible range.
+- `Command+Click` on macOS, or `Ctrl+Click` on Linux, to add or remove separate columns.
+- Invoke operations from the **Data** menu (**Sort Rows…**, **Find & Remove Duplicates…**, **Clean Selected Columns…**, **Insert Columns…**, **Delete Selected Columns**, **Move Selected Columns…**, **Split Selected Column…**, **Combine Selected Columns…**), the toolbar (**Sort**, **Duplicates**, **Clean**), or the column header right-click menu.
+
+Selected columns are highlighted in the ruler and down the grid.
+
+### Clean up columns
+
+Select one or more numbered file columns, then choose **Data → Clean Selected Columns…**, click **Clean** in the toolbar, or right-click a column header → **Clean Up Columns…**. You can also adjust which columns are checked directly inside the dialog. Clear any active filters first: cleanup applies to all data rows in the selected columns.
+
+Choose one operation:
+
+- **Trim leading/trailing whitespace:** removes surrounding Unicode whitespace, including spaces, tabs, non-breaking spaces, and line breaks. Internal spacing is unchanged.
+- **Collapse repeated spaces:** replaces each run of two or more ordinary spaces with one space (`Los  Angeles` becomes `Los Angeles`). Tabs, line breaks, and special spaces are unchanged. Runs at the beginning or end become one space; run **Trim leading/trailing whitespace** to remove edge spaces completely.
+- **Convert to UPPERCASE** and **Convert to lowercase:** use Unicode case conversion without language inference or transliteration.
+- **Fill empty cells:** fills existing zero-length fields with the entered replacement value. Whitespace-only cells and missing fields in short ragged rows are unchanged; run **Trim leading/trailing whitespace** first if you want whitespace-only cells filled too.
+
+**Clean** includes pending cell edits and leaves headers, frozen preamble rows, other columns, row order, and each row’s field count intact. The footer reports the exact number of changed cells after completion. The result stays unsaved until **Save** or **Save As…**, with standard one-level structural Undo/Redo. Text cleanup fails explicitly on invalid UTF-8 in selected values, and output size / storage limits remain enforced.
+
+### Split columns
+
+Use **Data → Split Selected Column…** to replace one column with multiple columns based on an exact literal separator:
+
+1. Select one numbered column (or choose it from the column picker).
+2. Choose **Data → Split Selected Column…** (or right-click the column header → **Split Selected Column…**).
+3. Enter a non-empty literal **Separator** (such as `@`, `,`, or `|`) and click **Split**.
+
+Quarry first scans the data to determine the required output width (prompting with a **Continue Split** banner if a large temporary working copy is needed), then returns the result to the editable grid as an unsaved change.
+
+### Combine columns
+
+Use **Data → Combine Selected Columns…** to replace two or more columns with one column:
+
+1. Select at least two numbered columns (or check them in the dialog in the order you want them joined).
+2. Choose **Data → Combine Selected Columns…** (or right-click a column header → **Combine Selected Columns…**).
+3. Enter an optional literal **Separator** (such as a space, comma, or hyphen; leave blank to concatenate directly), check the numbered selection order (`[#1]`, `[#2]`, …) and order preview in the dialog, and click **Combine**.
+
+Values are combined in the **numbered selection order** shown in the dialog (for example, checking column C then column A with separator `-` produces `C-A`). The combined column is placed at the earliest selected file-column position and takes its header from the first selected column. The completed result is an unsaved working change.
+
+### Move or delete columns
+
+#### Move columns
+
+1. Select one or more numbered columns (or check them inside the dialog).
+2. Choose **Data → Move Selected Columns…** (or right-click a column header → **Move Selected Columns…**).
+3. Enter the one-based **Destination position** where the selected block should begin and click **Move**.
+
+#### Delete columns
+
+1. Select one or more numbered columns.
+2. Choose **Data → Delete Selected Columns** (or right-click a column header → **Delete Selected Columns**).
+
+At least one column must remain. Both operations modify the working version (not the file on disk until Save) and automatically remap surviving pinned columns. For view-only reordering or hiding, use the **Columns** popover instead.
+
+### Find and remove duplicates
+
+Compare either selected columns or **whole rows**:
+
+1. Optionally select the numbered columns that define a duplicate (`Command+Click` / `Ctrl+Click` to add columns, `Shift+Click` for a range).
+2. Choose **Data → Find & Remove Duplicates…**, click **Duplicates** in the toolbar, or right-click a column header → **Find Duplicates…**.
+3. Check **Compare all fields (whole row)** or check the specific columns to compare, set **Match case** if ASCII uppercase and lowercase must match separately, then click **Find Duplicates**.
+4. Review the extra-row and unique-row counts in the preview banner above the grid. The first occurrence of each matching group is kept.
+5. Click **Remove Duplicates** to apply the result, or **Cancel** to keep the document unchanged.
+
+Every selected column must match. Values are compared as decoded text bytes, so quoted and unquoted forms of the same value match. When comparing **selected columns**, blank and missing fields match each other; when using **Compare all fields (whole row)**, field count is also compared (so `a` and `a,` are distinct whole rows, even though column 2 compares equal when only column 2 is selected). Spaces are significant and numeric-looking values remain text (`1`, `1.0`, and ` 1` differ). Matching ignores ASCII letter case by default; non-ASCII bytes always compare exactly.
+
+Removal keeps the first occurrence in the current row order (including any previous Sort, Reverse, or Shuffle) and preserves headers, frozen preamble rows, and unsaved cell edits. Clear any active filter before starting. Finding duplicates uses Quarry’s multi-threaded engine with bounded memory (spilling to temporary disk only when needed). Click **Cancel** in the progress banner during the scan to abort cleanly. The applied result is an unsaved working version supporting **Undo**, **Redo**, **Save**, **Save As…**, and **Discard Changes**.
+
+### Sort rows
+
+Sort whole rows by one column or by up to **16 columns** in priority order (for example, by **Account**, then **Date** newest first, then **Amount** largest first). Each additional level breaks ties from the levels above it.
+
+1. Optionally select a numbered column to prefill the first sort level, then choose **Data → Sort Rows…**, click **Sort** in the toolbar, or right-click a column header → **Sort Rows…**.
+2. Choose a comparison mode:
+   - **Text** (default): alphabetical text order (`1, 10, 2`).
+   - **Number**: exact numeric order (`1, 2, 10`), without floating-point rounding.
+   - **Natural**: human-friendly alphanumeric order (`item2, item10`).
+   - **Date / Time**: chronological order using an explicit format (select a format or click one of Quarry’s sampled format suggestion chips).
+   - **Reverse Rows**: puts the last data row first and the first data row last (single-level whole-row mode without a direction).
+   - **Shuffle Rows**: randomly reorders all data rows; each run generates a fresh shuffle and preserves duplicate rows as separate records (single-level whole-row mode without a direction).
+   - *(CLI only — `quarry sort-save-as`)* **Character count** (`--mode characters`, Unicode scalar values) and **Word count** (`--mode words`, nonempty Unicode whitespace-separated groups).
+3. Choose **Ascending** / **Descending** for Text, Number, and Natural levels, or **Oldest Date First** / **Newest Date First** (dates) and **Earliest First** / **Latest First** (timestamps) for Date / Time levels.
+4. For **Text** and **Natural** levels, leave **Match case** off to ignore ASCII letter case, or turn it on for exact case ordering. In the desktop dialog, **Match case** applies across all Text and Natural levels in the plan.
+5. Click **+ Add sort level** for each tie-breaker (up to 16 distinct columns; duplicate columns must be changed or removed before sorting).
+6. Review the temporary-disk allowance, then click **Sort**.
+
+While sorting runs, the progress banner tracks preparation, sorting, and merging (click **Cancel** in the banner to abort cleanly). Quarry reuses the completed index’s row count and builds the new row-location index while writing the sorted output so the sorted grid opens ready without a separate indexing pass (if the filesystem or output cannot reuse that index, Quarry falls back to a fresh indexing pass).
+
+**Comparison & error rules:**
+
+- **Number:** Compares signed integers and dot decimals exactly, including values too large for floating-point arithmetic, and scientific notation (`1.25e3`) with exponents from `-1,000,000` to `1,000,000`. Surrounding ASCII whitespace is ignored; original cell text is preserved. Empty, whitespace-only, and missing values sort first ascending and last descending. Other text, currency symbols, grouping commas, `NaN`, and infinity stop the sort with an error identifying the data row and column, leaving the document unchanged.
+- **Character count & Word count (CLI):** Require valid UTF-8 in the selected column; invalid UTF-8 stops the sort with the data row and column identified. Empty and missing cells count as zero, and whitespace-only cells have zero words while still counting characters.
+- **Stability & headers:** Every mode keeps the header and frozen preamble rows fixed and includes unsaved edits. Rows that compare equal at every level keep their original relative order (including equivalent numbers such as `2`, `02`, and `2.00`). Missing fields sort as empty cells.
+- **History:** The sorted grid is an unsaved working version; you can edit it, undo the entire multi-level sort in one step, save it, or discard it.
+
+#### Date and time formats
+
+Choose **Date / Time**, then select the matching format (or click a suggested format chip in the dialog):
+
+| Format | Example | Interpretation |
+|---|---|---|
+| `YYYY-MM-DD` | `2026-03-04` | March 4, 2026 |
+| `M/D/YYYY` | `3/4/2026` or `03/04/2026` | March 4, 2026 |
+| `D/M/YYYY` | `3/4/2026` or `03/04/2026` | April 3, 2026 |
+| `YYYY-MM-DD HH:MM:SS (no timezone)` | `2026-03-04 09:30:00` | Compare clock values without applying a timezone; uppercase `T` may replace the space |
+| `RFC 3339 (with timezone)` | `2026-03-04T09:30:00+02:00` | Compare UTC instants; uppercase `Z` means UTC |
+
+Dates require four-digit Gregorian years **0001–9999**. Slash-separated dates accept one or two digits for month and day, even when padding varies within a column. Hyphen-separated dates require two-digit months and days. Timestamps require two-digit hours, minutes, and seconds and may include **1–9 fractional-second digits** (`.125` through `.000000001`). RFC 3339 uses uppercase `T` and `Z`, or a signed `HH:MM` offset within `23:59`. Leap seconds, unknown offset `-00:00`, timezone names, and mixed date formats are unsupported. Quarry never guesses date order or applies the machine timezone.
+
+Blank, missing, or ASCII-whitespace-only cells sort first in oldest/earliest order and last in newest/latest order. A nonblank value that does not match the selected format stops the sort and identifies its one-based data row and column while leaving the document intact.
+
+For reproducible CLI sorting and format sampling:
+
+```sh
+quarry suggest-date-format input.csv --column 2 --header first-row
+quarry sort-save-as input.csv dates.csv --column 2 --order asc \
+  --mode date --date-format mdy --header first-row
+```
+
+---
+
+## Viewing, themes, and customization
+
+### Manage visible and pinned columns
+
+Click **Columns** in the toolbar (or choose **View → Columns…**) to customize the table view without modifying the CSV:
+
+- **Search:** Use **Search columns** to filter by column name or original one-based file number.
+- **Ragged width discovery:** While indexing runs in the background, wider rows discovered later automatically add columns to the grid (up to column 65,536) without losing your scroll position, edits, column order, or hidden columns.
+- **Show / hide:** Uncheck a column to hide it, or check it to show it.
+- **Pin columns left (up to 8):** Click **Pin** next to any shown column (or right-click a column header → **Pin Column Left**, choose **View → Pin Selected Column Left**, or use the Command Palette) to keep up to **8** columns fixed to the left edge while scrolling wide tables. Hiding a pinned column automatically unpins it, and **Move Selected Columns…** / **Delete Selected Columns** remap surviving pins automatically. Click **Unpin All** (or **View → Unpin All Columns**) to clear all pins.
+- **Reorder:** Use **↑** and **↓** next to a column to change its display order while keeping its original file-column number visible.
+- **Auto-fit & Reset:** Click **Auto-fit columns** to fit every shown column to its header and currently loaded cell values, or click **Reset** to restore default visibility, order, and pins. Click **Done** or press `Escape` to close.
+
+View-only column choices never mark a document dirty and do not alter what **Save** writes. To persist a reordered layout to a new CSV, choose **Save As…** (reordering alone enables **Save As…**; the saved copy uses the current display order and includes all columns, even hidden ones).
+
+### Freeze header preamble rows
+
+When a CSV begins with report metadata or title rows above the column headers, open the **Format** popover in the toolbar, choose **Header offset** (`0` to `15` preamble rows with a header row, or up to `16` total frozen rows with **No header**), and click **Reopen**:
+
+- Preamble rows stay frozen in a synchronized band (`H1`, `H2`, …) above the column header while you scroll horizontally or vertically.
+- Frozen header rows are excluded from **Sort Rows…**, **Filters**, **Find & Remove Duplicates…**, **Find / Replace**, Live Watch data rows, and data-row operations.
+- Double-click any cell in the frozen preamble band to edit it. Edits count as header edits, support **Undo / Redo**, mark the tab unsaved, and persist on **Save**, **Save As…**, and **Split File…** (when headers are included).
+
+### Wrap long cells (Adaptive Word Wrap)
+
+Toggle view-only 2-line cell wrapping with **View → Word Wrap**, the toolbar **Wrap** button, the Command Palette (**Toggle Word Wrap**), or **`Option+Z`** (macOS) / **`Alt+Z`** (Linux) while the grid has focus:
+
+- Wrapped rows expand uniformly to show up to **2 lines** per cell with a trailing ellipsis on overflow, preserving Quarry’s O(1) row-based scrolling and keeping your top visible row anchored on toggle. Full cell values stay intact in Copy, Cell Inspector, and inline editing.
+- Wrapping is strictly view-only and never marks a document dirty. Per-cell (`4 KiB`) and per-frame (`128 KiB`) layout budgets keep navigation responsive even on multi-megabyte single-line fields.
+- **Adaptive 300 MB auto-disable:** When Word Wrap is enabled globally, files (or sections) larger than **300 MB** automatically scale back to single-line rows (**Wrap: Auto-off**). Click **Wrap: Auto-off** to override word wrap on for that tab, or adjust the threshold (in MB, `0` to disable auto-scale-back, up to `100,000 MB`) under **File → Temporary Storage…**.
+
+### Semantic value tinting and Focus Mode
+
+- **Semantic Value Tinting:** Off by default and persisted across launches. Toggle via **View → Semantic Value Tinting**, the toolbar **Tint** button, or the Command Palette (**Toggle Semantic Value Tinting**). Numbers, booleans, ISO/date/time timestamps, and literal `NULL` strings receive subtle, WCAG AA high-contrast foreground tints without shifting alignment. Screen-reader labels distinguish absent cells, empty cells, and literal `NULL` values.
+- **Focus Mode:** Press **`Command+Shift+Enter`** (macOS), **`Ctrl+Shift+Enter`** (Linux), or **`F11`** — or choose **View → Focus Mode** or click **Focus** in the toolbar — to hide the menu bar, tab bar, toolbar, non-critical banners, and status bar (closing Find, Query, and Cell Inspector panels on entry) and compact column headers so data rows fill at least 95% of drawable height on standard tables with no frozen preamble rows or active confirmation/error banners. Frozen preamble rows, pending confirmation banners (such as duplicate preview or split confirmation), and critical operation errors remain visible. Press the shortcut again, click the floating **Exit Focus** button in the top-right corner, or uncheck **View → Focus Mode** to exit.
+
+### Choose a theme (System, Light, Dark, Omarchy, Custom TOML)
+
+Open **View → Theme** (or run a `Theme:` command in the Command Palette) and choose:
 
 - **System:** follows your macOS or Linux system appearance automatically.
 - **Light:** warm paper neutrals with brand amber selection and focus accents.
 - **Dark:** WCAG AA slate dark palette with brand amber accents.
-- **Omarchy:** live local theme sync on Omarchy Linux (automatically reloads
-  when you switch Omarchy themes; falls back to Dark if no Omarchy theme is
-  present).
-- **Custom Themes…** (also in Command Palette as `Theme: Custom Themes…`): load,
-  import, and switch local lowercase `.toml` themes from
-  `$XDG_CONFIG_HOME/quarry/themes/` (when `XDG_CONFIG_HOME` is an absolute path)
-  or `~/.config/quarry/themes/` on macOS and Linux, or `%APPDATA%\quarry\themes\`
-  on Windows. Use **Create Sample Theme** to write `tokyo-night.toml`,
-  **Import .toml…** to validate and copy an external file without overwriting
-  existing themes, or **Reload** after editing a `.toml` file on disk. Every
-  custom theme is checked for valid UTF-8, `<= 64 KiB` size, non-symlink
-  containment, and WCAG AA contrast (`>= 4.5:1`) across all text, control, and
-  semantic roles: a rejected import keeps your current theme and reports the
-  error, while an invalid or low-contrast selected custom theme displays a
-  warning and falls back to **Light**.
+- **Omarchy:** live local theme sync on Omarchy Linux via kernel `inotify` (automatically reloads immediately when you switch Omarchy themes; if no usable Omarchy theme is present, Quarry falls back to your system appearance—Light or Dark).
+- **Custom Themes…** (`Theme: Custom Themes…` in the Command Palette): load, import, and switch local lowercase `.toml` themes stored in:
+  - **macOS / Linux:** `$XDG_CONFIG_HOME/quarry/themes/` (when `XDG_CONFIG_HOME` is an absolute path), otherwise `~/.config/quarry/themes/`.
+  - **Windows:** `%APPDATA%\quarry\themes\`.
 
-Example minimal custom theme (save as `my-theme.toml` inside the **Themes folder** shown in the **Custom Themes** dialog):
+In the **Custom Themes** dialog, click **Create Sample Theme** to write `tokyo-night.toml`, **Import .toml…** to validate and copy an external file without overwriting existing themes, or **Reload** after editing a `.toml` file on disk. Every custom theme is checked for valid UTF-8, `<= 64 KiB` size, strict non-symlink directory containment, and WCAG AA contrast (`>= 4.5:1`) across all text, control, and semantic roles. A rejected import keeps your current theme and reports the error; an invalid or low-contrast selected custom theme displays a warning and falls back to **Light**.
+
+Example minimal custom theme (`my-theme.toml`):
 
 ```toml
 name = "My Custom Theme"
@@ -218,1190 +700,19 @@ text = "#c0caf5"   # required (alias: foreground)
 accent = "#7aa2f7" # optional; omitted roles are derived with >= 4.5:1 contrast
 ```
 
-Your choice is saved locally and restored on next launch.
+Your selected theme is saved locally and restored on next launch.
 
-### Wrap long cells (Adaptive Word Wrap)
+### Customize keybindings (`keymap.toml`)
 
-Toggle view-only 2-line cell wrapping with **View → Word Wrap**, the toolbar
-**Wrap** button, or **Option+Z** (macOS) / **Alt+Z** (Linux) while the grid has
-focus:
-
-- Wrapped rows expand uniformly to show up to **2 lines** per cell with a
-  trailing ellipsis when text overflows, while preserving Quarry's row-based
-  scrolling and keeping your top visible row anchored on toggle. Full cell
-  values remain intact in Copy and inline cell editing.
-- Wrapping is strictly view-only and never marks a document dirty. Per-cell
-  (`4 KiB`) and per-frame (`128 KiB`) layout budgets keep navigation responsive
-  even on multi-megabyte single-line fields.
-- **Adaptive 300 MB auto-disable:** When Word Wrap is enabled globally, files
-  (or sections) larger than **300 MB** automatically scale back to single-line
-  rows (**Wrap: Auto-off**). Click **Wrap: Auto-off** to override word wrap on
-  for that tab, or adjust the threshold (in MB, or `0` to disable auto-scale-back)
-  under **File → Temporary Storage…**.
-
-### Work with tabs and multiple windows
-
-Use **File → Open…** (Command+O on macOS, Ctrl+O on Linux), Finder on macOS, or
-CLI paths to open files in separate tabs. Click a tab, or use
-**Command+Shift+] / Command+Shift+[** on macOS (**Ctrl+Tab / Ctrl+Shift+Tab** on
-Linux), to switch tabs. Choose **Window → New Window** (Command+N / Ctrl+N) to
-open another window, or **Window → Move Tab to New Window** (or **Move to Window**
-in the tab bar) to detach the active tab into its own window.
-
-Each tab keeps its edits, Undo/Redo, bookmarks, selection, visible columns, row
-position, search, filters, and background progress. Menus, copying, and save
-shortcuts act on the active tab in the focused window.
-
-Click a tab's **×**, choose **File → Close Tab**, or press Command+W / Ctrl+W to
-close it. Unsaved changes offer Save, Save As, Keep Editing, or Discard. Active
-file operations finish before the tab closes; you can keep editing or cancel the
-operation. Quitting reviews every modified document across all windows.
-Cancelling any quit prompt retains all tabs and their edits.
-
-Quarry runs in a single process and supports **up to 200 open tabs** across
-multiple windows while keeping at most **two simultaneous file-writing
-operations** running at once. Clean idle tabs automatically transition to a
-dormant state so open file descriptors stay strictly below 128 and RAM stays
-bounded; clicking a dormant tab rehydrates it automatically. Save As and export
-cannot overwrite a file currently open or being written in another tab.
-
-### Pause indexing and read the Live Resource HUD
-
-When you open a multi-gigabyte file, Quarry shows the first rows immediately and
-indexes the rest in the background:
-
-- Choose **Data → Pause / Resume Indexing** (or use the indexing controls in the
-  status bar) to pause background indexing without holding background worker
-  threads, then resume whenever you are ready.
-- While indexing is paused, you can still inspect, bookmark, and edit already
-  indexed rows. Find and Filter scans note when they reach the current partial
-  index frontier.
-- The **Live Resource HUD** in the bottom-right status bar reports live process
-  memory (`phys_footprint` on macOS, `VmRSS` on Linux), free disk space on the
-  active volume, and open vs. active tab counts without blocking the UI thread.
-
-### Open a section of a huge file
-
-For multi-gigabyte to multi-terabyte files where you only need a slice of the
-file right away, choose **File → Open Section…** (Command+Shift+O on macOS,
-Ctrl+Shift+O on Linux):
-
-1. Pick the file and enter a **From** offset and **Size** (or **To** offset) in
-   `Bytes`, `KiB`, `MiB`, `GiB`, or `TiB`. Quarry computes all offsets in
-   checked 64-bit integer arithmetic (verified on a 20 TiB sparse file).
-2. Quarry snaps boundaries outward to newline boundaries so ordinary rows are
-   aligned cleanly. However, complete logical record boundaries are guaranteed
-   only for **`Verified`** sections: if an interior offset lands inside a quoted
-   multiline field, `Speculative` alignment can treat an embedded newline as a
-   row start. Verify boundaries before relying on boundary rows or exporting
-   them via **Save As…**.
-3. Inspect the section trust badge in the toolbar:
-   - **`Verified`:** Record boundaries from byte 0 to the section start are
-     proven (for example, sections starting at byte 0 or verified via a full
-     boundary scan). Both **Save** (Guarded Section Splice-Save) and **Save As…**
-     (Save Section As New File) are enabled.
-   - **`Speculative`:** Opened directly at an interior offset without scanning
-     from byte 0. You can browse, filter, bookmark, edit, and **Save As…** (Save
-     Section As New File), while in-place splice-save stays blocked until the
-     boundary is verified.
-4. To upgrade a `Speculative` section to `Verified`, choose **Data → Verify
-   Section Boundary**. Verification runs in the background and can be paused or
-   cancelled cleanly. If verification shifts the section boundaries while you
-   have unsaved edits, saving back to the parent file is blocked; save your
-   draft with **Save Section As New**, or reopen the section at the verified
-   boundaries.
-5. Choosing **Save** on a `Verified` section performs a **Guarded Section
-   Splice-Save**, assembling `prefix + edited section + suffix` in private
-   staging (using APFS copy-on-write on macOS or Linux `FICLONE` when supported,
-   with a bounded streaming fallback) and atomically replacing the source only
-   after confirming the source file did not change externally.
-
-### Bookmark rows for quick navigation
-
-Mark rows of interest while inspecting large datasets without modifying the file:
-
-- **Toggle a bookmark:** Press **Command+B** (macOS) or **Ctrl+B** (Linux),
-  use **Add Bookmark** or **Remove Bookmark** from the row-number context menu, choose **Edit → Toggle Bookmark**,
-  or click **Toggle Row** inside the **Bookmarks** popover.
-- **Jump between bookmarks:** Press **Command+] / Command+[** on macOS
-  (**Ctrl+] / Ctrl+[** on Linux), use **Edit → Next Bookmark / Previous Bookmark**,
-  or click any entry in the toolbar's **Bookmarks** popover (`View → Bookmarks…`).
-- **Clear bookmarks:** Choose **Edit → Clear Bookmarks** or click **Clear All**
-  in the **Bookmarks** popover.
-
-Bookmarks are session-only (up to **10,000** per document) and never alter saved
-file bytes. They stay attached across cell edits, filtering, and tab dormancy,
-shift deterministically when you insert or delete rows, and clear cleanly with a
-notice (restorable via Undo) when a full-file Sort or Duplicate removal reorders
-or removes rows.
-
-### Watch a growing file with Live Watch Mode
-
-Point Quarry at an actively appended CSV or TSV file (such as an ETL export or
-log stream) and watch new rows appear without losing your scroll position:
-
-- **Start or stop Live Watch:** Click **Watch** in the toolbar, choose
-  **Data → Live Watch**, or press **Command+Shift+L** (macOS) /
-  **Ctrl+Shift+L** (Linux). Live Watch is opt-in and available on clean,
-  uncompressed whole files once initial indexing finishes (compressed `.csv.gz`
-  files and bounded sections cannot enter Live Watch).
-- **Read-only while watching:** Editing, Undo/Redo, Save, Save As, and
-  structural transforms stay disabled until you stop Live Watch. Stopping Live
-  Watch cleanly transitions the tab back to normal editable mode (reconciling
-  the final EOF state and refreshing any enabled sidecar cache once).
-- **Tail-follow and scroll preservation:** Live Watch starts following the tail
-  automatically. Scroll up at any time to inspect earlier rows—tail-follow
-  pauses automatically while Quarry keeps reading new rows in the background
-  with zero scroll jump. Click **Follow Tail** in the watch banner (or scroll
-  back to the bottom) to resume following live output.
-- **Incremental filters and provisional tail:** Any active filter evaluates
-  only newly appended rows instead of rescanning the file. An unterminated
-  trailing line stays provisional (capped at the 64 MiB record limit) until its
-  newline arrives, safely carrying partial UTF-8 sequences, odd UTF-16 bytes,
-  surrogate pairs, quoted fields, and split `CRLF` endings across writes.
-- **Rotation, truncation, and rewrite detection:** Quarry uses native OS
-  notifications (`kqueue` on macOS, `inotify` on Linux) and bounded polling on
-  network volumes, checking the file size, path identity, and committed tail
-  seam (`4 KiB`) on every growth event. Rename rotation drains remaining bytes
-  from the old file handle, stops Live Watch, and offers **Open New File**;
-  truncation or `copytruncate` / seam overwrites stop Live Watch and offer
-  **Reload from Disk**. *(Note: an append-only tail watcher cannot detect a
-  silent in-place overwrite strictly earlier than the 4 KiB tail seam that
-  keeps total file size unchanged; stop Live Watch and reload if you need
-  full-file re-verification.)*
-
-### Open compressed files
-
-Quarry opens gzip-compressed delimited files, such as `sales.csv.gz`, read-only.
-Open them like any other file via **File → Open…**, **File → Open with Encoding**,
-Finder on macOS, or CLI arguments.
-
-1. Quarry shows the first rows as a preview. When prompted, choose **Decompress Full File** to expand and index the data in private temporary storage, or **Preview Only** to keep just the initial rows.
-2. After full decompression, you can navigate the file, find values, filter rows, and export matches. Check free space on the scratch volume if decompression fails.
-3. To edit the data, choose **Save As…**. Quarry suggests the name without `.gz`
-   (`sales.csv`) and writes an uncompressed copy, which then opens as an
-   ordinary, editable document. **Save As UTF-8…** also converts the encoding.
-
-A compressed document never changes. Save, cell and header editing, Replace,
-inserting or deleting rows and columns, column tools, sorting, duplicates, Undo,
-and Discard Changes are unavailable. Quarry writes only uncompressed files, so
-it refuses output names that end in `.gz` or `.tgz`. Join Files and Combine Files
-need an uncompressed copy.
-
-If a valid gzip file fails to open because its delimited text is malformed,
-the error offers **Inspect File…**. Quarry decompresses the file, without
-reading it as rows, into a private temporary copy and reports where the text is
-malformed. Quarry removes the copy when you inspect another file, close the
-tab, or quit. When the malformed text comes after the first rows, the tab keeps
-those rows as a preview, and **Inspect File…** or **File → Inspect File & Recovery…**
-inspects the whole file the same way. Reloading the same file would fail again.
-
-The temporary copy needs free space equal to the expanded size. It goes in the
-folder chosen in **File → Temporary Storage…**, and Quarry removes it when you
-close the tab or quit. Decompression counts toward the two simultaneous file
-operations. If you cancel, or the file is damaged or the disk fills, Quarry
-removes the copy and keeps only the first rows as a preview; choose
-**File → Reload from Disk** to try again. Changing the delimiter, header, or
-encoding reuses the finished copy instead of decompressing again.
-
-Quarry checks every gzip member's checksum and length, and rejects truncated,
-damaged, or trailing data. It does not open Zstandard (`.zst`), bzip2, XZ, ZIP,
-or tar archives (`.tar.gz`, `.tgz`). Decompress those first, or recompress the
-file with gzip.
-
-In the CLI, `open`, `inspect`, `viewport`, `search`, `filter`, `export`, and
-`convert-utf8` read `.gz` files. `--temp-dir DIRECTORY` chooses the folder for
-the temporary copy, and `--max-decompressed-bytes` caps its size (for example
-`1GB`). `quarry open FILE.gz --no-wait` reads only the first rows and writes no
-temporary file. `quarry inspect FILE.gz` also reports malformed text inside a
-valid gzip file. The CLI removes the copy when the command ends, fails, or is
-interrupted with Ctrl-C.
-
-    quarry convert-utf8 sales.csv.gz --output sales.csv --max-decompressed-bytes 20GB
-
-### Split a file into parts
-
-Open the document and choose **File → Split File…**. To limit each part to a
-fixed number of data rows, enter the count in **Rows per part**.
-To choose the boundaries yourself, bookmark the first data row of each new
-part, then select **Split at bookmarks**. The first part starts at the beginning of
-the data. Quoted fields can span several lines and still count as one row.
-
-Use **Headers** to choose which parts start with the column names. **Every file**
-is the default. **First file only** puts them in part 1. **No headers** starts
-every part with data. If you froze multiple header rows, the choice applies
-to the whole header band. Header rows do not count toward **Rows per part**.
-If the document has neither column names nor a frozen preamble, the field
-shows **No headers**.
-
-To add a footer, enter one record using the document's delimiter and encoding.
-Choose **Check Split** to review the part count and output size, then choose
-**Split** to create the numbered files together in a new folder. Quarry reserves
-folder names beginning with `.quarry-split-` for temporary work. With a filter
-active, the split includes hidden rows as well as visible rows. An existing
-folder is preserved. Each split
-can produce up to 10,000 files. For a speculative section, choose **Data →
-Verify Section Boundary** before splitting so that a part cannot start inside
-a multiline record.
-
-### Combine files
-
-Use **File → Combine Files…** (also available with no file open) to put the
-rows from two or more matching files into one new file.
-
-1. Choose **Add Files…** and select the files. Add more files if needed.
-2. Use **Up**, **Down**, and **Remove** to set the output order.
-3. Leave **First row is header** checked when every file has a header.
-   For headerless files, uncheck it so every first row remains data. Choose the
-   delimiter or leave **Auto** to detect it independently in each input.
-4. Choose **Check Files**. Quarry scans all records in the background and
-   reports the matching file, column and data-row counts. You can cancel.
-5. Choose **Choose Output…**, select a new file name, review output size and
-   available space, then choose **Combine**.
-6. When complete, choose **Open Combined File** to inspect or edit the result.
-
-All files must have the same encoding, delimiter, and number of columns in every record. Choose an explicit encoding in Combine Files for legacy or BOM-less UTF-16 inputs. Convert mixed encodings to UTF-8 first.
-For files with headers, the decoded column names must match exactly in the
-same order, including case and spaces. Quarry identifies the input and record
-when a mismatch or malformed record is found. Empty files and repeated
-selection of the same path are rejected; header-only files are allowed.
-
-With headers enabled, the output contains one header and every data row in the
-selected file order, including duplicates. Without headers, every row remains
-data. Values, quoting and record endings are preserved; an
-unterminated record receives a line ending to keep the next file separate
-(CRLF when needed to preserve a trailing carriage return in the last field,
-otherwise LF). Encoding BOMs from subsequent inputs are omitted.
-The 64 MiB record and 65,536-column limits
-apply. A missing field is an incompatible row; an explicitly empty field is
-preserved.
-
-Combining reads the selected **saved files on disk**. It leaves every input and
-the current document unchanged; unsaved edits in an open document are not
-included. Save those edits first if they should be combined. The output must
-be a new file: an existing destination is never overwritten. Cancellation or
-failure removes unpublished output. Changes to an input after the file check
-require checking again.
-
-Opening the result creates a tab and retains every other document's unsaved work.
-Combining creates a separate
-file, so it is not a change in the current document's Undo history. Once opened,
-the result supports the usual editing, Undo/Redo, filtering, Save and Save As.
-
-### Join files
-
-Use **File → Join Files…** to match records from two different files and bring
-their columns into a new file. For example, match an orders file's customer ID
-to a customers file's ID to add the customer's city to each order.
-
-1. Under **Main input** and **Additional input**, use **Browse File…** for a saved file or choose an open tab to include its current edits. For a saved file, set **First row is header** in the join dialog. An open tab uses its existing header setting. To change it, use **Format** in that tab before starting the join.
-2. Choose the **Join mode**. **Inner** keeps matching pairs. **Left** also keeps unmatched Main rows, **Right** also keeps unmatched Additional rows, and **Full Outer** keeps unmatched rows from both inputs.
-3. Under **Match rows where**, open the **Main** and **Additional** dropdowns and choose a column from each file. Type to filter the list. If order numbers repeat across stores, match the order numbers first, then use **+ Add matching condition** to match the store IDs as well. All conditions must match (up to 16). Select **Require unique keys on this input** if repeated nonempty keys should stop the join.
-4. In **Output columns**, select the fields to write and use the arrows to set their order.
-5. Choose **Preview** and review the counts and sample rows. Two Main rows and three Additional rows with the same key produce six matching pairs. Review the acknowledgement if keys multiply the result or the scan discovers extra columns.
-6. Choose **Choose Output…**, select a new filename, and click **Create Joined File**. When it finishes, choose **Open Joined File** to inspect the result.
-
-Keys match complete text values. Comparison is case-sensitive by default.
-**Ignore ASCII case** ignores English-letter case in keys.
-Leading zeros, whitespace, non-ASCII case and Unicode normalization differences
-remain significant. Matching never cleans or changes the saved values. A missing
-or zero-length key component never matches another row, including another empty
-key. In the default mode, **001** and **1** are different keys.
-
-Main-retaining and matching-only results follow Main row order, then Additional
-row order for multiple matches. The all-rows mode appends Additional-only rows in
-their original order. The Additional-retaining mode follows Additional row order,
-then Main row order for multiple matches.
-
-Joining uses all current rows, including hidden columns independently of their
-display order. Clear filters and wait for selected inputs to become idle first.
-Quarry commits a valid editor draft before analysis; an invalid or oversized
-draft must be corrected. While analysis, a retained preview or creation owns selected
-documents, Quarry reserves them against editing, saving, reloading and closing.
-Other documents remain usable. Resetting or closing the preview releases those
-reservations after cleanup.
-
-A full scan can find columns beyond those initially shown, including extra
-fields in later ragged rows. New columns are included by default and require
-renewed review. Missing fields become empty output cells. Automatic headings
-identify unnamed columns and disambiguate conflicting names by source and number;
-the output includes the selected fields in the displayed order. Select at least one
-output column, with at most 65,536 in the result. The 64 MiB serialized-record
-limit also applies to the result and its header; narrow the selection or shorten
-headings if needed. Header-only inputs are supported. A completely empty file
-needs a usable schema before it can be joined.
-
-The result is UTF-8 without a BOM, uses Main's delimiter and LF record separators,
-and correctly quotes embedded delimiters, quotes and line breaks. Original field
-values are preserved. A separate result does not enter either input's Undo
-history. Once opened, it supports normal editing, Undo/Redo, filtering and saving.
-If you have reached the 200-tab limit, the saved result remains available on disk until a tab is closed.
-
-Large joins can need substantial temporary space, especially when duplicate keys
-multiply rows. Choose a suitable **File → Temporary Storage…** folder before
-starting. Analysis scans all data and may take time; phase names and counters
-show progress. An idle preview retains private input data but releases its running
-operation slot. Joining participates in Quarry's two-operation limit.
-
-Creation rechecks inputs, destination ownership and available space. It creates a
-new file and never overwrites an existing destination, input, another document's
-working file or an active writer. Changed inputs require renewed analysis.
-Cancellation or failure before publication preserves source files and existing
-destinations and removes owned unpublished data where the filesystem permits.
-After publication, the completed result is retained. If cleanup fails, the
-message identifies the remaining folder; review those files before removing
-anything. Close and quit wait visibly for active cleanup and retain unsaved-work
-reviews.
-
-### Navigate the grid
-
-- Scroll vertically with the mouse, trackpad, or the right-side scrollbar.
-- Scroll horizontally to reach every shown column.
-- Enter a one-based data-row number in **Row**, then click **Go** or press
-  Enter.
-- Click the up and down arrows beside **Go** (**Page Up** and **Page Down**),
-  or use the keyboard Page Up and Page Down keys.
-
-The number of visible rows follows the available window height. When a filter
-is active, direct row jumping is disabled because the grid is showing matches
-rather than a continuous source-row range.
-
-### Use grid context menus
-
-Right-click a column header, a row number in the `#` gutter, or a data cell to
-open a menu for that part of the grid. **Shift+F10** opens the same menu from the
-keyboard, targeting the selected column first, then the selected row, then the
-selected cell.
-
-- **Column header:** **Insert Columns Before…**, **Insert Columns After…**,
-  **Rename Column Header…**, **Clean Up Columns…**, **Split Selected Column…**,
-  **Combine Selected Columns…**, **Move Selected Columns…**, **Delete Selected
-  Columns**, **Find Duplicates…**, and **Sort Rows…**. The clicked column becomes
-  the selection anchor for these actions.
-- **Row number (`#` gutter):** **Add Bookmark** or **Remove Bookmark**, **Insert
-  Rows Above…**, **Insert Rows Below…**, **Copy Row**, and **Delete Selected
-  Rows**.
-- **Data cell:** **Inspect Cell**, **Filter to This Value**, **Filter Out This Value**, **Copy Cell** (or **Copy Range (R×C)** when right-clicking inside an active rectangular range), **Copy as TSV / CSV / JSON / SQL IN (…) / Markdown**, and **Edit Cell…**. The two filter actions replace the current filter with a single rule on the clicked cell's column.
-
-Actions stay disabled while a conflicting operation or a pending split is in
-progress, on empty files that cannot take the action, and on documents that
-cannot be edited (compressed files and `Speculative` sections), matching the
-equivalent menu and toolbar commands.
-
-### Inspect whitespace
-
-Quarry marks leading and trailing whitespace, repeated spaces, tabs, line breaks,
-and special Unicode whitespace as soon as you inspect a cell. Ordinary single
-spaces between words stay unmarked in the normal view.
-
-Choose **View → Show All Whitespace** to reveal those single spaces too. The
-checkbox applies to every document tab and is remembered when Quarry restarts.
-Turn it off to return to the subtle normal view.
-
-Spaces appear as muted dots (·). Tabs, carriage returns, line feeds, and
-non-breaking spaces appear as [TAB], [CR], [LF], and [NBSP]; other Unicode
-whitespace uses its code point, such as [U+202F]. A small triangle at the cell's
-upper-right corner remains visible when the relevant whitespace is clipped.
-Hover over the cell for counts describing its full value. A hollow circle means
-full-value inspection is still running.
-
-These marks only affect the view. Editing, copying, filtering, and saving use
-the actual field values. The toggle does not modify the document or add an
-Undo entry. Use [Clean up columns](#clean-up-columns) when you want to change
-the data itself. Whitespace inspection follows the visible viewport and does
-not scan the entire file.
-
-### Select and copy data
-
-- Click a cell to select it.
-- Hold **Shift** with **Arrow keys**, **Home/End**, **PageUp/PageDown**, **Command/Ctrl+Arrows**, or **Shift+Click** another cell to select a rectangular range in display space. The status bar shows the active `R×C cells selected` count, and filtering, sorting, or changing visible columns clears the range cleanly.
-- Click a row number in the `#` gutter on the left to select the whole displayed row.
-- Press **Command+C** on macOS or **Ctrl+C** on Linux (or choose **Edit → Copy Selection**):
-  - On a **selected row** (`#` gutter), **Copy Row** serializes every actual source field in the underlying file-column order as UTF-8 TSV, including columns hidden in the current view.
-  - On a **rectangular cell range**, **Copy Range** copies only the selected visible rows (including filtered views) in display order × shown columns in display order as TSV, never including hidden columns.
-- Choose **Edit → Copy As** (or right-click a cell/range, or open the Command Palette with **Command+K / Ctrl+K**) to Smart Copy the selected cell or range as:
-  - **TSV** or **CSV** (verbatim strings; absent ragged fields become empty).
-  - **JSON** (array of objects using displayed column headers, or array-of-arrays when headers are absent, empty, or duplicated; strings stay verbatim so `007` and large IDs are never coerced; absent ragged fields become `null`, empty cells `""`, and literal `NULL` `"NULL"`).
-  - **SQL IN (…)** (ANSI SQL string literals with single-column `IN ('a', 'b')` or multi-column row tuples `IN (('a', 'b'), ...)`; absent fields become `NULL`, empty cells `''`, literal `NULL` `'NULL'`. Quarry keeps backslashes literal. Check the destination SQL dialect and string settings when pasting values containing backslashes).
-  - **Markdown** (pipe table escaping `\` and `|` and converting line breaks to `<br>`).
-
-Large or unbuffered ranges stream on a background worker with a 64 MiB post-escape limit. Invalid UTF-8 or selections exceeding 64 MiB refuse the copy cleanly without overwriting your existing clipboard.
-
-### Add rows and columns
-
-Choose **Data → Insert Rows…** or **Data → Insert Columns…**.
-
-1. Set the position and number to insert. Positions start at 1; the dialog shows
-   the position that adds at the end. Row positions count data rows, excluding
-   the header. Column positions follow the numbered **file columns**, including
-   hidden columns.
-2. For a file with headers, optionally name the first new column. Additional
-   names start blank and can be renamed with **Edit → Rename Selected Column Header…**.
-3. Choose **Insert**. Larger operations first check temporary storage; choose
-   **Continue** once the check passes. Counting progress, written bytes and **Cancel** appear in the footer.
-4. Edit new cells as usual. Use **Row → Go** to reach rows added farther down
-   the file. Choose **Save** to update the source or **Save As…** for a new file.
-
-Insertion includes pending cell and header edits and leaves the saved source
-unchanged until Save. **Undo / Redo** reverses or reapplies the insertion using
-the existing one-level structural history; **Discard Changes** restores the last
-opened or saved file. Cancelled or failed insertion preserves the current document.
-
-Wait for indexing and conflicting operations to finish, and clear filters first.
-Rows are inserted in the current physical order, including a prior sort.
-After insertion, the grid shows all columns in file order; view-only hiding and
-reordering are reset. Inserting columns preserves late extra fields in ragged
-rows and pads short records with empty fields to the currently known width.
-New rows use that known width; insertion does not discover the maximum width of
-a ragged file.
-
-Headerless files gain blank values without a new header. Header-only files
-support both operations. To start from an empty file, use **Format… → Header →
-No Header**, add a row (which creates one blank column), then add columns.
-An empty file cannot retain columns until it contains a record. The existing
-64 MiB record and 65,536-column limits apply.
-
-### Delete rows
-
-1. Click a numbered row gutter to select one data row.
-2. Shift-click another row number to select a range.
-3. Command-click on macOS, or Ctrl-click on Linux, to add or remove
-   separate rows.
-4. Choose **Data → Delete Selected Rows**.
-
-The row selection remains active while you scroll. Deletion creates an unsaved
-working version. The source changes only when you save. Use **Undo** to restore
-the previous working version, or **Discard Changes** to return to the last opened
-or saved file.
-
-Filtering clears the row selection. Clear an active filter before selecting or
-deleting rows so every selected number identifies a physical data row.
-
-### Edit cells and headers
-
-#### Edit a cell
-
-1. Double-click the cell, or select it and press F2 (or choose **Edit → Edit Selected Cell…**).
-2. Enter the new value in the editor. Newlines typed here are kept in the value.
-3. Choose **Apply edit** to keep the edit, or **Cancel** to discard it.
-
-The source file is not changed until you choose **File → Save** (Command+S on
-macOS, Ctrl+S on Linux).
-
-#### Rename a header
-
-1. Select the column in the numbered column ruler.
-2. Choose **Edit → Rename Selected Column Header…**.
-3. Enter the new name and confirm (or press Escape to cancel).
-
-Header editing is available only when the file has a real, text-decodable
-header row.
-
-### Undo and redo changes
-
-Use the toolbar's **Undo** and **Redo** buttons to reverse and reapply committed
-cell values and header names one at a time, including replacements in the current cell.
-Repeated changes to the same cell remain separate steps. Keeping an unchanged
-value or cancelling an editor does not create a step or clear Redo.
-
-On macOS, press Command+Z to undo and Command+Shift+Z to redo. Linux uses Ctrl+Z
-and Ctrl+Shift+Z. While typing in a text field, these shortcuts act on that
-field's text. Close the cell editor or header rename dialog before using
-document Undo or Redo. The commands
-are unavailable while a filter or conflicting operation is active, or after a
-source-file conflict.
-
-Whole-file operations retain one adjacent working version. For example, after
-editing a cell, sorting, and renaming a header, Undo restores the header, then
-undoes the sort, then undoes the earlier cell edit. Redo follows the opposite
-order. A new effective edit clears Redo. A second whole-file operation replaces
-the older adjacent version, so this is not unlimited structural history.
-
-Each retained document version has a limit of 1,000 combined Undo and Redo
-entries and 16 MiB of before-and-after text. The oldest entries are dropped
-when either limit would be exceeded. If one edit's before-and-after payload
-exceeds 16 MiB, it clears that version's history and cannot be undone. History
-limits can leave older unsaved values that block structural Undo. Save to keep
-those changes or Discard Changes to restore the source; both reset history.
-Individual edits store only the changed values, without copying the CSV.
-
-Successful Save or Save As followed by reopening the saved file, Discard
-Changes, and opening or reopening a document reset history. Cancellation or
-failure keeps the current history while the current document remains open.
-
-### Find and replace text
-
-Find and Replace use literal text, not regular expressions.
-
-1. Click **Find** in the toolbar, or press **Command+F** on macOS or **Ctrl+F** on Linux.
-2. Enter the text in **Find in file…**. Leave **Match case** off to ignore ASCII letter case.
-3. Click **Next** to reveal the matching cell. Use **Previous** to move back through earlier matches.
-4. Expand **Replace**, enter the replacement, and choose **Replace** for the current cell or **Replace All** for the file.
-
-In the current cell, **Replace** changes every non-overlapping occurrence of the matching text, then continues the search. It remains unavailable until Find has
-selected a current match. **Replace All** scans the whole file and creates an
-unsaved working version. Replace All changes data cells only and leaves the
-header unchanged. Use the footer's **Cancel Search** or **Cancel Change** button
-to stop a running operation. Use the close button, or Escape while a Find field
-has focus, to return to the single toolbar row.
-
-Find actions become available after indexing finishes. Find is disabled while
-a filter is active. If the Find strip was already open, it remains visible but
-disabled until you clear the filter.
-
-Use the **Filter…** button in the Find bar (or press `/` while the data grid has
-focus outside text inputs) to switch directly to the inline Filter Query Bar,
-and use the **Find…** button in the Query Bar to switch back to Find.
-
-### Keyboard navigation, Vim motions, Command Palette, and column jump
-
-#### Native arrow cursor and Tab behavior
-
-With focus in the data grid:
-
-- **Arrow keys (`Up`, `Down`, `Left`, `Right`)** move cell by cell across
-  visible (including filtered) rows and shown columns without wrapping at edges
-  or entering the row-number gutter.
-- **`Home` / `End`** (or **`Command+Left` / `Command+Right`** on macOS,
-  **`Ctrl+Left` / `Ctrl+Right`** on Linux) jump to the first or last shown
-  column in the current row.
-- **`Command+Up` / `Command+Down`** on macOS (**`Ctrl+Up` / `Ctrl+Down`** or
-  **`Ctrl+Home` / `Ctrl+End`** on Linux) jump to the first or last visible row.
-- **`PageUp` / `PageDown`** step by one viewport page of rows.
-- **`Enter` or `F2`** opens the cell editor for the selected cell.
-- **`/`** opens and focuses the inline Filter Query Bar when the grid is focused
-  outside text fields and IME composition.
-- **`Tab`** follows an explicit accessibility contract: outside edit mode, `Tab`
-  moves focus out of the grid to the next control; inside the cell editor, `Tab`
-  commits the edit and moves one cell right (`Shift+Tab` commits and moves one
-  cell left).
-
-#### Opt-in Vim motions
-
-Vim motions are **off by default** and persisted when enabled via **View → Vim
-Motions** or the Command Palette (**Toggle Vim Motions**). When enabled (indicated
-by the `VIM` badge in the status bar), single-key motions work strictly while
-the data grid is focused and never fire inside text inputs, during IME
-composition, or with system/VoiceOver modifier chords (`Ctrl+Option`):
-
-- `h`, `j`, `k`, `l`: move left, down, up, right
-- `0` / `$`: jump to the first or last shown column in the current row
-- `gg` / `G`: jump to the first or last visible row (`g` displays a `g…`
-  pending-key badge in the status bar and expires after 800 ms)
-- `n` / `N`: jump to the next or previous Find match
-
-#### Command Palette (`Command+K` / `Ctrl+K`) and Go to Row / Column (`Command+L` / `Ctrl+L`)
-
-- Press **`Command+K`** on macOS (**`Ctrl+K`** on Linux) or choose **View →
-  Command Palette…** to fuzzy-search and run enabled commands for the active
-  window and tab.
-- Prefix a Command Palette query with **`#`** (for example `#142` or `#amount`)
-  to search and jump directly to a 1-based source column by index or header name.
-- Press **`Command+L`** on macOS (**`Ctrl+L`** on Linux) or choose **Edit → Go
-  to Row / Column…** to jump directly to a visible row (`42` or `row:42`) or a
-  1-based source column (`#142` or a column name).
-- Duplicate header names display their 1-based `#index` and occurrence count
-  (for example `#2: amount` and `#10: amount`). Jumping to a hidden column
-  automatically unhides it and centers it horizontally in the grid.
-
-### Cell Inspector and hover previews
-
-- **Hover-to-Peek:** Hover over any truncated or multi-line cell to view a fast,
-  bounded preview tooltip (up to 1 KiB and 8 lines) read strictly from
-  already-parsed viewport rows with zero extra file I/O. Short single-line cells
-  stay uncluttered.
-- **Cell Inspector drawer:** Press **`Command+I`** on macOS (**`Ctrl+I`** on
-  Linux), click **Inspect** in the toolbar, choose **View → Cell Inspector**,
-  right-click a cell and choose **Inspect Cell**, or run **Toggle Cell
-  Inspector** from the Command Palette.
-- **Format detection & highlighting:** Automatically highlights **JSON**,
-  **Java/Python/Rust stack traces**, and **Markdown** (headings, fenced code
-  blocks, inline code, lists, and blockquotes) using bounded per-line byte and
-  token budgets so multi-megabyte single-line cells stay responsive.
-- **JSON Raw / Pretty view:** Valid JSON cells (up to 4 MiB and 256 nesting
-  levels) are pretty-printed in the background while preserving duplicate keys
-  and exact numeric lexemes (`1.00`, arbitrary-precision integers, large
-  exponents). Invalid JSON keeps the raw text visible and displays the exact
-  line, column, and byte offset of the syntax error. Click **Parse JSON** to
-  validate and format ambiguous cells or top-level JSON values explicitly.
-- **Navigation, actions, & focus:** Use `Up`/`Down`/`PageUp`/`PageDown` to
-  scroll lines and `Left`/`Right`/`Home`/`End` (or **`◀`** / **`▶`**) to pan
-  horizontally across long lines up to the 4 KiB per-line budget. Press
-  **`Command+C`** / **`Ctrl+C`** (or click **Copy Raw** / **Copy Pretty**) to
-  copy the active view (up to 64 MiB), **Edit…** to open the inline cell
-  editor, and **`Escape`** inside the drawer to close it and return focus to
-  the data grid.
-
-### Filter rows
-
-#### Build one or more rules
-
-1. Click **Filters** in the toolbar or choose **View → Filters…**.
-2. Open the rule's **Column** picker. Search by name or original one-based
-   file-column number, then choose a column. Each result shows its number and
-   name, including columns hidden or reordered in the grid.
-3. Choose a text rule (**Contains**, **Equals**, **Does not equal**, or **Matches regex**) or a
-   numeric rule (**Greater than (>)**, **Greater than or equal (>=)**,
-   **Less than (<)**, **Less than or equal (<=)**, or **Between (inclusive)**).
-4. Enter the text value or numeric bound. Text values preserve spaces and line
-   breaks. **Between** places its lower and upper bounds side by side and
-   includes both endpoints.
-5. Use **Add rule** for another condition.
-6. Set **Match case** for text rules as needed, then click **Apply filters**.
-
-Validation appears inside each rule. An empty **Contains** rule shows
-**Enter text to match.** and keeps **Apply filters** disabled until text is
-entered. Invalid numeric bounds also keep Apply disabled.
-
-Use **Apply filters** to run the rules or **Clear filter** to return to all rows. The Query Bar displays the equivalent expression.
-
-Filter rules work as follows:
-
-- Every filtered column must match.
-- Multiple inclusion rules for the same column are alternatives. This includes
-  **Equals**, **Contains**, and all numeric rules. For example, State Equals
-  `TX` and State Equals `FL` shows both states.
-- Use one **Between** rule for a numeric range. Its lower and upper bounds must
-  both match. Two separate same-column numeric rules are alternatives, so
-  Greater than `100` plus Less than `1000` does not restrict rows to that range.
-- Multiple **Does not equal** rules for the same column all apply. For example,
-  State Does not equal `TX` and State Does not equal `FL` excludes both states.
-- When inclusion and exclusion rules share a column, the value must match an
-  inclusion and must not match any exclusion.
-- **Contains** requires a value. **Equals** and **Does not equal** can compare
-  against an empty cell.
-
-Text filtering is case-insensitive by default. After applying rules, the toolbar
-button changes to **Filters (N)…**, where N is the number of active rules. Open
-it to inspect the rules, use **Clear filter** to return to all rows, or use the
-footer's **Cancel filter** button while a scan is running.
-
-Filters use your current working cell values, including unsaved edits. Once
-a scan completes, you can edit cells in the filtered view. Committing an edit
-or using Undo/Redo refreshes the matching rows, so a row can disappear when it
-no longer matches. Clear the filter to find and edit rows outside the results.
-Column transformations that have already produced a working file can be filtered.
-Find/Replace and structural changes require clearing the filter first. Save and
-Save As write the whole working file and clear the filter.
-
-#### Numeric values and bounds
-
-Numeric rules use the same exact interpretation as **Number** sorting, without
-floating-point rounding. For example, `9007199254740993` is greater than
-`9007199254740992`, and `2`, `02`, `2.00`, and `2e0` are equal numbers. Enter
-`1000`, rather than `1,000`, for a thousand.
-
-Signed dot decimals and scientific notation are accepted, with exponents from
-`-1000000` through `1000000`. Leading and trailing ASCII whitespace is ignored.
-Currency symbols, grouping separators, locale decimal commas, NaN, infinity,
-and other nonnumeric text are not numbers.
-
-Blank, missing, and invalid data values do not match a numeric rule; they do
-not stop the scan. A text alternative on the same column can still match a
-present blank or invalid value. Filter bounds must be valid, nonblank numbers,
-and **Between** requires its lower bound to be no greater than its upper bound.
-Quarry reports invalid bounds and disables **Apply filters** until they are
-corrected. Editing a draft does not replace an active filter. **Match case** does
-not affect numeric rules. Text **Equals** continues comparing literal text,
-so use **Between** with equal bounds to match numerically equivalent values.
-
-### Export filtered rows
-
-After a filter finishes:
-
-1. Open **Filters (N)…** and click **Export Filtered Rows…**.
-2. Choose a new destination.
-3. Wait for the export to finish, or click **Cancel Export** in the footer.
-
-The export contains the header, when present, plus every matching row. It
-writes a new file and does not replace the source. Unsaved cell values and
-header renames are included. The document stays unsaved after exporting;
-use Save separately if you want those changes in the original file.
-
-### Select columns
-
-Column operations begin from the numbered ruler above the header names:
-
-- Click a number to select one column.
-- Shift-click another number to select a visible range.
-- Command-click on macOS, or Ctrl-click on Linux, to add or remove
-  separate columns.
-- Once selected, invoke operations from the **Data** menu (**Sort Rows…**, **Find & Remove Duplicates…**, **Clean Selected Columns…**, **Split Selected Column…**, **Combine Selected Columns…**, **Move Selected Columns…**, **Insert Columns…**, **Delete Selected Columns**) or the matching toolbar buttons (**Sort**, **Duplicates**, **Clean**).
-
-Selected columns are highlighted in the ruler and down the grid.
-
-### Clean up columns
-
-Select one or more numbered file columns, then choose **Data → Clean Selected Columns…** or click **Clean** in the toolbar. Clear any active filters first: cleanup applies
-to all data rows in the selected columns.
-
-Choose one operation:
-
-- **Trim leading/trailing whitespace** removes surrounding Unicode whitespace,
-  including spaces, tabs, non-breaking spaces and line breaks. Internal spacing
-  is unchanged.
-- **Collapse repeated spaces** replaces each run of two or more ordinary spaces
-  with one space: `Los  Angeles` becomes `Los Angeles`. Tabs, line breaks and
-  special spaces are unchanged. Runs at the beginning or end become one space;
-  use **Trim leading/trailing whitespace** to remove those edge spaces completely.
-- **Uppercase** and **Lowercase** use Unicode case conversion without language
-  inference or transliteration.
-- **Fill Empty Cells** fills existing zero-length fields with the entered value.
-  Fields containing only spaces and missing fields in short rows are unchanged.
-  To fill whitespace-only fields too, run **Trim leading/trailing whitespace** first.
-
-**Clean** includes pending cell edits and leaves headers, other columns, row
-order and each row's field count intact. The footer reports the exact number of
-changed cells after completion. The change stays unsaved until Save or Save As;
-the current structural Undo/Redo and Discard behavior applies. No changed cells,
-cancellation, or failure preserves the prior document and history.
-
-Text cleanup fails explicitly on invalid UTF-8 in selected values. Fill keeps
-nonempty values as-is. Output limits and storage review remain enforced, including
-for case conversions and fill values that increase the output size.
-
-### Split columns
-
-Use Split to replace one column with multiple columns based on an exact literal
-separator.
-
-1. Select exactly one numbered column.
-2. Choose **Data → Split Selected Column…**.
-3. Enter a non-empty **Separator**, such as `@`, `,`, or `|`.
-4. Click **Split**.
-
-Quarry first scans the data to determine the required output width, then
-returns the result to the ordinary editable grid. The result is unsaved until
-you use **Save** or **Save As…**.
-
-### Combine columns
-
-Use Combine to replace two or more columns with one column.
-
-1. Select at least two numbered columns.
-2. Choose **Data → Combine Selected Columns…**.
-3. Enter an optional literal **Separator**, such as a space, comma, or hyphen.
-4. Click **Combine**.
-
-Values are combined in current document order. A blank separator places the
-values directly next to each other. The completed result is an unsaved change.
-
-### Move or delete columns
-
-#### Move columns
-
-1. Select one or more numbered columns.
-2. Choose **Data → Move Selected Columns…**.
-3. Enter the one-based **Destination position** where the selected block should
-   begin.
-4. Click **Move**.
-
-#### Delete columns
-
-1. Select one or more numbered columns.
-2. Choose **Data → Delete Selected Columns**.
-
-At least one column must remain. Deletion changes the working version until you save.
-**Undo** first reverses later cell or header edits,
-then restores the previous layout. **Discard Changes** restores the source
-layout and removes every unsaved change.
-
-For view-only reordering or hiding, use the **Columns** popover instead.
-
-### Find and remove duplicates
-
-Compare either selected columns or **whole rows**:
-
-1. Optionally select the numbered columns that define a duplicate (use Command-click on macOS / Ctrl-click on Linux to add columns, or Shift-click for a range).
-2. Choose **Data → Find & Remove Duplicates…** or click **Duplicates** in the toolbar.
-3. Choose whether to compare the selected columns or whole rows, set **Match case** if uppercase and lowercase must match separately, then click **Find duplicates**.
-4. Review the extra-row count and the number of unique rows. The first occurrence of each matching group will be kept.
-5. Click **Remove Duplicates** to apply the result, or **Cancel** to keep the document unchanged.
-
-Every selected column must match. Values are compared as decoded text bytes,
-so quoted and unquoted forms of the same value match. Blank and missing fields
-match each other. Spaces are significant and numeric-looking values remain
-text, so `1`, `1.0`, and `␠1` differ. Here, `␠` represents one leading space.
-Matching ignores ASCII letter case by default; non-ASCII bytes always compare
-exactly.
-
-Removal keeps the first occurrence in the current row order, including any
-previous Sort, Reverse, or Shuffle. Retained rows keep all their cells and their
-relative order. The header stays fixed. Current unsaved cell and header values
-are included; duplicates do not require saving first. Clear any active filter
-before starting.
-
-Finding duplicates uses temporary disk files and prepares the result before
-showing the count. Memory stays bounded as the file grows. Use **Cancel Change**
-in the footer during the search. The review blocks editing until you remove or
-cancel, so its count cannot become stale. Cancel, no duplicates, and failure
-leave the document unchanged and clean up unpublished temporary files.
-
-The applied result is an unsaved working version. **Undo** restores the previous
-version and its edits; **Redo** reapplies removal. **Save**, **Save As…**, and
-**Discard Changes** follow the usual document workflow. The source file is
-unchanged until **Save**.
-
-### Sort rows
-
-Sort whole rows by one column or by several columns in priority order. For
-example, sort by **Account** first, then **Date** newest first, then **Amount**
-largest first. Each additional level breaks ties from the levels above it.
-
-Text, Number, Natural, Date / time, Character count, and Word count compare column values.
-Shuffle and Reverse reorder all data rows and ignore the selected column; they
-are used alone.
-
-1. Optionally select a numbered column to prefill the first sort level, then choose **Data → Sort Rows…** or click **Sort** in the toolbar.
-2. Choose a type from **Sort as**:
-   - **Text** (the default): alphabetical text order, such as `1, 10, 2`.
-   - **Number**: exact numeric order, such as `1, 2, 10`.
-   - **Natural**: human-friendly alphanumeric order, such as `item2, item10`.
-   - **Date / Time**: chronological order using an explicit format, then select
-     the matching format.
-   - **Reverse Rows**: put the last data row first and the first data row last
-     (single-level whole-row mode without a direction).
-   - **Shuffle Rows**: randomly reorder all data rows. Each use generates a
-     fresh shuffle; equal-looking or duplicate rows remain separate records
-     (single-level whole-row mode without a direction).
-   - *(CLI only — `quarry-cli`)* **Character count** (Unicode scalar values) and
-     **Word count** (nonempty Unicode whitespace-separated groups) are also
-     supported via `quarry sort-save-as`.
-3. Use **Ascending** / **Descending** for Text, Number, and Natural levels.
-   Date / Time offers oldest or newest for dates and earliest or latest for timestamps.
-   Reverse Rows and Shuffle Rows operate on the
-   current whole-row order and ignore the selected column and direction.
-4. For Text levels, leave **Match case** off to ignore ASCII letter case, or
-   turn it on for exact case ordering. In the desktop dialog, **Match case**
-   applies across all Text levels in the plan.
-5. Click **Add sort level** for each tie-breaker. Choose its column, comparison
-   type, direction, and date format. Up to 16 distinct columns can be used; a
-   duplicate column must be changed or removed before sorting.
-6. Review the temporary-disk allowance, then click **Sort**.
-
-Column choices show their file number and name. Review the selected levels and available scratch space before starting. **Cancel** closes the dialog.
-
-Once sorting starts, the status bar moves through **Preparing to sort**,
-**Sorting rows**, and **Merging sorted rows**. While reading rows to sort, the
-label shows the percentage of the input file read. Quarry reuses the completed
-index's row count instead of scanning the file again just to count rows. It
-also builds the new row-location index while writing the sorted file, then
-checks that the index still belongs to that file before using it. This lets
-the sorted grid become ready without a separate indexing pass. If the filesystem
-cannot provide the identity checks needed for reuse, Quarry falls back to indexing.
-You can cancel during preparation as well as sorting and merging.
-
-Character count and Word count require valid UTF-8 in the selected column.
-Invalid text stops the operation with the data row and column identified.
-Empty and missing cells count as zero; whitespace-only cells have zero words
-but still have characters. Equal counts keep their current row order.
-
-Number compares signed integers and dot decimals exactly, including values too
-large for floating-point arithmetic. Scientific notation such as `1.25e3` is
-accepted with exponents from -1,000,000 to 1,000,000. Surrounding ASCII whitespace
-is ignored when comparing; original cell text is preserved. Empty, whitespace-only,
-and missing values sort first ascending and last descending. Other text,
-currency symbols, grouping commas, NaN, and infinity stop the sort with an error
-identifying the data row and column, leaving the current document unchanged.
-
-Every mode keeps the header fixed and includes unsaved cell values. Rows that
-compare equal at every level keep their original order, including equivalent
-numbers such as 2, 02, and 2.00. Missing fields sort as empty cells.
-Each level keeps the same blank and invalid-value rules described above. An
-invalid value at any level stops the whole operation without changing the file. Large sorts can take time
-and require substantial temporary disk space. During the merge phase,
-**Merging sorted rows…** is a phase indicator rather than an exact completion
-percentage.
-
-The sorted grid is an unsaved working version. You can continue editing it,
-undo the entire multi-level sort in one step, save it, or discard it.
-
-#### Date and time formats
-
-Choose **Date / time** in **Sort as**, then choose **Date / time format**:
-
-| Format | Example | Interpretation |
-|---|---|---|
-| YYYY-MM-DD | `2026-03-04` | March 4, 2026 |
-| M/D/YYYY | `3/4/2026` or `03/04/2026` | March 4, 2026 |
-| D/M/YYYY | `3/4/2026` or `03/04/2026` | April 3, 2026 |
-| YYYY-MM-DD HH:MM:SS (no timezone) | `2026-03-04 09:30:00` | Compare clock values without applying a timezone; uppercase `T` may replace the space |
-| RFC 3339 (with timezone) | `2026-03-04T09:30:00+02:00` | Compare UTC instants; uppercase `Z` means UTC |
-
-Dates require four-digit Gregorian years **0001–9999**. Slash-separated dates accept
-one or two digits for month and day, even when padding varies within a column.
-Hyphen-separated dates require two-digit months and days. Timestamps require
-two-digit hours, minutes, and seconds. They may
-include **1–9 fractional-second digits**, such as `.125` or `.000000001`.
-RFC 3339 uses uppercase `T` and `Z`, or a signed `HH:MM` offset within 23:59.
-Leap seconds, unknown offset `-00:00`, timezone names, and mixed date formats
-are unsupported. Quarry never guesses date order or uses the machine timezone.
-
-Choose **Oldest Date First** or **Newest Date First** for dates, and **Earliest First**
-or **Latest First** for timestamps. Blank, missing, or ASCII-whitespace-only cells
-come first in oldest or earliest order and last in newest or latest order. Surrounding ASCII
-whitespace is ignored when comparing; original cell spelling is preserved. Equal
-dates or UTC instants keep their relative order in either direction. Unsaved
-cell edits are included.
-
-A nonblank value that does not match the selected format stops the sort and
-identifies its one-based data row and column. The current document and source
-are preserved. Choose the matching format or correct the value and retry.
-
-For reproducible CLI validation, use `sort-save-as --mode date --date-format`
-with `ymd`, `mdy`, `dmy`, `datetime`, or `rfc3339`; the format is required. For
-example:
-
-```bash
-quarry sort-save-as input.csv dates.csv --column 2 --order asc \
-  --mode date --date-format mdy --header first-row
-```
-
-### Manage the visible columns
-
-Click **Columns…** to change the view without changing the CSV structure:
-
-- Use **Search columns** to find a known column by name or original number.
-- As soon as you open a file, indexing counts columns across all rows in the
-  background. The footer shows how many columns have been found so far. Wider
-  rows add columns to the grid automatically, even with a filter active. Your
-  position, edits, column order, and hidden columns are preserved. A completed
-  index confirms the full count. The grid automatically adds columns through
-  column 65,536 to bound memory use on extremely wide files.
-- Uncheck a column to hide it, or check it to show it.
-- Click **Pin** next to any shown column (or right-click a column header → **Pin Column Left**, or use **View → Pin Selected Column Left**) to pin up to **8** columns to the left edge while scrolling wide tables. Hiding a pinned column automatically unpins it, and **Move Selected Columns** / **Delete Selected Columns** remap surviving pins automatically. Click **Unpin All** (or **View → Unpin All Columns**) to clear all pins.
-- Use the up and down arrows next to a column to change its displayed position.
-- Click **Reset** to restore the default visibility, order, and pins.
-- Click **Done** or **Close**, or press **Esc**, to close the window.
-
-The popover keeps each column’s original file number visible as you change the display order.
-
-These choices do not create an unsaved file change, and they do not alter the
-order written by **Save**. To keep a reordered layout in a new CSV, choose
-**Save As…**; reordering alone enables it without needing a cell or header edit.
-The saved copy uses the current column order and includes every column, even
-hidden columns. Original file-column numbers stay attached to their columns
-after a view reorder. Split, Combine, Move Selected
-Columns, and Delete Selected Columns create a newly numbered working document.
-
-Click **Auto-fit columns** at the bottom of the **Columns…** window to fit every
-shown column to its header and the cell values already loaded into the grid.
-Auto-fit works with any number of shown columns.
-
-For a long value, widen the column, turn on **View → Word Wrap**, or open the **Cell Inspector**. Copying a cell uses its underlying value.
-
-### Freeze header preamble rows
-
-When a CSV begins with report metadata or title rows above the column headers, open the **Format** popover in the toolbar and choose **Header offset** (`0` to `15` preamble rows with a header row, or up to `16` with **No header**), then click **Reopen**:
-
-- Preamble rows stay frozen in a synchronized band (`H1`, `H2`, …) above the column header while you scroll horizontally or vertically.
-- Frozen header rows are excluded from **Sort Rows**, **Filters**, **Find & Remove Duplicates**, **Find / Replace**, and data-row operations.
-- Double-click any cell in the frozen preamble band to edit it. Edits count as header edits, support **Undo / Redo**, mark the tab unsaved, and persist on **Save** and **Save As…**.
-
-### Semantic value tinting and Focus Mode
-
-- **Semantic Value Tinting:** Off by default. Enable it via **View → Semantic Value Tinting**, the toolbar **Tint** button, or the Command Palette (persisted across launches). Numbers, booleans, ISO/date/time timestamps, and literal `NULL` strings receive subtle, high-contrast foreground colors without shifting column alignment. Screen-reader labels distinguish absent cells, empty cells, and literal `NULL` values.
-- **Focus Mode:** Press `Command+Shift+Enter` (macOS), `Ctrl+Shift+Enter` (Linux), or `F11` — or choose **View → Focus Mode** or the toolbar **Focus** button — to hide the menu bar, tab bar, toolbar, banners, and status bar so `>= 95%` of the window height is devoted to grid data. Press the shortcut again, click the floating **Exit Focus** button in the top-right corner, or uncheck **View → Focus Mode** to exit.
-
-### Temporary storage, index cache, and free space
-
-Choose **File → Temporary Storage…** to select a persisted scratch folder on a
-drive with enough free space, or to clear Quarry's local persistent sidecar
-index cache. Click **Choose Folder…** to select a writable directory. **Reset to Default** restores the platform default.
-
-Quarry also maintains an optional local **persistent sidecar index cache** under
-owner-only permissions (`0700`/`0600`) to reopen large unchanged files in
-milliseconds. The cache stores only structural row/byte offsets, file identity,
-and content hashes—never filenames, headers, or cell values—and can be cleared
-in one click from **File → Temporary Storage…**.
-
-Temporary data must stay private. If Quarry reports that the folder cannot
-keep temporary data private, choose another folder or use **Reset to Default**.
-
-New working versions, sort runs, and duplicate-search runs use the chosen
-folder. Changing the folder does not move or delete the current working version
-or its Undo/Redo files. Keep their original drive connected. Quarry removes
-versions when they become obsolete, and cleans up remaining private working
-files on Save, Save As, Discard, document replacement, or normal shutdown.
-
-Large rewrites may need space for both new output and temporary runs. Existing working copies and their Undo versions can still occupy space on the original volume. If the storage check fails, reconnect the drive, free space, or choose another scratch folder and retry. Available space can change while a job runs.
-
-**Save**, **Save As**, and filtered export stage their output beside the
-destination, even when a different working folder is selected. This keeps
-publication atomic. To use another destination volume, cancel and choose a
-new **Save As** or export path. The original file and required Undo versions
-remain available if a capacity check or a later write fails. Cancelled or failed
-operations remove unpublished output; they never publish a partial file.
-
-The CLI supports `--temp-dir DIRECTORY` for `sort-save-as` and `duplicates`.
-This places scratch runs in the selected existing folder; count-only duplicates
-also puts its private candidate there. Explicit output stays on its destination
-volume. CLI edit, transformation, Save As, and export commands also check the
-destination folder's capacity. The developer fixture generator is excluded.
-
-### Save, Save As, and discard
-
-Use the **File** menu (or the **Save** / **Save As…** buttons on the right of
-the toolbar) to manage saving and discarding edits. An accent dot on the
-document's tab and the unsaved indicator in the footer identify unsaved work.
-
-On macOS and Linux, newly created CSV copies, exports, and recovery files are
-readable and writable only by your account (`0600`). Saving over an existing
-file preserves that file's permissions. Unfinished output stays private until it
-is published.
-
-**Reload from Disk** rereads the current path with the applied format.
-**Reopen** in the Format menu applies a confirmed delimiter or
-header or encoding change instead.
-
-- **Save** safely replaces the current file after the complete write succeeds.
-- **Save As…** writes to a new unused path, preserves the previous source, and
-  opens the saved copy after success. It applies the column order set in
-  **Columns…**, includes hidden columns and all rows (even when a filter is
-  active), and includes any cell, header, or structural edits. Reordering
-  columns alone is enough to enable it. Use **Export Filtered Rows…** to save
-  only matching rows instead.
-- **Save As UTF-8…** creates a Unicode copy of a non-UTF-8 file, including current changes, without changing the source.
-- **Discard Changes** restores the last opened or saved file and removes all
-  unsaved cell, header, Replace All, Split, Combine, Move Selected Columns,
-  Delete Selected Columns, Delete Selected Rows, duplicate removal, and Sort changes.
-- **Undo** and **Redo** reverse individual committed edits and move between
-  adjacent whole-file working versions. See [Undo and redo changes](#undo-and-redo-changes)
-  for history limits and reset behavior.
-
-If you close a modified file, Quarry offers **Keep Editing**, **Save and
-Close**, **Save As and Close…**, and **Discard Changes and Close**.
-
-Quarry refuses to overwrite an existing Save As destination. It also detects
-when the source changes outside Quarry and asks you to discard changes and
-reopen it instead of overwriting the external update.
-
-## Case matching
-
-Find and Replace, text filters, Text sorting, and Find Duplicates each have an
-independent **Match case** setting:
-
-- Off, the default in the desktop app: literal Find/Replace, literal text
-  filters, Text sorting, and Find Duplicates treat ASCII uppercase and lowercase
-  letters as equivalent (**ASCII case folding**).
-- On: ASCII letter case is compared exactly.
-
-In the CLI, `quarry search`, `quarry filter`, and `quarry export` are
-case-sensitive by default and accept `--ignore-case` to enable case-insensitive
-matching.
-
-<a id="bounded-regular-expressions-cli--core"></a>
-
-### Bounded regular expressions
-
-Choose **Matches regex** in the desktop Filters popover or use `=~` in the Query Bar. Desktop Find and Replace use literal text. Bounded regular
-expressions are available in the CLI via `quarry search --regex --query PATTERN`,
-`quarry filter --operator regex --value PATTERN`, and
-`quarry export --operator regex --value PATTERN` (combinable with `--and` and
-`--ignore-case`):
-
-- **Per-field evaluation:** Patterns match against unquoted, decoded field
-  values (after any unsaved cell overlays in core). Anchors `^` and `$` match
-  the start and end of each field (not embedded line breaks inside a multiline
-  quoted cell, unless you opt in with inline `(?m)`).
-- **Unicode mode & case folding:** Regex patterns run with Unicode mode enabled
-  (supporting classes such as `\p{L}` and `\d`). When case-insensitive matching
-  is enabled (`--ignore-case`), **regex matching uses Unicode simple case
-  folding** (for example, `café` matches `CAFÉ`), whereas literal matching
-  continues to use **ASCII case folding**.
-- **Encodings:** UTF-16 LE, UTF-16 BE, Windows-1252, and ISO-8859-1 (Latin-1)
-  records are decoded to UTF-8 bytes before matching. UTF-8 files are matched
-  directly on raw field bytes without lossy UTF-8 replacement.
-- **Safety bounds:** To guarantee linear-time matching and prevent pathological
-  patterns from exhausting memory or stack depth, patterns are validated before
-  scanning with explicit limits: 4,096-byte maximum pattern length, 2 MiB
-  compiled program limit, 2 MiB DFA cache limit, syntax nesting limit of 64,
-  and at most 16 regex predicates per compound filter query. Empty, malformed,
-  or oversized patterns fail immediately with a clear error.
-
-### Filter expressions (Query Bar & CLI `--where`)
-
-In the desktop app, open the inline **Query Bar** with the toolbar **Query** button, **View → Query Bar**, or `Command+Shift+F` (macOS) / `Ctrl+Shift+F` (Linux). In the CLI, `quarry filter` and `quarry export` accept `--where EXPR` (mutually exclusive with `--column`/`--operator`/`--value`/`--and`) to express any representable filter query in one readable string:
-
-```sh
-quarry export orders.csv --output filtered.csv \
-  --where 'state == "TX" OR state == "FL" AND [order total] BETWEEN 10 AND 100 AND code =~ /^ERR-\d+$/'
-```
-
-- **Desktop Query Bar & two-way rule sync:** Expressions applied in the Query Bar stay in sync with the **Filters** popover rule builder (which also supports **Matches regex**) and with right-click **Filter to This Value** / **Filter Out This Value**. Press `Enter` (or click **Apply**) to run a filter, or toggle **Live** for debounced as-you-type filtering (enabled by default for files up to 10 MiB and defaulting to Enter-to-apply above 10 MiB). Invalid or unrepresentable syntax shows an inline diagnostic with the byte position without disturbing the active filter, and submitting a new query supersedes any in-flight scan cleanly without rendering stale rows. Press `Escape` to close the Query Bar and return focus to the grid.
-
-- **Exact grammar:** Expressions represent a conjunction (`AND`) of per-column
-  groups, where `OR` combines alternative inclusion rules on the **same column**
-  and `!=` excludes exact text values on that column. Cross-column `OR`,
-  parentheses, `NOT`, `!=` inside `OR`, and unrepresentable same-column `AND`
-  (such as `amount > 1 AND amount < 5`) are rejected explicitly with a byte
-  position and reason. Inclusive range pairs (`amount >= 10 AND amount <= 100`)
-  fold automatically into `amount BETWEEN 10 AND 100`.
-- **Column references:** Use bare header names (`state`), bracketed names for
-  headers containing spaces, punctuation, or keywords (`[order total]`, `[and]`,
-  escape a literal `]` as `]]`), or 1-based `#N` column indices (`#1`, `#142`).
-  Duplicate/ambiguous header names are rejected explicitly (never "first match
-  wins") with the matching `#N` indices.
-- **Exact text vs. numeric comparisons:** Text operators (`==`, `!=`,
-  `CONTAINS`, and `=~` / `regex`) require double-quoted strings (`"..."`,
-  supporting `\"`, `\\`, `\n`, `\r`, `\t`, and `\xHH`; `=~` also accepts
-  `/pattern/` literals). Numeric operators (`>`, `>=`, `<`, `<=`, and
-  `BETWEEN lower AND upper`) require unquoted numbers (`100`, `-12.5`, `1e3`)
-  and never coerce quoted strings. Pass `--ignore-case` to enable
-  case-insensitive matching (ASCII case folding for literal text operators,
-  Unicode simple case folding for `=~`).
-
-The duplicate dialog starts with **Match case** off each time. Search inside the
-**Columns** popover is always case-insensitive. Split matches its separator
-exactly, while Combine inserts its separator literally. Neither has a case
-setting.
-
-## Mouse and keyboard reference
-
-| Action | macOS | Linux / Omarchy |
-|---|---|---|
-| New window | `Command+N` | `Ctrl+N` |
-| Open files in tabs | `Command+O` | `Ctrl+O` |
-| Open section of a huge file | `Command+Shift+O` | `Ctrl+Shift+O` |
-| Switch document tabs | `Command+Shift+]` / `Command+Shift+[` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
-| Close tab / Close window | `Command+W` / `Command+Shift+W` | `Ctrl+W` / `Ctrl+Shift+W` |
-| Save / Save As… | `Command+S` / `Command+Shift+S` | `Ctrl+S` / `Ctrl+Shift+S` |
-| Reload from Disk | `Command+R` | `Ctrl+R` |
-| Quit Quarry | `Command+Q` | `Ctrl+Q` |
-| Jump to a data row | Enter in **Row**, or click **Go** | Enter in **Row**, or click **Go** |
-| Edit selected cell | Double-click, `F2`, or **Edit → Edit Selected Cell…** | Double-click, `F2`, or **Edit → Edit Selected Cell…** |
-| Keep / cancel a cell edit | **Apply edit** / **Cancel** in the editor dialog | **Apply edit** / **Cancel** in the editor dialog |
-| Rename selected column header | **Edit → Rename Selected Column Header…** | **Edit → Rename Selected Column Header…** |
-| Undo / Redo | `Command+Z` / `Command+Shift+Z` | `Ctrl+Z` / `Ctrl+Shift+Z` |
-| Find a command | `Command+K` | `Ctrl+K` |
-| Go to row or column | `Command+L` | `Ctrl+L` |
-| Open Cell Inspector | `Command+I` | `Ctrl+I` |
-| Select a rectangular cell range | `Shift+Arrow` or `Shift+Click` | `Shift+Arrow` or `Shift+Click` |
-| Copy selected cell, range, or row | `Command+C` | `Ctrl+C` |
-| Find / Find Next / Find Previous | `Command+F` / `Command+G` / `Command+Shift+G` | `Ctrl+F` / `Ctrl+G` / `Ctrl+Shift+G` |
-| Toggle Query Bar | `Command+Shift+F` | `Ctrl+Shift+F` |
-| Replace… | `Command+Option+F` | `Ctrl+H` |
-| Toggle row bookmark | `Command+B` | `Ctrl+B` |
-| Next / Previous row bookmark | `Command+]` / `Command+[` | `Ctrl+]` / `Ctrl+[` |
-| Open the grid context menu | `Shift+F10` or right-click | `Shift+F10` or right-click |
-| Start / stop Live Watch Mode | `Command+Shift+L` | `Ctrl+Shift+L` |
-| Toggle adaptive word wrap | `Option+Z` (grid focused) | `Alt+Z` (grid focused) |
-| Toggle Focus Mode | `Command+Shift+Enter` or `F11` | `Ctrl+Shift+Enter` or `F11` |
-| Move by one page | `Page Up` / `Page Down` | `Page Up` / `Page Down` |
-| Select a row or column range | `Shift+Click` row/column numbers | `Shift+Click` row/column numbers |
-| Add or remove selected rows/columns | `Command+Click` row/column numbers | `Ctrl+Click` row/column numbers |
-
-### Customize keybindings
-
-You can customize desktop shortcuts in a single local TOML file without leaving Quarry's offline guarantee:
+Customize desktop shortcuts in a single local TOML file while staying completely offline:
 
 - **macOS / Linux:** `$XDG_CONFIG_HOME/quarry/keymap.toml` (when `XDG_CONFIG_HOME` is an absolute path), otherwise `~/.config/quarry/keymap.toml`.
 - **Windows:** `%APPDATA%\quarry\keymap.toml`.
 
 Open **View → Keybindings…** (or run **Keybindings: Customize Keymap…** from the Command Palette) to inspect every customizable action, its TOML key, and its active shortcut:
 
-1. Click **Create Sample Keymap** to generate a commented starter `keymap.toml` (existing files are never overwritten), or click **Copy Path** to open it directly in your editor.
-2. Add overrides under `[bindings]`, then click **Reload** (or restart Quarry). Both keyboard shortcuts, native menu key equivalents, and Command Palette shortcut hints update immediately.
+1. Click **Create Sample Keymap** to generate a commented starter `keymap.toml` (existing files are never overwritten), or click **Copy Path** to copy the file path to your clipboard so you can open it in your editor.
+2. Add overrides under `[bindings]` (up to 4 chords per action), then click **Reload** (or restart Quarry). Keyboard shortcuts, native menu key equivalents, Focus Mode/empty-window hints, and Command Palette shortcut hints update immediately.
 
 ```toml
 [bindings]
@@ -1416,76 +727,213 @@ go_to_row_or_column = ""
 **Safety & recovery rules:**
 
 - Quarry reads `keymap.toml` with strict non-symlink containment and a `64 KiB` size cap.
-- `Quit Quarry` (`Command+Q` / `Ctrl+Q`) and OS-reserved shortcuts (`Command+H`, `Command+M`, `Command+Tab`, `Command+Space`, `Alt+F4`, `Alt+Tab`, `Ctrl+Alt+Delete`, etc.) cannot be reassigned.
-- Unmodified printable keys are rejected so typing in the grid and inputs is never hijacked; function keys `F1`–`F12` may be bound without modifiers.
-- If `keymap.toml` has a syntax error, unknown action, OS-reserved chord, or two active actions sharing the same chord, Quarry safely falls back to platform defaults and displays an actionable warning banner and dialog diagnostic.
+- `Quit Quarry` (`Command+Q` / `Ctrl+Q`), OS-reserved shortcuts (`Command+H`, `Command+M`, `Command+Tab`, `Command+Space`, `Alt+F4`, `Alt+Tab`, `Ctrl+Alt+Delete`, etc.), and standard text-input editing chords for global/window-scoped actions cannot be hijacked.
+- Unmodified printable keys are rejected so typing in the grid and inputs is never broken; function keys `F1`–`F12` may be bound without modifiers.
+- If `keymap.toml` has a syntax error, unknown action, OS-reserved chord, or duplicate chord across two active actions, Quarry safely falls back to platform defaults and displays an actionable warning banner and dialog diagnostic.
 
-## Troubleshooting
+---
 
-| Problem | What to do |
-|---|---|
-| The delimiter or header is wrong | Open **Format**, choose the correct delimiter and header, then click **Reopen**. Save or discard changes first. |
-| Find or Sort is unavailable | Wait for indexing to finish (or resume paused indexing via **Data → Pause / Resume Indexing**). Sort also needs the temporary-disk estimate. |
-| Cell editing is unavailable | Wait for the current operation to finish. Missing and invalidly encoded cells cannot be edited. For legacy files, select the correct encoding in Format. |
-| Undo or Redo is unavailable | Commit or cancel the inline editor and wait for conflicting operations to finish. Clear filters before structural Undo/Redo. There may be no retained history in that direction. |
-| Filtering is unavailable | Cancel or finish any active search, filter, export, save, or structural change. |
-| A column operation is unavailable | Clear the filter, finish the active operation, and check that the required number of columns is selected in the numbered ruler. |
-| **Delete Selected Rows** is unavailable | Clear the filter, finish the active operation, and select at least one numbered data row in the `#` gutter, then choose **Data → Delete Selected Rows**. |
-| **Find & Remove Duplicates…** is unavailable | Clear the filter and finish the active operation. Accept or cancel an existing duplicate preview before editing. |
-| In-place **Save** is disabled on a section | The section is `Speculative`. Choose **Data → Verify Section Boundary** to prove record boundaries for splice-save, or use **Save As…** to write the section to a new file. |
-| A filter returns no rows | Check the original column number, value or numeric bounds, **Match case** for text rules, and same-column rule logic. Numeric rules skip blank, missing, and invalid values. |
-| A numeric filter bound is rejected | Enter a nonblank dot decimal or scientific number without currency or grouping separators. Between needs two valid bounds in ascending order. |
-| Find is disabled | A filter is active. Open **Filters (N)…** and clear it. |
-| **Replace** is disabled | Use **Find Next** or **Find Previous** to establish the current matching cell first. |
-| Quarry says the source changed | Review unsaved edits before discarding them. Choose **File → Reload from Disk** when you are ready to use the external version. |
-| Save As will not use a path | Choose a destination that does not already exist. |
-| A storage check fails | Reconnect the drive, choose an existing writable folder in **File → Temporary Storage…**, or free space and retry the operation. For Save/export, choose another destination. |
-| A long operation is running | Read its progress or phase in the footer. Use the matching Cancel button there if needed. |
-| A long operation appears stuck during sort | Check whether the status says **Merging sorted rows…**. This is a separate merge phase and can take substantial time on very large files. |
+## Saving, storage, recovery, and updates
 
-Cancelled or failed full-file operations do not publish a partial output file.
+### Save, Save As, and discard
 
-## Inspecting file issues and creating recovery copies
+Use the **File** menu (or the **Save** / **Save As…** buttons on the right side of the toolbar) to manage saving and discarding edits. An accent dot on the document’s tab and the unsaved indicator in the footer identify unsaved work.
 
-Choose **File → Inspect File & Recovery…**. Inspect the current document, including unsaved cell and header edits, or use **Choose File…** to examine a saved file. The **Inspect** button starts the scan.
+On macOS and Linux, newly created CSV copies, exports, and recovery files are readable and writable only by your account (`0600`). Saving over an existing file preserves that file’s permissions. Unfinished output stays private until it is atomically published.
 
-The report distinguishes record structure, text encoding, uneven row lengths,
-and resource limits. Uneven rows are supported and are informational. Valid
-quoted multiline values and empty fields are not errors. Each finding shows
-known record, data-row, column and physical-line information; source byte offsets
-are zero-based and include an encoding signature when present. Locations for
-unsaved values do not invent positions in the original file.
+- **Save (`Command+S` / `Ctrl+S`):** safely replaces the current file (or splices back into the parent file for a `Verified` section) after the complete write succeeds. Click **Cancel** in the status bar while a save is running to abort before replacement.
+- **Save As… (`Command+Shift+S` / `Ctrl+Shift+S`):** writes to a new unused path, preserves the previous source, and opens the saved copy after success. It applies the column order set in **Columns…**, includes hidden columns and all rows (even when a filter is active), and includes any cell, header, or structural edits. Reordering columns alone is enough to enable it. Use **Export Filtered…** to save only matching rows instead.
+- **Save As UTF-8…:** creates a Unicode copy of a non-UTF-8 file, including current changes, without changing the source.
+- **Reload from Disk (`Command+R` / `Ctrl+R`):** rereads the current path with the applied format. Use **Format → Reopen** when changing delimiter, header, header offset, or encoding.
+- **Discard Changes:** restores the last opened or saved file and removes all unsaved cell, header, Replace All, Split, Combine, Move, Delete, Duplicate removal, and Sort changes.
 
-**Complete** means the configured inspection reached the end. **Stopped** and
-**Cancelled** are partial: the remaining data has not been checked. Inspection
-stops if quoting or an incomplete encoded code unit makes subsequent record
-boundaries uncertain. Invalid UTF-16 characters with intact two-byte alignment
-are reported within their complete records; later records are still inspected. At
-most 1,000 detailed findings and 8 KiB of source context per preview are retained.
-The total count and coverage remain visible when detailed results are limited.
-Inspection uses the existing 64 MiB record limit and 65,536-field structural
-operation limit; a limit finding does not mean the data was silently truncated.
+If you close a modified tab or window, Quarry prompts with **Keep Editing**, **Discard**, and **Save** (or **Save As…** for a speculative section). Quarry refuses to overwrite an existing Save As destination and detects when the source file changes outside Quarry, prompting you to review and reload rather than silently overwriting the external update.
 
-Select a finding and use **Jump to Row** when the inspector can locate it in an open document. Use the delimiter, header, and encoding controls to inspect a saved file with a different format. Run **Inspect** again after changing input or settings.
+### Temporary storage, index cache, and free space
 
-To make a recovery copy, select the eligible records you want to omit. Multiple findings on a single record represent one removal. Choose **Create Recovery Copy…** and a new destination. After validation succeeds, use **Open Recovery Copy** to inspect the result.
+Choose **File → Temporary Storage…** (or run **Temporary Storage…** from the Command Palette) to open **Temporary Storage & Index Cache**:
 
-The original document and its unsaved changes remain intact. Retained records
-keep their values, encoding, signature and line endings under the normal save
-rules. Headers and records with uncertain boundaries cannot be omitted. A
-recovery copy is not published if retained data still has a blocking problem,
-the source changes, validation fails, or you cancel. An existing destination is
-never overwritten. Quarry does not guess quote repairs, replace invalid bytes,
-or normalize uneven rows automatically.
+- **Temporary folder:** View the current scratch folder, free disk space, and retained working file size. Click **Choose Folder…** to pick a persisted writable directory on a drive with enough free space, or **Reset to Default** to restore the platform default. *(On Linux, when `TMPDIR` is unset and `/tmp` is mounted on RAM-backed `tmpfs` or `ramfs`, Quarry defaults to private disk-backed `$XDG_CACHE_HOME/quarry/tmp` / `~/.cache/quarry/tmp`.)*
+- **Out-of-core memory budgets:** Background Sort and Duplicate scans use an adaptive `300 MB` engine memory budget (scaled down on lower-RAM machines) before spilling to temporary disk; **Join Files…** uses its own `512 MiB` default join budget (with separate run/group spill budgets). These are per-engine work budgets rather than a hard total process-RAM cap.
+- **Persistent sidecar index cache:** Check or uncheck **Enable persistent sidecar index cache for faster reopens**, or click **Clear Index Cache** to reclaim cached space immediately. The cache uses owner-only permissions (`0700`/`0600`) with a 256 MiB LRU cap and stores only structural row/byte offsets, file identity, and content hashes—never filenames, headers, or cell values—so large unchanged files reopen in milliseconds.
+- **Adaptive word wrap auto-disable threshold:** Configure the file-size threshold in MB (default `300 MB`, `0` to never auto-disable, up to `100,000 MB`) and click **Apply**.
 
-For terminal use:
+Temporary data must stay private; if a chosen folder cannot enforce owner-private permissions, choose another folder or click **Reset to Default**. New working versions, sort runs, join partitions, `.gz` decompressed copies, and duplicate-search runs use the chosen folder. Changing the folder does not move existing working versions or Undo/Redo files (keep their drive connected). Quarry cleans up temporary files automatically on Save, Save As, Discard, tab close, or normal shutdown.
+
+**Save**, **Save As…**, and filtered exports always stage their output beside the destination volume so publication stays atomic. Cancelled or failed operations remove unpublished output and never publish a partial file.
+
+In the CLI, `--temp-dir DIRECTORY` sets the scratch folder for `sort-save-as`, `duplicates`, and `.gz` decompression, `--no-index-cache` and `--index-cache-dir DIRECTORY` control index caching on `open`/`viewport`/`search`, and `quarry clear-index-cache [--index-cache-dir DIRECTORY]` clears cached indexes.
+
+### Inspecting file issues and creating recovery copies
+
+Choose **File → Inspect File & Recovery…** (or click **Inspect…** from an error banner). Inspect the current document—including unsaved cell and header edits—or click **Choose File…** to examine a saved file (including `.gz` files). Click **Inspect** to start the scan (or **Cancel Job** to stop early).
+
+The report distinguishes record structure, text encoding, uneven row lengths, and resource limits. Uneven rows are supported and informational; valid quoted multiline values and empty fields are not errors. Each finding shows known record, data-row, column, and physical-line information; source byte offsets are zero-based and include an encoding BOM when present. Locations for unsaved values do not invent positions in the original file.
+
+**Complete** means the configured inspection reached the end. **Stopped** and **Cancelled** are partial: the remaining data was not checked. Inspection stops if quoting or an incomplete encoded code unit makes subsequent record boundaries uncertain. Invalid UTF-16 characters with intact two-byte alignment are reported within their complete records while later records continue to be inspected. At most **1,000** detailed findings and **8 KiB** of source context per preview are retained, while total counts and coverage remain visible. Inspection enforces the 64 MiB record and 65,536-field structural limits.
+
+Select a finding and click **Jump to Row** when the inspector can locate it in an open document. Use the delimiter, header, and encoding controls to inspect a saved file with different format settings, then click **Inspect** again.
+
+To create a recovery copy:
+
+1. Check the eligible findings you want to omit (or click **Select All Eligible**). Multiple findings on one record represent a single record removal.
+2. Click **Create Recovery Copy…** and choose a new destination path.
+3. After validation succeeds, click **Open Recovery Copy** to inspect the result.
+
+The original document and its unsaved changes remain intact. Retained records keep their values, encoding, BOM, and line endings. Headers and records with uncertain boundaries cannot be omitted. A recovery copy is never published if retained data still has a blocking problem, the source changes, validation fails, or you cancel; an existing destination is never overwritten. Quarry never guesses quote repairs, replaces invalid bytes, or normalizes uneven rows automatically.
+
+In the CLI:
 
 ```sh
 quarry inspect input.csv --encoding utf8 --header first-row --details
 quarry inspect input.csv --header first-row --omit-findings 2,5 --output recovered.csv
 ```
 
-Finding numbers refer to the report produced by that invocation. The second
-command explicitly requests a new recovery file and prints the number of unique
-records removed. A partial inspection or unresolved blocking issue returns an
-error. **--details** includes the bounded source preview.
+Finding numbers refer to the report produced by that invocation. `--details` includes the bounded source preview. A partial inspection or unresolved blocking issue returns a non-zero exit status.
+
+### In-app updates (opt-in, zero telemetry)
+
+Quarry collects **zero telemetry** and stays **completely offline on first launch**—no automatic network requests ever occur until you explicitly opt in or manually check for updates.
+
+- **One-time opt-in prompt (2nd launch):** On the second launch of an official packaged installation (macOS `.app` bundle, Linux `.deb`, Arch/Omarchy package, or Linux release archive), Quarry asks once whether you want automatic update checks (**Don’t Check** or **Check Automatically**). Source/dev builds never prompt or check automatically unless you trigger a manual check.
+- **Manual check & settings:** Choose **Quarry → Check for Updates…** or **Quarry → Update Settings…** (both are also available in the Command Palette). Inside **Update Settings**, you can view your installed version and install type, toggle **Check for updates automatically** (rate-limited to at most once every 24 hours), toggle **Include beta releases** (defaults on when running a beta build, off on stable releases), or click **Check Now**.
+- **Privacy & cryptographic verification:** Update checks send `User-Agent: Quarry` with zero device, hardware, or file identifiers and fetch only Ed25519-signed static feeds from `https://updates.quarrycsv.com/`.
+- **macOS (Sparkle 2):** Packaged `.app` bundles use Sparkle 2 (`appcast.xml`) with EdDSA + Apple Developer ID signature verification, embedded release notes, and atomic replacement. **Unsaved-edit relaunch protection** automatically postpones relaunch if any tab has unsaved edits or an active disk write—handing control back to Quarry’s Save/Discard review flow and preserving your edits across **Keep Editing** and retry.
+- **Linux (signed banner + SHA-256 command):** Linux installs verify `latest.json` + `latest.json.sig` with RFC 8032 Ed25519 using the system `curl` or `wget` binary (adding zero HTTP/TLS crates to Quarry). When a newer release is verified, Quarry displays a non-blocking top banner with **Download**, **Release Notes** (shown whenever **Download** points directly to an installer asset rather than the release page), an install-method-specific **Copy Update Command** when available (verifying the signed SHA-256 digest before installing `.deb` or `.tar.gz` packages, or providing `yay -Syu quarry-bin` for Arch/Omarchy installs), and **Dismiss** (remembered per version).
+- **Preferences location:** Saved privately in `~/Library/Application Support/Quarry/update-preferences` on macOS, `$XDG_CONFIG_HOME/quarry/update-preferences` (or `~/.config/quarry/update-preferences`) on Linux, and `%APPDATA%\Quarry\update-preferences` on Windows.
+
+### Version and feedback
+
+Choose **Quarry → About Quarry** to view Quarry’s version, build number, Git revision, source status, platform/architecture, and privacy summary (click **Copy Build Details** when filing an issue). Packaged macOS `.app` bundles read release metadata from `Info.plist`; Linux and unpackaged source builds display the Cargo package version.
+
+To report a bug or request a feature, open an issue on [GitHub Issues](https://github.com/danchamorro/quarry/issues). Include your Quarry version/commit, OS and architecture (plus Wayland/Hyprland/GNOME details on Linux/Omarchy), reproduction steps, and expected vs. actual results. Use a small synthetic example and never upload private data.
+
+---
+
+## Use the CLI
+
+The Linux `.deb` package and `.tar.gz` installer install both the desktop app (`quarry-gpui`) and the `quarry` CLI binary. On macOS, build the CLI using the [source instructions](../README.md#build-from-source) (and use the path to that binary if it is outside your shell’s `PATH`).
+
+### Quick examples
+
+```sh
+# Preview the first 10 rows without waiting for full indexing
+quarry open orders.csv --rows 10 --no-wait
+
+# Literal or bounded regex search
+quarry search orders.csv --query "pending" --ignore-case
+quarry search orders.csv --regex --query '^ERR-\d+$'
+
+# Filter and export using a --where expression (original file stays intact)
+quarry export orders.csv --header first-row --where 'total >= 100' --output large-orders.csv
+
+# Sort by date after checking suggested date formats
+quarry suggest-date-format orders.csv --column 2 --header first-row
+quarry sort-save-as orders.csv sorted.csv --column 2 --order asc --mode date --date-format ymd --header first-row
+
+# Count or remove duplicates across selected columns or whole rows
+quarry duplicates orders.csv --columns 1,2 --header first-row
+quarry duplicates orders.csv --all-fields --header first-row --output unique.csv
+```
+
+### Subcommand summary
+
+| Command | Purpose & key flags |
+|---|---|
+| `quarry open <FILE>` | Open/index a file and print rows or metrics (`--rows`, `--delimiter`, `--jump`, `--jump-count`, `--no-wait`, `--metrics-only`, `--threads`, `--no-index-cache`, `--index-cache-dir`) |
+| `quarry inspect <FILE>` | Validate structure/encoding and optionally write a recovery copy (`--delimiter`, `--header`, `--details`, `--omit-findings 1,2 --output FILE`) |
+| `quarry viewport <FILE>` | Benchmark or exercise viewport reads (`--iterations`, `--rows`, `--seed`, `--live`, `--interval-ms`, `--chunk-bytes`, `--no-index-cache`, `--index-cache-dir`) |
+| `quarry search <FILE>` | Find first match (`--query PATTERN`, `--regex`, `--ignore-case`, `--start-row`, `--start-column`, `--threads`, `--no-index-cache`, `--index-cache-dir`) |
+| `quarry filter <FILE>` | Count and sample matching rows (`--where EXPR` or `--column N --operator contains\|equals\|not-equals\|regex\|gt\|gte\|lt\|lte\|between --value V [--upper-bound U] [--and ...]`, `--ignore-case`, `--delimiter`, `--header`, `--threads`) |
+| `quarry export <FILE> --output FILE` | Export matching rows to a new uncompressed file (same filter flags as `filter`) |
+| `quarry edit-save-as <FILE> --output FILE` | Apply one or more `--edit DATA_ROW COLUMN VALUE` cell edits into a new copy (`--threads`) |
+| `quarry convert-utf8 <FILE> --output FILE` | Convert a legacy or `.gz` input to UTF-8 with optional `--edit` overrides (`--encoding`, `--threads`) |
+| `quarry replace-all-save-as <FILE> --output FILE` | Literal whole-file replacement (`--query LITERAL`, `--replacement LITERAL`, `--threads`) |
+| `quarry transform-save-as <FILE> --output FILE` | Split or combine columns (`--split COL SEP COUNT`, `--split-auto COL SEP`, or `--join COLS SEP`, optional `--output-header NAME`, `--threads`) |
+| `quarry sort-save-as <SRC> <DST>` | Multi-threaded external sort (`--column N --order asc\|desc` or `--mode shuffle\|reverse`, `--mode text\|natural\|number\|date\|characters\|words\|shuffle\|reverse`, `--ignore-case` for `text`/`natural` only, `--date-format ymd\|mdy\|dmy\|datetime\|rfc3339`, `--seed`, `--delimiter`, `--header`, `--temp-dir`, `--threads`, `--memory-budget`) |
+| `quarry suggest-date-format <FILE>` | Sample bounded rows/bytes to suggest matching date formats (`--column N`, `--max-rows`, `--max-bytes`, `--delimiter`, `--header`) |
+| `quarry duplicates <FILE>` | Count duplicates by default, or remove them with `--output FILE` (`--columns 1,2` or `--all-fields`, `--match-case`, `--delimiter`, `--header`, `--temp-dir`, `--threads`, `--memory-budget`) |
+| `quarry clear-index-cache` | Remove persistent sidecar index cache files (`--index-cache-dir DIRECTORY`) |
+| `quarry generate` | Generate synthetic delimited test fixtures (`--size`, `--columns`, `--delimiter`, `--output FILE`, `--seed`) |
+| `quarry --version` / `-V` / `version` | Print the installed CLI version |
+| `quarry --help` / `-h` / `help` | Print full command usage and flags |
+
+**Common CLI options:**
+
+- `--encoding auto|utf8|utf16le|utf16be|windows1252|latin1` (hyphenated aliases such as `utf-8`, `utf-16le`, `windows-1252`, `iso-8859-1` are also accepted) works on all file-reading commands (`generate` excluded).
+- `--threads N` sets worker count on parallel commands (defaults to available CPU parallelism minus 1, clamped to `1`–`64` workers).
+- `--memory-budget SIZE` accepts byte counts or size suffixes (`512MB`, `512MiB`, `1.5GB`) on `sort-save-as` and `duplicates`.
+- `--temp-dir DIRECTORY` and `--max-decompressed-bytes SIZE` control temporary `.gz` decompression on `open`, `inspect`, `viewport`, `search`, `filter`, `export`, `suggest-date-format`, and `convert-utf8`. Outputs are always uncompressed and must not end in `.gz`.
+
+See [Filter expressions (Query Bar & CLI `--where`)](#filter-expressions-query-bar--cli---where) for quoting header names, matching text, and combining rules.
+
+---
+
+## Mouse and keyboard reference
+
+All customizable desktop shortcuts below can be remapped via [Customize keybindings (`keymap.toml`)](#customize-keybindings-keymaptoml).
+
+| Action | macOS | Linux / Omarchy |
+|---|---|---|
+| New window | `Command+N` | `Ctrl+N` |
+| Open files in tabs | `Command+O` | `Ctrl+O` |
+| Open section of a huge file | `Command+Shift+O` | `Ctrl+Shift+O` |
+| Switch document tabs | `Command+Shift+]` / `Command+Shift+[` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Close tab / Close window | `Command+W` / `Command+Shift+W` | `Ctrl+W` / `Ctrl+Shift+W` |
+| Save / Save As… | `Command+S` / `Command+Shift+S` | `Ctrl+S` / `Ctrl+Shift+S` |
+| Reload from Disk | `Command+R` | `Ctrl+R` |
+| Quit Quarry | `Command+Q` | `Ctrl+Q` |
+| Open Command Palette | `Command+K` | `Ctrl+K` |
+| Go to row or column | `Command+L` | `Ctrl+L` |
+| Jump to a data row (toolbar) | `Enter` in **Row**, or click **Go** | `Enter` in **Row**, or click **Go** |
+| Move cell cursor | Arrow keys, `Home`/`End`, `Command+Arrows` | Arrow keys, `Home`/`End`, `Ctrl+Arrows`, `Ctrl+Home`/`End` |
+| Move by one page | `Page Up` / `Page Down` | `Page Up` / `Page Down` |
+| Scroll horizontally | Trackpad or `Shift+Scroll` | Trackpad or `Shift+Scroll` |
+| Quick-open Filter Query Bar | `/` (grid focused) or `Command+Shift+F` | `/` (grid focused) or `Ctrl+Shift+F` |
+| Open Cell Inspector | `Command+I` | `Ctrl+I` |
+| Select a rectangular cell range | `Shift+Arrow`, `Shift+Home/End`, `Shift+Click` | `Shift+Arrow`, `Shift+Home/End`, `Shift+Click` |
+| Copy selected cell, range, or row | `Command+C` | `Ctrl+C` |
+| Edit selected cell | Double-click, `Enter`, `F2`, or **Edit → Edit Selected Cell…** | Double-click, `Enter`, `F2`, or **Edit → Edit Selected Cell…** |
+| Commit & move to adjacent cell (in editor) | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` |
+| Rename column header | Double-click header, or **Edit → Rename Selected Column Header…** | Double-click header, or **Edit → Rename Selected Column Header…** |
+| Undo / Redo | `Command+Z` / `Command+Shift+Z` | `Ctrl+Z` / `Ctrl+Shift+Z` |
+| Find / Find Next / Find Previous | `Command+F` / `Command+G` / `Command+Shift+G` | `Ctrl+F` / `Ctrl+G` / `Ctrl+Shift+G` |
+| Replace… | `Command+Option+F` | `Ctrl+H` |
+| Toggle row bookmark | `Command+B` | `Ctrl+B` |
+| Next / Previous row bookmark | `Command+]` / `Command+[` | `Ctrl+]` / `Ctrl+[` |
+| Open grid context menu | `Shift+F10` or right-click | `Shift+F10` or right-click |
+| Start / stop Live Watch Mode | `Command+Shift+L` | `Ctrl+Shift+L` |
+| Toggle Adaptive Word Wrap | `Option+Z` (grid focused) | `Alt+Z` (grid focused) |
+| Toggle Focus Mode | `Command+Shift+Enter` or `F11` | `Ctrl+Shift+Enter` or `F11` |
+| Select a row or column range | `Shift+Click` row/column numbers | `Shift+Click` row/column numbers |
+| Add or remove selected rows/columns | `Command+Click` row/column numbers | `Ctrl+Click` row/column numbers |
+
+---
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| The delimiter, header, or encoding is wrong | Open **Format**, choose the correct delimiter, header, header offset, and encoding, then click **Reopen**. Save or discard changes (and stop Live Watch) first. |
+| Find or Sort is unavailable | Wait for indexing to finish (or pause indexing to search up to the indexed prefix; resume via **Data → Pause / Resume Indexing** or **Resume** in the status bar for full-file Find, Sort, or **Export Filtered…**). Clear any active filter and stop Live Watch first. |
+| Cell editing is unavailable | Wait for the current operation to finish and stop Live Watch if active. Missing cells, cells over 1 MiB, compressed `.gz` files, and invalidly encoded cells cannot be edited inline. For legacy files, select the correct encoding in **Format**. |
+| Undo or Redo is unavailable | Commit or cancel the inline editor and wait for conflicting operations to finish. Clear filters before structural Undo/Redo. There may be no retained history in that direction. |
+| Filtering is unavailable | Cancel or finish any active search, filter, export, save, or structural change. |
+| A column operation is unavailable | Clear the filter, finish the active operation, and verify the document is an editable whole file (not a `.gz` file, Live Watch tab, or bounded section) with the required columns selected. |
+| **Delete Selected Rows** is unavailable | Clear the filter, finish the active operation, select at least one numbered data row in the `#` gutter, then choose **Data → Delete Selected Rows**. |
+| **Find & Remove Duplicates…** is unavailable | Clear the filter and finish the active operation. Accept (**Remove Duplicates**) or **Cancel** an existing duplicate preview banner before editing. |
+| In-place **Save** or **Split File…** is disabled on a section | If the section is `Speculative`, choose **Data → Verify Section Boundary** (or click **Verify Boundary**) to prove record boundaries, or use **Save As…** to write the section to a new file. On a `Verified` section, if you reordered columns in **Columns**, click **Reset** in **Columns** before in-place **Save** (or use **Save As…**). |
+| **Live Watch** is unavailable | Wait for initial indexing to finish, save or discard unsaved edits, and ensure the tab is an uncompressed whole file (not `.gz` or a bounded section). |
+| A filter returns no rows | Check the original column number, value or numeric bounds, **Match case** for text rules, and same-column rule logic. Numeric rules skip blank, missing, and nonnumeric values. |
+| A numeric filter bound is rejected | Enter a nonblank dot decimal or scientific number without currency or grouping separators. **Between (inclusive)** needs two valid bounds in ascending order. |
+| Find is disabled | A filter is active. Open **Filters (N)…** and click **Clear filter** (or click **Clear** in the Query Bar). |
+| **Replace** is disabled | Use **Find Next** or **Find Previous** to select a current matching cell first. |
+| Quarry says the source changed | Review unsaved edits before discarding them. Choose **File → Reload from Disk** when you are ready to use the external version. |
+| Save As will not use a path | Choose a destination that does not already exist and is not open or being written in another tab. |
+| A storage check fails | Reconnect the drive, choose an existing writable folder in **File → Temporary Storage…**, or free space and retry. For Save or export, choose another destination volume. |
+| A custom theme or `keymap.toml` was ignored | Check the warning banner or dialog diagnostic: files must be valid UTF-8, `<= 64 KiB`, non-symlink files inside the config directory, with WCAG AA (`>= 4.5:1`) contrast (themes) and no OS-reserved or conflicting chords (keybindings). |
+| Update check fails on Linux | Confirm `curl` or `wget` is installed and you have network access to `https://updates.quarrycsv.com/`. Signature or size-cap errors fail closed by design. |
+| A long operation is running | Read its progress or phase in the progress banner or status bar, and click the matching **Cancel** button if needed. |
+| A sort appears paused at the end | Check whether the status says **Merging sorted rows…**. The merge phase runs after sorting chunks and can take substantial time on multi-gigabyte files. |
+
+Cancelled or failed full-file operations do not publish a partial output file.
