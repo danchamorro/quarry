@@ -104,8 +104,8 @@ impl WindowControlKind {
     fn id(self) -> &'static str {
         match self {
             Self::Minimize => "window-control-minimize",
-            Self::Maximize => "window-control-maximize",
-            Self::Restore => "window-control-restore",
+            // Keep a stable ID across Maximize/Restore so keyboard focus persists after toggling.
+            Self::Maximize | Self::Restore => "window-control-maximize",
             Self::Close => "window-control-close",
         }
     }

@@ -88,15 +88,17 @@ deb_version_from_tag() {
     local version="$1"
     local tag="${2:-}"
     if [[ -z "$tag" ]]; then
-        printf '%s\n' "$version"
+        printf '%s-1\n' "$version"
         return 0
     fi
     local stripped="${tag#v}"
-    # Debian sorts `~` before the base release (e.g. 0.2.0~beta.8 < 0.2.0).
+    # Debian sorts `~` before the base release (e.g. 0.2.0~beta.8-1 < 0.2.0-1).
+    # Appending an explicit `-1` Debian revision keeps any prerelease hyphens
+    # inside the upstream version component.
     if [[ "$stripped" == *-* ]]; then
-        printf '%s~%s\n' "${stripped%%-*}" "${stripped#*-}"
+        printf '%s~%s-1\n' "${stripped%%-*}" "${stripped#*-}"
     else
-        printf '%s\n' "$stripped"
+        printf '%s-1\n' "$stripped"
     fi
 }
 
@@ -811,9 +813,13 @@ PY
     [[ ! -e "$fail_prefix/bin/quarry-gpui" ]] || fail "self-test: uninstall after unlocking failed"
 
     # 10. Debian (.deb) staging, prerelease version sorting, tag checks, umask 077 normalization, and strict glibc detection.
-    [[ "$(deb_version_from_tag "0.2.0" "v0.2.0-beta.8")" == "0.2.0~beta.8" ]] \
+    [[ "$(deb_version_from_tag "0.2.0" "")" == "0.2.0-1" ]] \
+        || fail "self-test: unexpected Debian default version"
+    [[ "$(deb_version_from_tag "0.2.0" "v0.2.0-beta.8")" == "0.2.0~beta.8-1" ]] \
         || fail "self-test: unexpected Debian prerelease version"
-    [[ "$(deb_version_from_tag "1.0.0" "v1.0.0")" == "1.0.0" ]] \
+    [[ "$(deb_version_from_tag "0.2.0" "v0.2.0-rc-")" == "0.2.0~rc--1" ]] \
+        || fail "self-test: unexpected Debian trailing-hyphen prerelease version"
+    [[ "$(deb_version_from_tag "1.0.0" "v1.0.0")" == "1.0.0-1" ]] \
         || fail "self-test: unexpected Debian release version"
     [[ "$(deb_arch_for_label "x86_64")" == "amd64" ]] || fail "self-test: x86_64 -> amd64 mapping failed"
     [[ "$(deb_arch_for_label "arm64")" == "arm64" ]] || fail "self-test: arm64 -> arm64 mapping failed"
@@ -831,10 +837,10 @@ PY
     local deb_root="$STAGE_DIR/deb-root"
     (
         umask 077
-        QUARRY_DEB_MIN_GLIBC="2.39" stage_deb_root "$deb_root" "$fake_bundle" "amd64" "0.2.0~beta.8"
+        QUARRY_DEB_MIN_GLIBC="2.39" stage_deb_root "$deb_root" "$fake_bundle" "amd64" "0.2.0~beta.8-1"
     )
     grep -q "^Package: ${DEB_PACKAGE_NAME}$" "$deb_root/DEBIAN/control" || fail "self-test: .deb control missing Package"
-    grep -q '^Version: 0.2.0~beta.8$' "$deb_root/DEBIAN/control" || fail "self-test: .deb control missing Version"
+    grep -q '^Version: 0.2.0~beta.8-1$' "$deb_root/DEBIAN/control" || fail "self-test: .deb control missing Version"
     grep -q 'libc6 (>= 2.39)' "$deb_root/DEBIAN/control" || fail "self-test: .deb control missing libc6 floor"
     grep -q 'libxkbcommon-x11-0' "$deb_root/DEBIAN/control" || fail "self-test: .deb control missing libxkbcommon-x11-0"
     grep -q '^Exec=/usr/bin/quarry-gpui %F$' "$deb_root/usr/share/applications/dev.quarry.gpui.desktop" \

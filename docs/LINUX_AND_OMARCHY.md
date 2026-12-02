@@ -56,8 +56,10 @@ sudo /usr/local/share/doc/quarry/uninstall.sh
 The Linux release workflow also builds native `.deb` packages (`Quarry-<tag>-linux-x86_64.deb` and `Quarry-<tag>-linux-arm64.deb`) declaring all required runtime dependencies—including `libxkbcommon-x11-0`, Wayland, Vulkan, Fontconfig, FreeType, and XCB—so `apt` resolves them automatically with no manual `ldd` step:
 
 ```bash
-# Install a downloaded or locally built .deb package:
-sudo apt-get install -y ./Quarry-<tag>-linux-<arch>.deb
+# Install a downloaded .deb package (set ARCH and TAG to match the downloaded file):
+ARCH="x86_64" # or "arm64"
+TAG="v0.2.0-beta.8"
+sudo apt-get install -y "./Quarry-${TAG}-linux-${ARCH}.deb"
 
 # Remove cleanly (keeping ~/.config/quarry):
 sudo apt-get remove quarry-editor
