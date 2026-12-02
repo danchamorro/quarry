@@ -166,6 +166,15 @@ Run `quarry --help` for the commands and flags in your installed version. See [f
 Choose **Quarry → About Quarry** to view Quarry's version, build metadata, and
 open-source license details. Unpackaged source builds show the Cargo version.
 
+Quarry collects zero telemetry and stays offline by default. On official
+packaged builds, Quarry asks once on the second launch whether you want to check
+for updates automatically; you can also trigger **Quarry → Check for Updates…**
+or configure automatic checks and beta releases anytime in **Quarry → Update
+Settings…** (or via the Command Palette). When enabled or triggered manually,
+Quarry fetches only signed static feeds from `https://updates.quarrycsv.com/`
+(Sparkle 2 with EdDSA + Developer ID verification and unsaved-edit protection on
+macOS; Ed25519-verified `latest.json` update notifications on Linux).
+
 To report a bug or request a feature, open an issue on
 [GitHub Issues](https://github.com/danchamorro/quarry/issues). Include your
 Quarry version/commit, OS and architecture (plus Wayland/Hyprland details on

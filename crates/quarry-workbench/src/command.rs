@@ -59,6 +59,8 @@ impl fmt::Display for DocumentId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandId {
     About,
+    CheckForUpdates,
+    UpdateSettings,
     NewWindow,
     Open,
     OpenSection,
@@ -232,6 +234,8 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
     });
     let target = match command {
         CommandId::About
+        | CommandId::CheckForUpdates
+        | CommandId::UpdateSettings
         | CommandId::NewWindow
         | CommandId::Open
         | CommandId::OpenSection
@@ -388,6 +392,8 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
     });
     let available = match command {
         CommandId::About
+        | CommandId::CheckForUpdates
+        | CommandId::UpdateSettings
         | CommandId::NewWindow
         | CommandId::Open
         | CommandId::OpenSection

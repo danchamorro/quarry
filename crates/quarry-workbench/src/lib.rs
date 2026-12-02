@@ -18,6 +18,7 @@ pub mod split_file;
 pub mod storage_prefs;
 pub mod tab;
 pub mod theme;
+pub mod updates;
 pub mod whitespace;
 pub mod word_wrap;
 pub mod workflows;
@@ -67,6 +68,15 @@ pub use palette::{
 pub use storage_prefs::{
     ADAPTIVE_MEMORY_BUDGET_BYTES, StoragePreferences, clear_index_cache_summary,
     inspect_temporary_storage,
+};
+pub use updates::{
+    AUTO_CHECK_INTERVAL_SECS, AppVersion, AvailableUpdate, InstallContext, InstallMethod,
+    LINUX_MANIFEST_URL, LINUX_SIGNATURE_URL, MACOS_APPCAST_URL, MAX_UPDATE_MANIFEST_BYTES,
+    MAX_UPDATE_SIGNATURE_BYTES, ManifestCheckConfig, QUARRY_UPDATE_PUBLIC_KEY_B64,
+    ReleaseAssetDigests, ReleaseAssets, ReleaseChannelEntry, UPDATE_FEED_BASE_URL, UpdateChannel,
+    UpdateCheckError, UpdateManifest, UpdatePreferences, current_unix_timestamp,
+    fetch_and_verify_manifest, select_available_update, validate_feed_url, validate_release_url,
+    verify_and_parse_manifest,
 };
 pub use workflows::{
     CombineWorkflow, InspectWorkflow, JoinOutputColumnDraft, JoinSideSource, JoinWorkflow,

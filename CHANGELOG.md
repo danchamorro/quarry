@@ -9,6 +9,15 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-12-02]
+
+### Added
+
+- Added opt-in, zero-telemetry in-app update notifications and macOS Sparkle 2 upgrades backed by Ed25519-signed static feeds at `https://updates.quarrycsv.com/`. Quarry stays completely offline on first launch, asks once on the second launch of packaged installs (**Don't Check** or **Check Automatically**), and adds **Quarry → Check for Updates…** and **Quarry → Update Settings…** (with beta-channel toggle and Command Palette actions). (#265)
+- Added macOS Sparkle 2.10.1 (`MIT`) integration with signed appcasts, archive verification before extraction, embedded release notes, and unsaved-edit relaunch protection that preserves edits across **Keep Editing** and retry. (#265)
+- Added Linux signed-manifest (`latest.json` + `latest.json.sig`) update checks with a non-blocking update banner offering **Download**, **Release Notes**, install-method-specific **Copy Update Command**, and persisted **Dismiss**, without adding HTTP or TLS crates to Quarry. (#265)
+- Added `scripts/generate-update-feeds.py` and automated signed feed publication in `.github/workflows/release.yml`, bundled Sparkle's MIT notice, and refreshed third-party license notices across macOS and Linux targets. (#265)
+
 ## [2026-12-01]
 
 ### Added

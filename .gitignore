@@ -9,3 +9,4 @@
 /.claude/
 /fixtures/generated/
 *.qidx
+/scripts/cloudflare-pages/node_modules/

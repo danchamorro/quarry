@@ -87,6 +87,8 @@ gpui_kit::actions!(
         InspectFile,
         TemporaryStorage,
         AboutQuarry,
+        CheckForUpdates,
+        UpdateSettings,
         QuitApp,
     ]
 );
@@ -254,6 +256,8 @@ pub fn build_app_menus_with_state(state: MenuCheckState) -> Vec<Menu> {
             disabled: false,
             items: vec![
                 MenuItem::action("About Quarry", AboutQuarry),
+                MenuItem::action("Check for Updates…", CheckForUpdates),
+                MenuItem::action("Update Settings…", UpdateSettings),
                 MenuItem::separator(),
                 MenuItem::action("New Window", NewWindow),
                 MenuItem::separator(),

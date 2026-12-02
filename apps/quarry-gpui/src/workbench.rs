@@ -19,23 +19,24 @@ use quarry_workbench::compressed::{
 };
 use quarry_workbench::split_file::{SplitBy, SplitWorkflow};
 use quarry_workbench::{
-    AppMessage, CellCoord, CombineWorkflow, CommandContext, CommandId, CommandResolution,
-    CommandTarget, CustomThemeEntry, DEFAULT_NOFILE_TARGET, DelimiterMode, DisplayCellCoord,
-    DisplayCellRange, Document, DocumentId, EffectiveWordWrap, FailedOpen, GridSelection,
-    HudAnnouncement, HudAnnouncementTracker, HudIndexPhase, InspectWorkflow, JOIN_INPUT_RESERVED,
-    JoinWorkflow, MessageSeverity, OmarchyThemeWatcher, Palette, ResidencyState, ResolvedKeymap,
-    ResolvedTheme, ResourceHudSample, ResourceHudSampler, ResourceHudTargets, SchedulerError,
-    SelectionModifiers, SemanticTintPreferences, SmartCopyError, SmartCopyFormat, SmartCopyPlan,
-    StoragePreferences, StructuralDialog, StructuralJob, ThemeAppearance, ThemePreference,
-    ThemePreferences, VimMotionPreferences, WakeOutcome, WindowId, WordWrapPreferences,
-    WordWrapToggleOutcome, WorkbenchScheduler, WorkbenchSchedulerConfig, WorkbenchTab,
-    clear_index_cache_summary, command_disabled_reason, custom_themes_dir_for_home,
-    default_custom_themes_dir, default_keymap_path, discover_custom_themes, evaluate_command,
-    import_custom_theme_file, inspect_temporary_storage,
+    AppMessage, AvailableUpdate, CellCoord, CombineWorkflow, CommandContext, CommandId,
+    CommandResolution, CommandTarget, CustomThemeEntry, DEFAULT_NOFILE_TARGET, DelimiterMode,
+    DisplayCellCoord, DisplayCellRange, Document, DocumentId, EffectiveWordWrap, FailedOpen,
+    GridSelection, HudAnnouncement, HudAnnouncementTracker, HudIndexPhase, InspectWorkflow,
+    InstallContext, JOIN_INPUT_RESERVED, JoinWorkflow, MessageSeverity, OmarchyThemeWatcher,
+    Palette, ResidencyState, ResolvedKeymap, ResolvedTheme, ResourceHudSample, ResourceHudSampler,
+    ResourceHudTargets, SchedulerError, SelectionModifiers, SemanticTintPreferences,
+    SmartCopyError, SmartCopyFormat, SmartCopyPlan, StoragePreferences, StructuralDialog,
+    StructuralJob, ThemeAppearance, ThemePreference, ThemePreferences, UpdateChannel,
+    UpdateCheckError, UpdateManifest, UpdatePreferences, VimMotionPreferences, WakeOutcome,
+    WindowId, WordWrapPreferences, WordWrapToggleOutcome, WorkbenchScheduler,
+    WorkbenchSchedulerConfig, WorkbenchTab, clear_index_cache_summary, command_disabled_reason,
+    custom_themes_dir_for_home, default_custom_themes_dir, default_keymap_path,
+    discover_custom_themes, evaluate_command, import_custom_theme_file, inspect_temporary_storage,
     install_sample_custom_theme as install_sample_custom_theme_file,
     install_sample_keymap as install_sample_keymap_file, keymap_path_for_home, load_custom_theme,
     load_keymap, materialization_progress, omarchy_theme_fingerprint, resolve_theme_with_dirs,
-    resolve_word_wrap, select_column, sort_progress, whitespace,
+    resolve_word_wrap, select_available_update, select_column, sort_progress, whitespace,
 };
 
 /// Shared global concurrency cap across document saves, exports, structural edits, decompressions,
@@ -217,6 +218,7 @@ pub enum PendingReviewScope {
     },
     Quit {
         remaining_dirty: Vec<(WindowId, DocumentId)>,
+        for_sparkle_update: bool,
     },
 }
 
@@ -224,7 +226,9 @@ impl PendingReviewScope {
     fn current_window(&self) -> Option<WindowId> {
         match self {
             Self::SingleTab { window_id, .. } | Self::Window { window_id, .. } => Some(*window_id),
-            Self::Quit { remaining_dirty } => remaining_dirty.first().map(|(win, _)| *win),
+            Self::Quit {
+                remaining_dirty, ..
+            } => remaining_dirty.first().map(|(win, _)| *win),
         }
     }
 
@@ -234,7 +238,9 @@ impl PendingReviewScope {
             Self::Window {
                 remaining_dirty, ..
             } => remaining_dirty.first().copied(),
-            Self::Quit { remaining_dirty } => remaining_dirty.first().map(|(_, doc)| *doc),
+            Self::Quit {
+                remaining_dirty, ..
+            } => remaining_dirty.first().map(|(_, doc)| *doc),
         }
     }
 }
@@ -390,6 +396,18 @@ pub struct WorkbenchController {
     hud_sample: ResourceHudSample,
     hud_announcements: BTreeMap<WindowId, HudAnnouncementTracker>,
     last_hud_announcement: BTreeMap<WindowId, HudAnnouncement>,
+    pub update_prefs: UpdatePreferences,
+    pub install_context: InstallContext,
+    pub available_update: Option<AvailableUpdate>,
+    last_verified_manifest: Option<UpdateManifest>,
+    pub update_check_in_progress: bool,
+    pub update_status_message: Option<String>,
+    pub update_opt_in_prompt_pending: bool,
+    pub update_banner_dismissed_session: bool,
+    pub update_command_copied: bool,
+    pending_sparkle_quit_review: bool,
+    sparkle_wait_message_shown: bool,
+    sparkle_quit_approved: bool,
 }
 
 impl WorkbenchController {
@@ -546,6 +564,18 @@ impl WorkbenchController {
             hud_sample,
             hud_announcements: BTreeMap::new(),
             last_hud_announcement: BTreeMap::new(),
+            update_prefs: UpdatePreferences::load_from(None, false),
+            install_context: InstallContext::detect(env!("CARGO_PKG_VERSION"), None, None, false),
+            available_update: None,
+            last_verified_manifest: None,
+            update_check_in_progress: false,
+            update_status_message: None,
+            update_opt_in_prompt_pending: false,
+            update_banner_dismissed_session: false,
+            update_command_copied: false,
+            pending_sparkle_quit_review: false,
+            sparkle_wait_message_shown: false,
+            sparkle_quit_approved: false,
         }
     }
 
@@ -564,6 +594,28 @@ impl WorkbenchController {
         let word_wrap_prefs = WordWrapPreferences::application();
         let vim_prefs = VimMotionPreferences::application();
         let semantic_tint_prefs = SemanticTintPreferences::load_default();
+        let build_info = crate::workflows_ui::read_bundle_build_info();
+        #[cfg(target_os = "macos")]
+        let has_sparkle = crate::sparkle_macos::bundle_sparkle_framework_path().is_some();
+        #[cfg(not(target_os = "macos"))]
+        let has_sparkle = false;
+        let macos_tag_or_ver = build_info
+            .release_tag
+            .as_deref()
+            .or(build_info.version.as_deref());
+        let macos_build = build_info
+            .build
+            .as_deref()
+            .and_then(|b| b.parse::<u64>().ok());
+        let install_context = InstallContext::detect(
+            env!("CARGO_PKG_VERSION"),
+            macos_tag_or_ver,
+            macos_build,
+            has_sparkle,
+        );
+        let mut update_prefs = UpdatePreferences::application();
+        let _ = update_prefs.record_packaged_launch(&install_context);
+        let opt_in_prompt_pending = update_prefs.should_show_opt_in_prompt(&install_context);
         let theme_home = std::env::var_os("HOME").map(PathBuf::from);
         let custom_themes_dir = default_custom_themes_dir();
         let keymap_path = default_keymap_path();
@@ -584,6 +636,7 @@ impl WorkbenchController {
             .with_word_wrap_prefs(word_wrap_prefs)
             .with_vim_prefs(vim_prefs)
             .with_semantic_tint_prefs(semantic_tint_prefs)
+            .with_update_state(update_prefs, install_context, opt_in_prompt_pending)
         });
         cx.set_global(WorkbenchGlobal(entity.clone()));
         Self::attach_coordinator(&entity, cx);
@@ -595,6 +648,10 @@ impl WorkbenchController {
         let observe_wakeup = Arc::clone(&wakeup);
         cx.observe(entity, move |this, cx| {
             let controller = this.read(cx);
+            crate::updates_ui::AppSparkleHandle::set_has_unsaved_or_busy_work(
+                controller.has_unsaved_or_busy_work(),
+                cx,
+            );
             if controller.has_active_background_work() || controller.hud_targets_stale() {
                 observe_wakeup.notify();
             }
@@ -607,13 +664,25 @@ impl WorkbenchController {
             loop {
                 let action = cx.update(|cx| {
                     Self::try_global(cx)?;
-                    let (busy, omarchy_update) = poll_entity.update(cx, |this, cx| {
-                        this.poll_background(cx);
-                        let update = this.take_omarchy_theme_update(cx);
-                        let busy = this.has_active_background_work();
-                        this.hud_sampler.set_idle(!busy);
-                        (busy, update)
-                    });
+                    let sparkle_relaunch =
+                        crate::updates_ui::AppSparkleHandle::take_relaunch_review_needed(cx);
+                    let (busy, omarchy_update, dirty_or_busy) =
+                        poll_entity.update(cx, |this, cx| {
+                            this.poll_background(cx);
+                            let update = this.take_omarchy_theme_update(cx);
+                            let busy = this.has_active_background_work();
+                            this.hud_sampler.set_idle(!busy);
+                            if sparkle_relaunch {
+                                this.pending_sparkle_quit_review = true;
+                                this.sparkle_wait_message_shown = false;
+                                cx.notify();
+                            }
+                            (busy, update, this.has_unsaved_or_busy_work())
+                        });
+                    crate::updates_ui::AppSparkleHandle::set_has_unsaved_or_busy_work(
+                        dirty_or_busy,
+                        cx,
+                    );
                     if let Some(resolved) = omarchy_update {
                         crate::apply_resolved_theme(&resolved, cx);
                         cx.refresh_windows();
@@ -1479,6 +1548,278 @@ impl WorkbenchController {
     pub fn with_semantic_tint_prefs(mut self, prefs: SemanticTintPreferences) -> Self {
         self.semantic_tint_prefs = prefs;
         self
+    }
+
+    pub fn with_update_state(
+        mut self,
+        update_prefs: UpdatePreferences,
+        install_context: InstallContext,
+        opt_in_prompt_pending: bool,
+    ) -> Self {
+        self.update_prefs = update_prefs;
+        self.install_context = install_context;
+        self.update_opt_in_prompt_pending = opt_in_prompt_pending;
+        self
+    }
+
+    pub fn ui_wakeup_notifier(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let wakeup = Arc::clone(&self.ui_wakeup);
+        Arc::new(move || wakeup.notify())
+    }
+
+    /// True when any tab has unsaved edits, an inline cell editor is open, or a file write/split/
+    /// combine/join/inspect operation is in progress. Used to protect unsaved edits from macOS
+    /// Sparkle 2 relaunch-on-update.
+    pub fn has_unsaved_or_busy_work(&self) -> bool {
+        if !self.editing_windows.is_empty()
+            || self.split.busy()
+            || self.combine.busy()
+            || self.join.busy()
+            || self.inspect.busy()
+            || !self.scheduler.dirty_tabs().is_empty()
+        {
+            return true;
+        }
+        for window in self.scheduler.windows() {
+            for id in self.scheduler.tabs_in_window(window) {
+                if self
+                    .scheduler
+                    .tab(id)
+                    .is_some_and(WorkbenchTab::document_writing)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn has_pending_sparkle_quit_review(&self) -> bool {
+        self.pending_sparkle_quit_review
+    }
+
+    pub fn rearm_sparkle_quit_review(&mut self, cx: &mut Context<Self>) {
+        self.pending_sparkle_quit_review = true;
+        self.sparkle_wait_message_shown = false;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn queue_sparkle_quit_review_for_test(&mut self, cx: &mut Context<Self>) {
+        self.rearm_sparkle_quit_review(cx);
+    }
+
+    pub fn take_update_opt_in_prompt_pending(&mut self) -> bool {
+        std::mem::take(&mut self.update_opt_in_prompt_pending)
+    }
+
+    pub fn visible_available_update(&self) -> Option<&AvailableUpdate> {
+        if self.update_banner_dismissed_session {
+            return None;
+        }
+        let update = self.available_update.as_ref()?;
+        if update.channel == UpdateChannel::Beta
+            && !self
+                .update_prefs
+                .include_beta_enabled(&self.install_context.current_version)
+        {
+            return None;
+        }
+        if self.update_prefs.dismissed_version.as_deref() == Some(update.entry.version.as_str()) {
+            return None;
+        }
+        Some(update)
+    }
+
+    pub fn accept_update_opt_in(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.update_opt_in_prompt_pending = false;
+        let res = self
+            .update_prefs
+            .set_auto_check(true)
+            .map_err(|err| format!("Could not save update preference: {err}"));
+        if let Err(ref msg) = res {
+            self.update_prefs.load_error = Some(msg.clone());
+        }
+        cx.notify();
+        res
+    }
+
+    pub fn decline_update_opt_in(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.update_opt_in_prompt_pending = false;
+        let res = self
+            .update_prefs
+            .set_auto_check(false)
+            .map_err(|err| format!("Could not save update preference: {err}"));
+        if let Err(ref msg) = res {
+            self.update_prefs.load_error = Some(msg.clone());
+        }
+        cx.notify();
+        res
+    }
+
+    pub fn set_auto_update_checks(
+        &mut self,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.update_opt_in_prompt_pending = false;
+        let res = self
+            .update_prefs
+            .set_auto_check(enabled)
+            .map_err(|err| format!("Could not save update preference: {err}"));
+        if let Err(ref msg) = res {
+            self.update_prefs.load_error = Some(msg.clone());
+        }
+        cx.notify();
+        res
+    }
+
+    pub fn set_include_beta_updates(
+        &mut self,
+        include_beta: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let res = self
+            .update_prefs
+            .set_include_beta(include_beta)
+            .map_err(|err| format!("Could not save update preference: {err}"));
+        match res {
+            Ok(()) => {
+                self.recompute_available_update_for_channel_preference();
+            }
+            Err(ref msg) => {
+                self.update_prefs.load_error = Some(msg.clone());
+            }
+        }
+        cx.notify();
+        res
+    }
+
+    fn recompute_available_update_for_channel_preference(&mut self) {
+        let include_beta = self
+            .update_prefs
+            .include_beta_enabled(&self.install_context.current_version);
+        if let Some(manifest) = self.last_verified_manifest.as_ref() {
+            let found = select_available_update(
+                manifest,
+                &self.install_context.current_version,
+                include_beta,
+            );
+            if let Some(update) = found {
+                if self.update_prefs.dismissed_version.as_deref()
+                    != Some(update.entry.version.as_str())
+                {
+                    self.update_banner_dismissed_session = false;
+                }
+                self.update_command_copied = false;
+                self.update_status_message = Some(format!(
+                    "Quarry {} ({}) is available.",
+                    update.entry.tag,
+                    update.channel.label()
+                ));
+                self.available_update = Some(update);
+            } else {
+                self.available_update = None;
+                self.update_command_copied = false;
+                self.update_status_message = Some(format!(
+                    "Quarry {} is up to date.",
+                    self.install_context.current_version.display_tag()
+                ));
+            }
+        } else if !include_beta
+            && self
+                .available_update
+                .as_ref()
+                .is_some_and(|u| u.channel == UpdateChannel::Beta)
+        {
+            self.available_update = None;
+            self.update_command_copied = false;
+            self.update_status_message = None;
+        }
+    }
+
+    pub fn dismiss_available_update(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.update_banner_dismissed_session = true;
+        let version = self
+            .available_update
+            .as_ref()
+            .map(|u| u.entry.version.clone());
+        let res = self
+            .update_prefs
+            .set_dismissed_version(version)
+            .map_err(|err| format!("Could not save dismissed update version: {err}"));
+        cx.notify();
+        res
+    }
+
+    pub fn apply_manifest_check_result(
+        &mut self,
+        interactive: bool,
+        result: Result<UpdateManifest, UpdateCheckError>,
+        now_unix: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_check_in_progress = false;
+        match result {
+            Ok(manifest) => {
+                let _ = self.update_prefs.set_last_checked_unix(now_unix);
+                let include_beta = self
+                    .update_prefs
+                    .include_beta_enabled(&self.install_context.current_version);
+                let found = select_available_update(
+                    &manifest,
+                    &self.install_context.current_version,
+                    include_beta,
+                );
+                self.last_verified_manifest = Some(manifest);
+                if let Some(update) = found {
+                    if interactive {
+                        let _ = self.update_prefs.set_dismissed_version(None);
+                        self.update_banner_dismissed_session = false;
+                    } else if self.update_prefs.dismissed_version.as_deref()
+                        != Some(update.entry.version.as_str())
+                    {
+                        self.update_banner_dismissed_session = false;
+                    }
+                    self.update_command_copied = false;
+                    self.update_status_message = Some(format!(
+                        "Quarry {} ({}) is available.",
+                        update.entry.tag,
+                        update.channel.label()
+                    ));
+                    self.available_update = Some(update);
+                } else {
+                    self.available_update = None;
+                    if interactive {
+                        self.update_status_message = Some(format!(
+                            "Quarry {} is up to date.",
+                            self.install_context.current_version.display_tag()
+                        ));
+                    }
+                }
+            }
+            Err(err) => {
+                if interactive {
+                    self.update_status_message = Some(err.to_string());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn set_update_state_for_test(
+        &mut self,
+        prefs: UpdatePreferences,
+        ctx: InstallContext,
+        opt_in_pending: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_prefs = prefs;
+        self.install_context = ctx;
+        self.update_opt_in_prompt_pending = opt_in_pending;
+        self.last_verified_manifest = None;
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -3448,6 +3789,39 @@ impl WorkbenchController {
 
     /// Starts unified cross-window Quit review across every open window and dormant dirty tab.
     pub fn request_quit(&mut self, cx: &mut Context<Self>) -> CloseReviewAction {
+        self.request_quit_internal(false, cx)
+    }
+
+    /// Starts (or retries) unified cross-window Quit review initiated by macOS Sparkle relaunch.
+    /// Keeps `pending_sparkle_quit_review` armed across `Wait` states so finishing an active edit
+    /// or file write automatically retries the update review.
+    pub fn request_sparkle_quit(&mut self, cx: &mut Context<Self>) -> Option<CloseReviewAction> {
+        if !self.pending_sparkle_quit_review {
+            return None;
+        }
+        let action = self.request_quit_internal(true, cx);
+        match action {
+            CloseReviewAction::Wait { message } => {
+                if self.sparkle_wait_message_shown {
+                    None
+                } else {
+                    self.sparkle_wait_message_shown = true;
+                    Some(CloseReviewAction::Wait { message })
+                }
+            }
+            other => {
+                self.pending_sparkle_quit_review = false;
+                self.sparkle_wait_message_shown = false;
+                Some(other)
+            }
+        }
+    }
+
+    fn request_quit_internal(
+        &mut self,
+        for_sparkle_update: bool,
+        cx: &mut Context<Self>,
+    ) -> CloseReviewAction {
         if let Some(wait) = self.overlapping_review_wait(cx) {
             return wait;
         }
@@ -3497,6 +3871,7 @@ impl WorkbenchController {
             let review_token = self.allocate_review_token();
             self.pending_review = Some(PendingReviewScope::Quit {
                 remaining_dirty: dirty,
+                for_sparkle_update,
             });
             cx.notify();
             return CloseReviewAction::ConfirmTab {
@@ -3508,6 +3883,7 @@ impl WorkbenchController {
         }
 
         let _ = self.scheduler.finalize_quit();
+        self.sparkle_quit_approved = for_sparkle_update;
         self.quit_requested_complete = true;
         cx.notify();
         CloseReviewAction::Proceed
@@ -3536,8 +3912,20 @@ impl WorkbenchController {
                         self.scheduler.revoke_tab_close_approval(id);
                     }
                 }
-                PendingReviewScope::Quit { .. } => {
+                PendingReviewScope::Quit {
+                    for_sparkle_update, ..
+                } => {
                     self.scheduler.cancel_quit();
+                    if for_sparkle_update {
+                        self.pending_sparkle_quit_review = false;
+                        self.sparkle_wait_message_shown = false;
+                        self.sparkle_quit_approved = false;
+                        if crate::updates_ui::AppSparkleHandle::defer_pending_relaunch(cx) {
+                            self.update_status_message = Some(
+                                "Update ready to install. Finish editing, then choose Quarry > Check for Updates… to install and relaunch.".into(),
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -3699,6 +4087,7 @@ impl WorkbenchController {
             }
             PendingReviewScope::Quit {
                 mut remaining_dirty,
+                for_sparkle_update,
             } => {
                 if !remaining_dirty.is_empty() {
                     let (_, approved) = remaining_dirty.remove(0);
@@ -3710,6 +4099,10 @@ impl WorkbenchController {
                 if let Some(&(next_window, next_doc)) = remaining_dirty.first() {
                     if let Err(error) = self.scheduler.activate_tab(next_window, next_doc) {
                         self.scheduler.cancel_quit();
+                        if for_sparkle_update {
+                            self.pending_sparkle_quit_review = true;
+                            self.sparkle_wait_message_shown = false;
+                        }
                         return CloseReviewAction::Wait {
                             message: error.to_string(),
                         };
@@ -3722,7 +4115,10 @@ impl WorkbenchController {
                         .tab_display_name(next_doc)
                         .unwrap_or_else(|| "Untitled".into());
                     let review_token = self.allocate_review_token();
-                    self.pending_review = Some(PendingReviewScope::Quit { remaining_dirty });
+                    self.pending_review = Some(PendingReviewScope::Quit {
+                        remaining_dirty,
+                        for_sparkle_update,
+                    });
                     cx.notify();
                     CloseReviewAction::ConfirmTab {
                         review_token,
@@ -3733,6 +4129,10 @@ impl WorkbenchController {
                 } else {
                     if let Some(&editing_window) = self.editing_windows.first() {
                         self.scheduler.cancel_quit();
+                        if for_sparkle_update {
+                            self.pending_sparkle_quit_review = true;
+                            self.sparkle_wait_message_shown = false;
+                        }
                         if let Some(handle) = self.window_handle(editing_window) {
                             let _ = handle.update(cx, |_, window, _| window.activate_window());
                         }
@@ -3749,6 +4149,10 @@ impl WorkbenchController {
                                 .is_some_and(WorkbenchTab::document_writing)
                             {
                                 self.scheduler.cancel_quit();
+                                if for_sparkle_update {
+                                    self.pending_sparkle_quit_review = true;
+                                    self.sparkle_wait_message_shown = false;
+                                }
                                 cx.notify();
                                 return CloseReviewAction::Wait {
                                     message:
@@ -3760,12 +4164,17 @@ impl WorkbenchController {
                     }
                     match self.scheduler.finalize_quit() {
                         Ok(_) => {
+                            self.sparkle_quit_approved = for_sparkle_update;
                             self.quit_requested_complete = true;
                             cx.notify();
                             CloseReviewAction::Proceed
                         }
                         Err(SchedulerError::UnapprovedDirtyTabs(_)) => {
                             self.scheduler.cancel_quit();
+                            if for_sparkle_update {
+                                self.pending_sparkle_quit_review = true;
+                                self.sparkle_wait_message_shown = false;
+                            }
                             cx.notify();
                             CloseReviewAction::Wait {
                                 message: "Modified documents remain unapproved for quit.".into(),
@@ -3898,8 +4307,14 @@ impl WorkbenchController {
         std::mem::take(&mut self.pending_close_windows)
     }
 
-    pub fn take_quit_complete(&mut self) -> bool {
-        std::mem::take(&mut self.quit_requested_complete)
+    pub fn take_quit_complete(&mut self) -> (bool, bool) {
+        let done = std::mem::take(&mut self.quit_requested_complete);
+        let for_sparkle = if done {
+            std::mem::take(&mut self.sparkle_quit_approved)
+        } else {
+            false
+        };
+        (done, for_sparkle)
     }
 
     pub fn take_pending_reveal_cell(&mut self, window: WindowId) -> Option<(u64, usize)> {

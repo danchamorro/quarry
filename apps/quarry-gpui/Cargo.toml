@@ -11,6 +11,11 @@ gpui-kit = "=0.10.0"
 quarry-core = { path = "../../crates/quarry-core" }
 quarry-workbench = { path = "../../crates/quarry-workbench" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2.workspace = true
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSError", "NSObject", "NSSet", "NSString"] }
+
 [dev-dependencies]
 gpui-kit = { version = "=0.10.0", features = ["test-support"] }
 tempfile = "3.27.0"

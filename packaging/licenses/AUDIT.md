@@ -394,3 +394,28 @@ checksum-verified `cargo-about 0.9.2` and Rust `1.100.0` runtime notices.
   generator, `supplemental.json`, and this audit record. All three targets'
   `reviewed.sha256` hashes were recorded after inspecting the generated HTML and
   verifying zero uncollected fallback gaps.
+
+## Opt-in update signature verification & Sparkle 2 (2026-12-01)
+
+- **Pure-Rust Ed25519 manifest verifier (`crates/quarry-workbench`):** Added
+  `ed25519-dalek@2.2.0` (`BSD-3-Clause`, `default-features = false, features = ["std"]`)
+  plus direct edges to already-locked `base64@0.22.1`, `serde@1.0.229`, and
+  `serde_json@1.0.154` (and macOS-only `objc2@0.6.4`, `objc2-foundation@0.3.2`,
+  `block2@0.6.2` on `apps/quarry-gpui`) for signed `latest.json` verification and
+  dynamic Sparkle loading. Zero HTTP or TLS crates were added to `Cargo.lock`.
+- **Supplemental notice (`curve25519-dalek@4.1.3`):** Added the exact dual-BSD-3-Clause
+  `LICENSE` text directly from locked `curve25519-dalek@4.1.3` (`sha256`
+  `cca0bd3c4fcdba74145ef9d49c62337e2c9fbf9368288f11d0547f1b0273219f`) to
+  `supplemental.json`. All transitive additions (`ed25519`, `signature`, `pkcs8`,
+  `spki`, `der`, `const-oid`, `base64ct`, `fiat-crypto`, `curve25519-dalek-derive`)
+  satisfy the existing OSI-approved `about.toml` allowlist (`BSD-3-Clause`,
+  `MIT OR Apache-2.0`).
+- **macOS bundled Sparkle 2 (`2.10.1`, MIT):** `Sparkle.framework` from official
+  `Sparkle-2.10.1.tar.xz` (`sha256`
+  `1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27`) is bundled
+  dynamically inside `Quarry.app/Contents/Frameworks/Sparkle.framework` during
+  macOS release packaging. Its upstream MIT notice is checked in at
+  `packaging/licenses/Sparkle-LICENSE.txt` (`sha256`
+  `389a4e4e9a32f059775b13a06e25a591445ba229d2838d26dd3e7c0c45127cfe`) and copied
+  into `Quarry.app/Contents/Resources/Licenses/Sparkle-LICENSE.txt` by
+  `scripts/macos-app.sh`.

@@ -2221,6 +2221,7 @@ const MAX_INFO_PLIST_BYTES: u64 = 64 * 1024;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BundleBuildInfo {
     pub version: Option<String>,
+    pub release_tag: Option<String>,
     pub build: Option<String>,
     pub architecture: Option<String>,
     pub revision: Option<String>,
@@ -2255,6 +2256,7 @@ pub(crate) fn parse_info_plist(xml: &str, expected_bundle_id: &str) -> Option<Bu
     }
     Some(BundleBuildInfo {
         version: plist_string_value(xml, "CFBundleShortVersionString"),
+        release_tag: plist_string_value(xml, "QuarryReleaseTag"),
         build: plist_string_value(xml, "CFBundleVersion"),
         architecture: plist_string_value(xml, "QuarryArchitecture"),
         revision: plist_string_value(xml, "QuarryGitRevision"),
@@ -2262,7 +2264,7 @@ pub(crate) fn parse_info_plist(xml: &str, expected_bundle_id: &str) -> Option<Bu
     })
 }
 
-fn read_bundle_build_info() -> BundleBuildInfo {
+pub(crate) fn read_bundle_build_info() -> BundleBuildInfo {
     #[cfg(target_os = "macos")]
     {
         use std::io::Read;
@@ -2295,13 +2297,18 @@ fn read_bundle_build_info() -> BundleBuildInfo {
 }
 
 pub(crate) fn format_build_details(info: &BundleBuildInfo) -> String {
-    let version = info.version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
+    let version = info
+        .release_tag
+        .as_deref()
+        .map(|tag| tag.strip_prefix('v').unwrap_or(tag))
+        .or(info.version.as_deref())
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
     let arch = info
         .architecture
         .as_deref()
         .unwrap_or(std::env::consts::ARCH);
     format!(
-        "Quarry {version}\nBuild: {}\nRevision: {}\nSource status: {}\nPlatform: {} / {}\nOffline-only local desktop workbench — zero telemetry or network requests.",
+        "Quarry {version}\nBuild: {}\nRevision: {}\nSource status: {}\nPlatform: {} / {}\nZero telemetry · Offline by default (optional signed update checks via updates.quarrycsv.com).",
         info.build.as_deref().unwrap_or("source build"),
         info.revision.as_deref().unwrap_or("not recorded"),
         info.source_status.as_deref().unwrap_or("not recorded"),

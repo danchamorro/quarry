@@ -2630,7 +2630,7 @@ fn quit_cancelled_at_second_dirty_prompt_preserves_survivor_work_and_undo_histor
     });
 
     cx.update(|cx| {
-        assert!(!controller.update(cx, |c, _| c.take_quit_complete()));
+        assert!(!controller.update(cx, |c, _| c.take_quit_complete().0));
         let sched = controller.read(cx).scheduler();
         let tab = sched
             .tab(expected_survivor)
@@ -9469,4 +9469,417 @@ async fn custom_keybindings_apply_reload_update_menus_palette_and_recover_from_e
         cx.update(|cx| view.read(cx).command_palette.read(cx).is_open()),
         "restored default primary-k must open Command Palette after conflict fallback"
     );
+}
+
+#[gpui_kit::test]
+async fn in_app_updates_opt_in_prompt_and_settings_persist_offline_by_default(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let pref_path = dir.path().join("quarry/update-preferences");
+    let ctx = quarry_workbench::InstallContext {
+        current_version: quarry_workbench::AppVersion::parse("0.2.0-beta.8").unwrap(),
+        current_build: Some(500),
+        install_method: quarry_workbench::InstallMethod::LinuxDeb,
+        arch: "arm64".into(),
+        install_prefix: None,
+    };
+    let mut prefs = quarry_workbench::UpdatePreferences::load_from(Some(pref_path.clone()), true);
+    prefs.record_packaged_launch(&ctx).unwrap();
+    prefs.record_packaged_launch(&ctx).unwrap();
+    assert!(prefs.should_show_opt_in_prompt(&ctx));
+
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        let controller =
+            WorkbenchController::reset_for_test(cx, WorkbenchSchedulerConfig::default());
+        install_menus(cx);
+        controller.update(cx, |c, cx| {
+            c.set_update_state_for_test(prefs, ctx.clone(), true, cx);
+        });
+        controller
+    });
+    let (handle, view) = open_test_window(cx, &controller);
+
+    // 1. Deferred sync opens the one-time ask-before-first-check dialog cleanly.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| q.maybe_open_update_opt_in_prompt(window, cx));
+        window.render_frame(cx);
+        assert!(view.read(cx).editing);
+        window.click("update-opt-in-decline", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert!(
+        cx.update(|cx| !controller.read(cx).update_prefs.auto_check_enabled()),
+        "declining opt-in must keep automatic checks disabled"
+    );
+    let saved = std::fs::read_to_string(&pref_path).unwrap();
+    assert!(saved.contains("auto_check=false\n"), "saved prefs: {saved}");
+
+    // 2. Open Update Settings… via menu action, toggle both checkboxes, and verify persistence.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.update_settings_action(&crate::menus::UpdateSettings, window, cx);
+        });
+        window.render_frame(cx);
+        window.click("update-settings-auto-toggle", cx);
+        window.click("update-settings-beta-toggle", cx);
+        window.render_frame(cx);
+        window.click("update-settings-close", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let reloaded = quarry_workbench::UpdatePreferences::load_from(Some(pref_path), true);
+    assert!(reloaded.auto_check_enabled());
+    assert!(!reloaded.include_beta_enabled(&ctx.current_version));
+}
+
+#[gpui_kit::test]
+async fn in_app_updates_banner_renders_hides_in_focus_mode_and_persists_dismissal(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let pref_path = dir.path().join("quarry/update-preferences");
+    let ctx = quarry_workbench::InstallContext {
+        current_version: quarry_workbench::AppVersion::parse("0.2.0-beta.8").unwrap(),
+        current_build: None,
+        install_method: quarry_workbench::InstallMethod::LinuxDeb,
+        arch: "arm64".into(),
+        install_prefix: None,
+    };
+    let prefs = quarry_workbench::UpdatePreferences::load_from(Some(pref_path.clone()), true);
+    let manifest = quarry_workbench::UpdateManifest {
+        schema_version: 1,
+        generated_at: "2026-12-02T02:00:00Z".into(),
+        stable: None,
+        beta: Some(quarry_workbench::ReleaseChannelEntry {
+            version: "0.2.0-beta.9".into(),
+            tag: "v0.2.0-beta.9".into(),
+            build: Some(520),
+            published_at: "2026-12-02T02:00:00Z".into(),
+            release_notes_url: "https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9"
+                .into(),
+            summary: "Adds opt-in in-app updates.".into(),
+            assets: quarry_workbench::ReleaseAssets {
+                linux_arm64_deb: Some(
+                    "https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.deb"
+                        .into(),
+                ),
+                ..Default::default()
+            },
+            asset_sha256: quarry_workbench::ReleaseAssetDigests {
+                linux_arm64_deb: Some("a".repeat(64)),
+                ..Default::default()
+            },
+        }),
+    };
+
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        let controller =
+            WorkbenchController::reset_for_test(cx, WorkbenchSchedulerConfig::default());
+        install_menus(cx);
+        controller.update(cx, |c, cx| {
+            c.set_update_state_for_test(prefs, ctx, false, cx);
+            c.apply_manifest_check_result(false, Ok(manifest), 1_800_000_000, cx);
+        });
+        controller
+    });
+    let (handle, _view) = open_test_window(cx, &controller);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(controller.read(cx).visible_available_update().is_some());
+        window.click("update-banner-copy-cmd", cx);
+        window.render_frame(cx);
+        let clip = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        assert_eq!(
+            clip,
+            format!(
+                "sudo sh -eu -c 'd=$(mktemp -d /tmp/quarry-update.XXXXXX); trap \"rm -rf -- \\\"\\$d\\\"\" EXIT; chmod 0755 \"$d\" && install -m 0644 -- \"$1\" \"$d/$1\" && printf \"%s  %s\\n\" \"$2\" \"$d/$1\" | sha256sum -c - && apt-get install \"$d/$1\"' _ 'Quarry-v0.2.0-beta.9-linux-arm64.deb' '{}'",
+                "a".repeat(64)
+            )
+        );
+        window.click("update-banner-dismiss", cx);
+        window.render_frame(cx);
+        assert!(controller.read(cx).visible_available_update().is_none());
+    })
+    .unwrap();
+
+    let reloaded = quarry_workbench::UpdatePreferences::load_from(Some(pref_path), true);
+    assert_eq!(reloaded.dismissed_version.as_deref(), Some("0.2.0-beta.9"));
+}
+
+#[gpui_kit::test]
+async fn in_app_updates_disabling_beta_clears_or_downgrades_offered_beta_update(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let pref_path = dir.path().join("updates.toml");
+    let ctx = quarry_workbench::InstallContext {
+        current_version: quarry_workbench::AppVersion::parse("0.2.0-beta.8").unwrap(),
+        current_build: None,
+        install_method: quarry_workbench::InstallMethod::LinuxDeb,
+        arch: "arm64".into(),
+        install_prefix: None,
+    };
+    let prefs = quarry_workbench::UpdatePreferences::load_from(Some(pref_path), true);
+    let beta_only_manifest = quarry_workbench::UpdateManifest {
+        schema_version: 1,
+        generated_at: "2026-12-02T02:00:00Z".into(),
+        stable: None,
+        beta: Some(quarry_workbench::ReleaseChannelEntry {
+            version: "0.2.0-beta.9".into(),
+            tag: "v0.2.0-beta.9".into(),
+            build: Some(520),
+            published_at: "2026-12-02T02:00:00Z".into(),
+            release_notes_url: "https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9"
+                .into(),
+            summary: "Adds opt-in in-app updates.".into(),
+            assets: quarry_workbench::ReleaseAssets {
+                linux_arm64_deb: Some(
+                    "https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.deb"
+                        .into(),
+                ),
+                ..Default::default()
+            },
+            asset_sha256: quarry_workbench::ReleaseAssetDigests {
+                linux_arm64_deb: Some("a".repeat(64)),
+                ..Default::default()
+            },
+        }),
+    };
+
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        let controller =
+            WorkbenchController::reset_for_test(cx, WorkbenchSchedulerConfig::default());
+        controller.update(cx, |c, cx| {
+            c.set_update_state_for_test(prefs, ctx, false, cx);
+            c.apply_manifest_check_result(false, Ok(beta_only_manifest), 1_800_000_000, cx);
+        });
+        controller
+    });
+
+    cx.update(|cx| {
+        assert_eq!(
+            controller
+                .read(cx)
+                .visible_available_update()
+                .map(|u| u.entry.version.as_str()),
+            Some("0.2.0-beta.9")
+        );
+        controller
+            .update(cx, |c, cx| c.set_include_beta_updates(false, cx))
+            .unwrap();
+        assert!(controller.read(cx).available_update.is_none());
+        assert!(controller.read(cx).visible_available_update().is_none());
+        controller
+            .update(cx, |c, cx| c.set_include_beta_updates(true, cx))
+            .unwrap();
+        assert_eq!(
+            controller
+                .read(cx)
+                .visible_available_update()
+                .map(|u| u.entry.version.as_str()),
+            Some("0.2.0-beta.9")
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn in_app_updates_production_window_startup_opens_opt_in_prompt_without_panic(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let pref_path = dir.path().join("quarry/update-preferences");
+    let ctx = quarry_workbench::InstallContext {
+        current_version: quarry_workbench::AppVersion::parse("0.2.0-beta.8").unwrap(),
+        current_build: Some(500),
+        install_method: quarry_workbench::InstallMethod::MacOsSparkleBundle,
+        arch: "arm64".into(),
+        install_prefix: None,
+    };
+    let mut prefs = quarry_workbench::UpdatePreferences::load_from(Some(pref_path), true);
+    prefs.record_packaged_launch(&ctx).unwrap();
+    prefs.record_packaged_launch(&ctx).unwrap();
+    assert!(prefs.should_show_opt_in_prompt(&ctx));
+
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        let controller =
+            WorkbenchController::reset_for_test(cx, WorkbenchSchedulerConfig::default());
+        install_menus(cx);
+        controller.update(cx, |c, cx| {
+            c.set_update_state_for_test(prefs, ctx, true, cx);
+        });
+        // Exercise the exact production `open_quarry_window` startup path (no manual helper call).
+        crate::open_quarry_window(controller.clone(), Vec::new(), None, cx);
+        controller
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.update(|cx| !controller.read(cx).update_opt_in_prompt_pending),
+        "production open_quarry_window must consume and display the second-launch opt-in prompt"
+    );
+}
+
+#[gpui_kit::test]
+async fn in_app_updates_failed_pref_write_surfaces_error_and_preserves_committed_state(
+    cx: &mut TestAppContext,
+) {
+    let ctx = quarry_workbench::InstallContext {
+        current_version: quarry_workbench::AppVersion::parse("0.2.0-beta.8").unwrap(),
+        current_build: None,
+        install_method: quarry_workbench::InstallMethod::LinuxDeb,
+        arch: "arm64".into(),
+        install_prefix: None,
+    };
+    // persist_enabled=true with path=None guarantees every write returns Err(no writable dir).
+    let prefs = quarry_workbench::UpdatePreferences::load_from(None, true);
+
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        let controller =
+            WorkbenchController::reset_for_test(cx, WorkbenchSchedulerConfig::default());
+        install_menus(cx);
+        controller.update(cx, |c, cx| {
+            c.set_update_state_for_test(prefs, ctx.clone(), false, cx);
+        });
+        controller
+    });
+    let (handle, view) = open_test_window(cx, &controller);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.update_settings_action(&crate::menus::UpdateSettings, window, cx);
+        });
+        window.render_frame(cx);
+        window.click("update-settings-auto-toggle", cx);
+        window.render_frame(cx);
+        window.click("update-settings-beta-toggle", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        let c = controller.read(cx);
+        assert!(
+            !c.update_prefs.auto_check_enabled(),
+            "failed write must leave auto_check rolled back to false"
+        );
+        assert!(
+            c.update_prefs.include_beta_enabled(&ctx.current_version),
+            "failed write must leave include_beta rolled back to default true for prerelease"
+        );
+        assert!(
+            c.update_prefs.load_error.is_some(),
+            "failed preference write must surface an error message in Update Settings"
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn in_app_updates_sparkle_relaunch_retries_after_wait_and_isolates_ordinary_quit(
+    cx: &mut TestAppContext,
+) {
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        let controller =
+            WorkbenchController::reset_for_test(cx, WorkbenchSchedulerConfig::default());
+        install_menus(cx);
+        controller
+    });
+    let (_handle, view) = open_test_window(cx, &controller);
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+
+    // 1) Simulate an active inline edit blocking Sparkle relaunch -> Wait keeps review armed.
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.set_window_editing(win_id, true, cx);
+            c.queue_sparkle_quit_review_for_test(cx);
+            let wait = c.request_sparkle_quit(cx);
+            assert!(matches!(wait, Some(CloseReviewAction::Wait { .. })));
+            assert!(
+                c.has_pending_sparkle_quit_review(),
+                "Wait must keep pending_sparkle_quit_review armed for retry"
+            );
+            // Clearing the edit allows retry to finalize quit with for_sparkle=true.
+            c.set_window_editing(win_id, false, cx);
+            let proceed = c.request_sparkle_quit(cx);
+            assert!(matches!(proceed, Some(CloseReviewAction::Proceed)));
+            assert_eq!(c.take_quit_complete(), (true, true));
+        });
+    });
+
+    // 2) Ordinary Cmd+Q must finalize with for_sparkle=false so it never hijacks a deferred block.
+    cx.update(|cx| {
+        let controller2 =
+            WorkbenchController::reset_for_test(cx, WorkbenchSchedulerConfig::default());
+        controller2.update(cx, |c, cx| {
+            let proceed = c.request_quit(cx);
+            assert!(matches!(proceed, CloseReviewAction::Proceed));
+            assert_eq!(c.take_quit_complete(), (true, false));
+        });
+    });
+}
+
+#[gpui_kit::test]
+async fn in_app_updates_failed_background_check_advances_throttle(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let pref_path = dir.path().join("quarry/update-preferences");
+    let ctx = quarry_workbench::InstallContext {
+        current_version: quarry_workbench::AppVersion::parse("0.2.0-beta.8").unwrap(),
+        current_build: None,
+        install_method: quarry_workbench::InstallMethod::LinuxDeb,
+        arch: "arm64".into(),
+        install_prefix: None,
+    };
+    let mut prefs = quarry_workbench::UpdatePreferences::load_from(Some(pref_path.clone()), true);
+    prefs.set_auto_check(true).unwrap();
+    assert!(prefs.should_run_background_check(&ctx, 1_800_000_000));
+
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        let controller =
+            WorkbenchController::reset_for_test(cx, WorkbenchSchedulerConfig::default());
+        controller.update(cx, |c, cx| {
+            c.set_update_state_for_test(prefs, ctx.clone(), false, cx);
+            // Simulate dispatching a background check that subsequently fails.
+            let _ = c.update_prefs.set_last_checked_unix(1_800_000_000);
+            c.apply_manifest_check_result(
+                false,
+                Err(quarry_workbench::UpdateCheckError::SignatureVerificationFailed),
+                1_800_000_001,
+                cx,
+            );
+        });
+        controller
+    });
+
+    cx.update(|cx| {
+        let c = controller.read(cx);
+        assert!(
+            !c.update_prefs
+                .should_run_background_check(&ctx, 1_800_000_000 + 60),
+            "failed background check must still honor 24h throttle"
+        );
+    });
 }

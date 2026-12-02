@@ -7,7 +7,10 @@ mod operations;
 mod panels;
 mod query_bar;
 mod section_modal;
+#[cfg(target_os = "macos")]
+mod sparkle_macos;
 mod split_dialog;
+mod updates_ui;
 mod whitespace_ui;
 mod window_chrome;
 mod workbench;
@@ -154,21 +157,21 @@ use command_palette::{CommandPalette, CommandPaletteEvent, PaletteOpenMode};
 use find_bar::{FindBar, FindBarEvent};
 use grid::{Grid, GridAction, GridActionCallback};
 use menus::{
-    AboutQuarry, CleanupColumns, ClearBookmarks, CloseTab, CloseWindow, CombineColumns,
-    CombineFiles, CopyAsCsv, CopyAsJson, CopyAsMarkdown, CopyAsSqlIn, CopyAsTsv, CopySelection,
-    DeleteSelectedColumns, DeleteSelectedRows, DiscardChanges, EditCell, ExportFiltered,
-    FindDuplicates, FindNext, FindPrevious, FindText, GoToRowOrColumn, InsertColumns, InsertRows,
-    InspectFile, JoinFiles, MenuCheckState, MoveColumns, MoveTabToNewWindow, NewWindow,
-    NextBookmark, NextTab, OpenCommandPalette, OpenContextMenu, OpenFile, OpenIso88591,
-    OpenKeybindings, OpenSection, OpenUtf8, OpenUtf16Be, OpenUtf16Le, OpenWindows1252,
-    PauseResumeIndexing, PinSelectedColumn, PreviousBookmark, PreviousTab, QUARRY_KEY_CONTEXT,
-    QuitApp, RedoEdit, ReloadFromDisk, RenameHeader, ReplaceText, SaveAsFile, SaveAsUtf8, SaveFile,
-    ShowAllWhitespace, SortRows, SplitColumn, SplitFile, TemporaryStorage, ThemeCustom, ThemeDark,
-    ThemeLight, ThemeMenuSelection, ThemeOmarchy, ThemeSystem, ToggleBookmark, ToggleBookmarks,
-    ToggleCellInspector, ToggleColumns, ToggleFilters, ToggleFocusMode, ToggleLiveWatch,
-    ToggleQueryBar, ToggleSemanticTinting, ToggleVimMotions, ToggleWordWrap, UndoEdit,
-    UnpinAllColumns, UnpinSelectedColumn, VerifySectionBoundary, apply_keymap_bindings,
-    encoding_label, install_menus, sync_menus,
+    AboutQuarry, CheckForUpdates, CleanupColumns, ClearBookmarks, CloseTab, CloseWindow,
+    CombineColumns, CombineFiles, CopyAsCsv, CopyAsJson, CopyAsMarkdown, CopyAsSqlIn, CopyAsTsv,
+    CopySelection, DeleteSelectedColumns, DeleteSelectedRows, DiscardChanges, EditCell,
+    ExportFiltered, FindDuplicates, FindNext, FindPrevious, FindText, GoToRowOrColumn,
+    InsertColumns, InsertRows, InspectFile, JoinFiles, MenuCheckState, MoveColumns,
+    MoveTabToNewWindow, NewWindow, NextBookmark, NextTab, OpenCommandPalette, OpenContextMenu,
+    OpenFile, OpenIso88591, OpenKeybindings, OpenSection, OpenUtf8, OpenUtf16Be, OpenUtf16Le,
+    OpenWindows1252, PauseResumeIndexing, PinSelectedColumn, PreviousBookmark, PreviousTab,
+    QUARRY_KEY_CONTEXT, QuitApp, RedoEdit, ReloadFromDisk, RenameHeader, ReplaceText, SaveAsFile,
+    SaveAsUtf8, SaveFile, ShowAllWhitespace, SortRows, SplitColumn, SplitFile, TemporaryStorage,
+    ThemeCustom, ThemeDark, ThemeLight, ThemeMenuSelection, ThemeOmarchy, ThemeSystem,
+    ToggleBookmark, ToggleBookmarks, ToggleCellInspector, ToggleColumns, ToggleFilters,
+    ToggleFocusMode, ToggleLiveWatch, ToggleQueryBar, ToggleSemanticTinting, ToggleVimMotions,
+    ToggleWordWrap, UndoEdit, UnpinAllColumns, UnpinSelectedColumn, UpdateSettings,
+    VerifySectionBoundary, apply_keymap_bindings, encoding_label, install_menus, sync_menus,
 };
 
 /// Minimum desktop window size (`860 x 540`) matching Focus Mode's >= 95% data viewport guarantee.
@@ -911,15 +914,41 @@ impl QuarryWindow {
     }
 
     fn sync_from_controller(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (close_windows, quit_done) = self.controller.update(cx, |controller, _| {
-            (
-                controller.take_pending_close_windows(),
-                controller.take_quit_complete(),
-            )
-        });
+        let (close_windows, (quit_done, quit_for_sparkle), has_sparkle_quit_review, dirty_or_busy) =
+            self.controller.update(cx, |controller, _| {
+                (
+                    controller.take_pending_close_windows(),
+                    controller.take_quit_complete(),
+                    controller.has_pending_sparkle_quit_review(),
+                    controller.has_unsaved_or_busy_work(),
+                )
+            });
+        updates_ui::AppSparkleHandle::set_has_unsaved_or_busy_work(dirty_or_busy, cx);
         if quit_done {
+            if quit_for_sparkle {
+                if updates_ui::AppSparkleHandle::invoke_pending_relaunch_install(cx) {
+                    return;
+                }
+                if dirty_or_busy {
+                    // Never fall back to ordinary quit if dirty/busy work raced in; re-arm review.
+                    self.controller.update(cx, |controller, cx| {
+                        controller.rearm_sparkle_quit_review(cx);
+                    });
+                    return;
+                }
+            }
             cx.quit();
             return;
+        }
+        if has_sparkle_quit_review && !self.confirming && !self.editing {
+            let action = self
+                .controller
+                .update(cx, |controller, cx| controller.request_sparkle_quit(cx));
+            if let Some(action) = action {
+                window.activate_window();
+                self.handle_review_action(action, window, cx);
+                return;
+            }
         }
         for win_id in close_windows {
             if win_id == self.window_id {
@@ -3940,6 +3969,14 @@ impl QuarryWindow {
             }
             CommandId::NextTab => self.next_tab_action(&NextTab, window, cx),
             CommandId::PreviousTab => self.previous_tab_action(&PreviousTab, window, cx),
+            CommandId::CheckForUpdates => {
+                restore_focus = false;
+                self.check_for_updates_action(&CheckForUpdates, window, cx);
+            }
+            CommandId::UpdateSettings => {
+                restore_focus = false;
+                self.update_settings_action(&UpdateSettings, window, cx);
+            }
             _ => {}
         }
         if restore_focus {
@@ -5958,6 +5995,63 @@ impl QuarryWindow {
         let on_closed = self.restore_grid_focus_callback(cx);
         workflows_ui::open_about_dialog(on_closed, window, cx);
     }
+
+    fn maybe_open_update_opt_in_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing || self.confirming {
+            return;
+        }
+        let should_open = self
+            .controller
+            .update(cx, |c, _| c.take_update_opt_in_prompt_pending());
+        if !should_open {
+            return;
+        }
+        self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
+        self.panels.update(cx, |p, cx| p.close(window, cx));
+        let on_closed = self.restore_grid_focus_callback(cx);
+        updates_ui::open_update_opt_in_dialog(self.controller.clone(), on_closed, window, cx);
+    }
+
+    fn check_for_updates_action(
+        &mut self,
+        _: &CheckForUpdates,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if updates_ui::AppSparkleHandle::is_active(cx) {
+            updates_ui::trigger_update_check(self.controller.clone(), true, cx);
+            return;
+        }
+        if self.editing || self.confirming {
+            return;
+        }
+        updates_ui::trigger_update_check(self.controller.clone(), true, cx);
+        self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
+        self.panels.update(cx, |p, cx| p.close(window, cx));
+        let on_closed = self.restore_grid_focus_callback(cx);
+        updates_ui::open_update_settings_dialog(self.controller.clone(), on_closed, window, cx);
+    }
+
+    fn update_settings_action(
+        &mut self,
+        _: &UpdateSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing || self.confirming {
+            return;
+        }
+        self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |palette, cx| palette.close_without_focus_event(cx));
+        self.panels.update(cx, |p, cx| p.close(window, cx));
+        let on_closed = self.restore_grid_focus_callback(cx);
+        updates_ui::open_update_settings_dialog(self.controller.clone(), on_closed, window, cx);
+    }
     #[inline(never)]
     fn render_gzip_banner(
         &self,
@@ -7873,6 +7967,8 @@ impl Render for QuarryWindow {
             .on_action(cx.listener(Self::inspect_file_action))
             .on_action(cx.listener(Self::temporary_storage_action))
             .on_action(cx.listener(Self::about_quarry_action))
+            .on_action(cx.listener(Self::check_for_updates_action))
+            .on_action(cx.listener(Self::update_settings_action))
             .on_action(cx.listener(Self::quit_action));
 
         if !focus_mode {
@@ -7928,6 +8024,28 @@ impl Render for QuarryWindow {
         }
         if loaded && self.query_bar.read(cx).is_open() {
             body = body.child(self.query_bar.clone());
+        }
+
+        if !focus_mode
+            && let Some((update, install_ctx, copied_cmd)) = {
+                let c = self.controller.read(cx);
+                c.visible_available_update().map(|u| {
+                    (
+                        u.clone(),
+                        c.install_context.clone(),
+                        c.update_command_copied,
+                    )
+                })
+            }
+        {
+            body = body.child(updates_ui::render_update_available_banner(
+                self.controller.clone(),
+                &update,
+                &install_ctx,
+                &tokens,
+                copied_cmd,
+                cx,
+            ));
         }
 
         if let Some(ref snap) = info {
@@ -8526,6 +8644,8 @@ fn open_quarry_window(
     let window_id = controller.update(cx, |controller, _| controller.allocate_window());
     let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
     let controller_for_handle = controller.clone();
+    let created_view: Rc<RefCell<Option<Entity<QuarryWindow>>>> = Rc::new(RefCell::new(None));
+    let created_view_slot = Rc::clone(&created_view);
     if let Ok(handle) = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -8539,6 +8659,7 @@ fn open_quarry_window(
         },
         move |window, cx| {
             let view = cx.new(|cx| QuarryWindow::new(window_id, controller.clone(), window, cx));
+            *created_view_slot.borrow_mut() = Some(view.clone());
             if let Some(doc_id) = moved_tab {
                 let _ = controller.update(cx, |c, cx| c.move_tab_to_window(doc_id, window_id, cx));
                 view.update(cx, |this, cx| this.sync_from_controller(window, cx));
@@ -8553,6 +8674,14 @@ fn open_quarry_window(
         controller_for_handle.update(cx, |controller, _| {
             controller.register_window_handle(window_id, handle);
         });
+        if let Some(view) = created_view.borrow_mut().take() {
+            let any_handle: AnyWindowHandle = handle.into();
+            let _ = cx.update_window(any_handle, |_, window, cx| {
+                view.update(cx, |this, cx| {
+                    this.maybe_open_update_opt_in_prompt(window, cx);
+                });
+            });
+        }
     }
 }
 
@@ -8618,6 +8747,19 @@ fn main() {
     application.run(move |cx| {
         gpui_kit::init(cx);
         let controller = WorkbenchController::init(cx);
+        let (auto_check, include_beta, relaunch_wakeup, run_bg_update_check) = {
+            let c = controller.read(cx);
+            let auto = c.update_prefs.auto_check_enabled();
+            let beta = c
+                .update_prefs
+                .include_beta_enabled(&c.install_context.current_version);
+            let bg = c.update_prefs.should_run_background_check(
+                &c.install_context,
+                quarry_workbench::current_unix_timestamp(),
+            );
+            (auto, beta, c.ui_wakeup_notifier(), bg)
+        };
+        updates_ui::AppSparkleHandle::init(auto_check, include_beta, relaunch_wakeup, cx);
         let initial_keymap = controller.read(cx).resolved_keymap().clone();
         apply_keymap_or_fallback(&controller, &initial_keymap, cx);
         install_menus(cx);
@@ -8650,6 +8792,9 @@ fn main() {
                 };
                 if !late_paths.is_empty() {
                     let _ = open_external_paths_in_app(&controller, late_paths, cx);
+                }
+                if run_bg_update_check {
+                    updates_ui::trigger_update_check(controller.clone(), false, cx);
                 }
             });
         })
