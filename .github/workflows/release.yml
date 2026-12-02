@@ -38,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.tag) || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
@@ -46,7 +46,6 @@ jobs:
         id: meta
         env:
           INPUT_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-          EVENT_NAME: ${{ github.event_name }}
           TRIGGER_SHA: ${{ github.sha }}
         run: |
           TAG="$INPUT_TAG"
@@ -56,12 +55,12 @@ jobs:
           fi
           TAG_COMMIT="$(git rev-parse --verify "refs/tags/$TAG^{commit}")"
           HEAD_COMMIT="$(git rev-parse --verify HEAD)"
-          if [[ "$EVENT_NAME" == "push" && "$HEAD_COMMIT" != "$TRIGGER_SHA" ]]; then
+          if [[ "$HEAD_COMMIT" != "$TRIGGER_SHA" ]]; then
             echo "error: checked-out HEAD ($HEAD_COMMIT) does not match triggering commit ($TRIGGER_SHA)" >&2
             exit 1
           fi
           if [[ "$TAG_COMMIT" != "$HEAD_COMMIT" ]]; then
-            echo "error: checked-out HEAD ($HEAD_COMMIT) does not match tag $TAG ($TAG_COMMIT)" >&2
+            echo "error: release tag $TAG ($TAG_COMMIT) does not match triggering commit ($HEAD_COMMIT); for workflow_dispatch on an older tag, run the workflow from refs/tags/$TAG so OIDC build provenance binds to $TAG_COMMIT" >&2
             exit 1
           fi
           MAIN_COMMIT="$(git rev-parse --verify "refs/remotes/origin/main^{commit}")"
