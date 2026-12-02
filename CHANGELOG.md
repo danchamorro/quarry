@@ -18,6 +18,10 @@ GitHub pull requests.
 - Added Linux signed-manifest (`latest.json` + `latest.json.sig`) update checks with a non-blocking update banner offering **Download**, **Release Notes**, install-method-specific **Copy Update Command**, and persisted **Dismiss**, without adding HTTP or TLS crates to Quarry. (#265)
 - Added `scripts/generate-update-feeds.py` and automated signed feed publication in `.github/workflows/release.yml`, bundled Sparkle's MIT notice, and refreshed third-party license notices across macOS and Linux targets. (#265)
 
+### Changed
+
+- Extracted update-feed signing and Cloudflare Pages deployment into a dedicated `.github/workflows/publish-update-feeds.yml` workflow supporting both `release` publication events and explicit `workflow_dispatch` runs (with opt-in bootstrap mode and non-draft release verification), and updated `README.md` and `docs/LINUX_AND_OMARCHY.md` download instructions for `v0.2.0-beta.9`. (#266)
+
 ## [2026-12-01]
 
 ### Added
