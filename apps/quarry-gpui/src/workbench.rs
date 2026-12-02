@@ -27,12 +27,12 @@ use quarry_workbench::{
     Palette, ResidencyState, ResolvedKeymap, ResolvedTheme, ResourceHudSample, ResourceHudSampler,
     ResourceHudTargets, SchedulerError, SelectionModifiers, SemanticTintPreferences,
     SmartCopyError, SmartCopyFormat, SmartCopyPlan, StoragePreferences, StructuralDialog,
-    StructuralJob, ThemeAppearance, ThemePreference, ThemePreferences, UpdateCheckError,
-    UpdateManifest, UpdatePreferences, VimMotionPreferences, WakeOutcome, WindowId,
-    WordWrapPreferences, WordWrapToggleOutcome, WorkbenchScheduler, WorkbenchSchedulerConfig,
-    WorkbenchTab, clear_index_cache_summary, command_disabled_reason, custom_themes_dir_for_home,
-    default_custom_themes_dir, default_keymap_path, discover_custom_themes, evaluate_command,
-    import_custom_theme_file, inspect_temporary_storage,
+    StructuralJob, ThemeAppearance, ThemePreference, ThemePreferences, UpdateChannel,
+    UpdateCheckError, UpdateManifest, UpdatePreferences, VimMotionPreferences, WakeOutcome,
+    WindowId, WordWrapPreferences, WordWrapToggleOutcome, WorkbenchScheduler,
+    WorkbenchSchedulerConfig, WorkbenchTab, clear_index_cache_summary, command_disabled_reason,
+    custom_themes_dir_for_home, default_custom_themes_dir, default_keymap_path,
+    discover_custom_themes, evaluate_command, import_custom_theme_file, inspect_temporary_storage,
     install_sample_custom_theme as install_sample_custom_theme_file,
     install_sample_keymap as install_sample_keymap_file, keymap_path_for_home, load_custom_theme,
     load_keymap, materialization_progress, omarchy_theme_fingerprint, resolve_theme_with_dirs,
@@ -399,6 +399,7 @@ pub struct WorkbenchController {
     pub update_prefs: UpdatePreferences,
     pub install_context: InstallContext,
     pub available_update: Option<AvailableUpdate>,
+    last_verified_manifest: Option<UpdateManifest>,
     pub update_check_in_progress: bool,
     pub update_status_message: Option<String>,
     pub update_opt_in_prompt_pending: bool,
@@ -566,6 +567,7 @@ impl WorkbenchController {
             update_prefs: UpdatePreferences::load_from(None, false),
             install_context: InstallContext::detect(env!("CARGO_PKG_VERSION"), None, None, false),
             available_update: None,
+            last_verified_manifest: None,
             update_check_in_progress: false,
             update_status_message: None,
             update_opt_in_prompt_pending: false,
@@ -1616,6 +1618,13 @@ impl WorkbenchController {
             return None;
         }
         let update = self.available_update.as_ref()?;
+        if update.channel == UpdateChannel::Beta
+            && !self
+                .update_prefs
+                .include_beta_enabled(&self.install_context.current_version)
+        {
+            return None;
+        }
         if self.update_prefs.dismissed_version.as_deref() == Some(update.entry.version.as_str()) {
             return None;
         }
@@ -1674,11 +1683,59 @@ impl WorkbenchController {
             .update_prefs
             .set_include_beta(include_beta)
             .map_err(|err| format!("Could not save update preference: {err}"));
-        if let Err(ref msg) = res {
-            self.update_prefs.load_error = Some(msg.clone());
+        match res {
+            Ok(()) => {
+                self.recompute_available_update_for_channel_preference();
+            }
+            Err(ref msg) => {
+                self.update_prefs.load_error = Some(msg.clone());
+            }
         }
         cx.notify();
         res
+    }
+
+    fn recompute_available_update_for_channel_preference(&mut self) {
+        let include_beta = self
+            .update_prefs
+            .include_beta_enabled(&self.install_context.current_version);
+        if let Some(manifest) = self.last_verified_manifest.as_ref() {
+            let found = select_available_update(
+                manifest,
+                &self.install_context.current_version,
+                include_beta,
+            );
+            if let Some(update) = found {
+                if self.update_prefs.dismissed_version.as_deref()
+                    != Some(update.entry.version.as_str())
+                {
+                    self.update_banner_dismissed_session = false;
+                }
+                self.update_command_copied = false;
+                self.update_status_message = Some(format!(
+                    "Quarry {} ({}) is available.",
+                    update.entry.tag,
+                    update.channel.label()
+                ));
+                self.available_update = Some(update);
+            } else {
+                self.available_update = None;
+                self.update_command_copied = false;
+                self.update_status_message = Some(format!(
+                    "Quarry {} is up to date.",
+                    self.install_context.current_version.display_tag()
+                ));
+            }
+        } else if !include_beta
+            && self
+                .available_update
+                .as_ref()
+                .is_some_and(|u| u.channel == UpdateChannel::Beta)
+        {
+            self.available_update = None;
+            self.update_command_copied = false;
+            self.update_status_message = None;
+        }
     }
 
     pub fn dismiss_available_update(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
@@ -1714,6 +1771,7 @@ impl WorkbenchController {
                     &self.install_context.current_version,
                     include_beta,
                 );
+                self.last_verified_manifest = Some(manifest);
                 if let Some(update) = found {
                     if interactive {
                         let _ = self.update_prefs.set_dismissed_version(None);
@@ -1760,6 +1818,7 @@ impl WorkbenchController {
         self.update_prefs = prefs;
         self.install_context = ctx;
         self.update_opt_in_prompt_pending = opt_in_pending;
+        self.last_verified_manifest = None;
         cx.notify();
     }
 

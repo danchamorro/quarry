@@ -9621,6 +9621,84 @@ async fn in_app_updates_banner_renders_hides_in_focus_mode_and_persists_dismissa
 }
 
 #[gpui_kit::test]
+async fn in_app_updates_disabling_beta_clears_or_downgrades_offered_beta_update(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempdir().unwrap();
+    let pref_path = dir.path().join("updates.toml");
+    let ctx = quarry_workbench::InstallContext {
+        current_version: quarry_workbench::AppVersion::parse("0.2.0-beta.8").unwrap(),
+        current_build: None,
+        install_method: quarry_workbench::InstallMethod::LinuxDeb,
+        arch: "arm64".into(),
+        install_prefix: None,
+    };
+    let prefs = quarry_workbench::UpdatePreferences::load_from(Some(pref_path), true);
+    let beta_only_manifest = quarry_workbench::UpdateManifest {
+        schema_version: 1,
+        generated_at: "2026-12-02T02:00:00Z".into(),
+        stable: None,
+        beta: Some(quarry_workbench::ReleaseChannelEntry {
+            version: "0.2.0-beta.9".into(),
+            tag: "v0.2.0-beta.9".into(),
+            build: Some(520),
+            published_at: "2026-12-02T02:00:00Z".into(),
+            release_notes_url: "https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9"
+                .into(),
+            summary: "Adds opt-in in-app updates.".into(),
+            assets: quarry_workbench::ReleaseAssets {
+                linux_arm64_deb: Some(
+                    "https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.deb"
+                        .into(),
+                ),
+                ..Default::default()
+            },
+            asset_sha256: quarry_workbench::ReleaseAssetDigests {
+                linux_arm64_deb: Some("a".repeat(64)),
+                ..Default::default()
+            },
+        }),
+    };
+
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        let controller =
+            WorkbenchController::reset_for_test(cx, WorkbenchSchedulerConfig::default());
+        controller.update(cx, |c, cx| {
+            c.set_update_state_for_test(prefs, ctx, false, cx);
+            c.apply_manifest_check_result(false, Ok(beta_only_manifest), 1_800_000_000, cx);
+        });
+        controller
+    });
+
+    cx.update(|cx| {
+        assert_eq!(
+            controller
+                .read(cx)
+                .visible_available_update()
+                .map(|u| u.entry.version.as_str()),
+            Some("0.2.0-beta.9")
+        );
+        controller
+            .update(cx, |c, cx| c.set_include_beta_updates(false, cx))
+            .unwrap();
+        assert!(controller.read(cx).available_update.is_none());
+        assert!(controller.read(cx).visible_available_update().is_none());
+        controller
+            .update(cx, |c, cx| c.set_include_beta_updates(true, cx))
+            .unwrap();
+        assert_eq!(
+            controller
+                .read(cx)
+                .visible_available_update()
+                .map(|u| u.entry.version.as_str()),
+            Some("0.2.0-beta.9")
+        );
+    });
+}
+
+#[gpui_kit::test]
 async fn in_app_updates_production_window_startup_opens_opt_in_prompt_without_panic(
     cx: &mut TestAppContext,
 ) {
