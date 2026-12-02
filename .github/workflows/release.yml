@@ -352,6 +352,11 @@ jobs:
           QUARRY_UPDATE_SIGNING_KEY_B64: ${{ secrets.QUARRY_UPDATE_SIGNING_KEY_B64 }}
         run: |
           set -euo pipefail
+          shopt -s inherit_errexit
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "error: invalid release tag '$TAG'" >&2
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/release-assets" "$RUNNER_TEMP/update-feeds"
           gh release download "$TAG" \
             --pattern "Quarry-${TAG}-macos-arm64.zip" \
@@ -384,8 +389,9 @@ jobs:
           # hashing its bytes directly into the Ed25519-signed manifest.
           verify_and_hash() {
             local file="$1"
-            local expected_name
-            expected_name="$(basename "$file")"
+            local expected_name sha
+            expected_name="$(basename "$file")" || return 1
+            sha="$(sha256sum "$file" | awk '{print $1}')" || return 1
             gh attestation verify "$file" \
               --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
@@ -393,7 +399,7 @@ jobs:
               --format json | python3 -c '
           import json, sys
           items = json.load(sys.stdin)
-          expected_name, tag = sys.argv[1], sys.argv[2]
+          expected_name, tag, expected_sha = sys.argv[1], sys.argv[2], sys.argv[3].lower()
           allowed_refs = {f"refs/tags/{tag}", "refs/heads/main"}
           matched = False
           for item in items:
@@ -401,15 +407,19 @@ jobs:
               cert = vr.get("signature", {}).get("certificate", {})
               ref = cert.get("sourceRepositoryRef") or ""
               subjects = vr.get("statement", {}).get("subject", [])
-              if ref in allowed_refs and any(s.get("name") == expected_name for s in subjects):
+              if ref in allowed_refs and any(
+                  s.get("name") == expected_name
+                  and str((s.get("digest") or {}).get("sha256", "")).lower() == expected_sha
+                  for s in subjects
+              ):
                   matched = True
                   break
           if not matched:
               raise SystemExit(
-                  f"attestation for {expected_name} did not match subject name and allowed ref {sorted(allowed_refs)}"
+                  f"attestation for {expected_name} ({expected_sha}) did not match subject name, digest, and allowed ref {sorted(allowed_refs)}"
               )
-          ' "$expected_name" "$TAG"
-            sha256sum "$file" | awk '{print $1}'
+          ' "$expected_name" "$TAG" "$sha" || return 1
+            printf '%s\n' "$sha"
           }
           SHA_X86_DEB="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-x86_64.deb")"
           SHA_ARM_DEB="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-arm64.deb")"
