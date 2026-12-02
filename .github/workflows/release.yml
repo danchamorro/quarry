@@ -243,6 +243,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -276,6 +278,12 @@ jobs:
           cargo fetch --locked
           ./scripts/linux-app.sh self-test
           ./scripts/linux-app.sh release --tag "$TAG"
+      - name: Attest Linux release package build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            target/release-artifacts/${{ needs.draft-release.outputs.tag }}/Quarry-${{ needs.draft-release.outputs.tag }}-linux-${{ matrix.arch }}.tar.gz
+            target/release-artifacts/${{ needs.draft-release.outputs.tag }}/Quarry-${{ needs.draft-release.outputs.tag }}-linux-${{ matrix.arch }}.deb
       - name: Upload Linux release artifacts to Draft Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -308,11 +316,14 @@ jobs:
       queue: max
     permissions:
       contents: read
+      attestations: read
     steps:
+      # Always execute the signer script from the trusted default branch (`main`), never
+      # from an arbitrary release tag, so tag contents cannot execute with signing secrets.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.release.tag_name }}
-          fetch-depth: 0
+          ref: main
+          fetch-depth: 1
           persist-credentials: false
       - name: Check update feed signing and Cloudflare secrets
         id: feed_secrets
@@ -332,7 +343,7 @@ jobs:
           Release \`${TAG}\` is published. To sign and publish \`appcast.xml\`, \`latest.json\`, and \`latest.json.sig\` to \`https://updates.quarrycsv.com/\`, configure \`QUARRY_UPDATE_SIGNING_KEY_B64\`, \`CLOUDFLARE_API_TOKEN\`, and \`CLOUDFLARE_ACCOUNT_ID\` in the GitHub \`release\` environment or run \`scripts/generate-update-feeds.py\` locally.
           EOF
           fi
-      - name: Download published macOS ZIP and build signed update feeds
+      - name: Download published release assets, verify provenance, and build signed feeds
         if: steps.feed_secrets.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -341,14 +352,69 @@ jobs:
           QUARRY_UPDATE_SIGNING_KEY_B64: ${{ secrets.QUARRY_UPDATE_SIGNING_KEY_B64 }}
         run: |
           set -euo pipefail
-          BUILD_NUM="$(git rev-list --count HEAD)"
           mkdir -p "$RUNNER_TEMP/release-assets" "$RUNNER_TEMP/update-feeds"
           gh release download "$TAG" \
             --pattern "Quarry-${TAG}-macos-arm64.zip" \
-            --pattern "SHA256SUMS-linux-x86_64.txt" \
-            --pattern "SHA256SUMS-linux-arm64.txt" \
-            --pattern "SHA256SUMS-macos-arm64.txt" \
+            --pattern "Quarry-${TAG}-linux-x86_64.deb" \
+            --pattern "Quarry-${TAG}-linux-arm64.deb" \
+            --pattern "Quarry-${TAG}-linux-x86_64.tar.gz" \
+            --pattern "Quarry-${TAG}-linux-arm64.tar.gz" \
             --dir "$RUNNER_TEMP/release-assets"
+
+          # Read CFBundleVersion directly from Quarry.app/Contents/Info.plist inside the
+          # published macOS archive so appcast <sparkle:version> always matches the bundle.
+          BUILD_NUM="$(python3 - "$RUNNER_TEMP/release-assets/Quarry-${TAG}-macos-arm64.zip" "$TAG" <<'PY'
+          import plistlib, sys, zipfile
+          zip_path, expected_tag = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(zip_path) as zf:
+              plist = plistlib.loads(zf.read("Quarry.app/Contents/Info.plist"))
+          if plist.get("CFBundleIdentifier") != "io.github.danchamorro.quarry":
+              raise SystemExit(f"unexpected CFBundleIdentifier: {plist.get('CFBundleIdentifier')!r}")
+          rel_tag = plist.get("QuarryReleaseTag")
+          if rel_tag != expected_tag:
+              raise SystemExit(f"QuarryReleaseTag mismatch: {rel_tag!r} != {expected_tag!r}")
+          build = str(plist.get("CFBundleVersion", "")).strip()
+          if not build.isdigit() or int(build) <= 0:
+              raise SystemExit(f"invalid CFBundleVersion: {build!r}")
+          print(build)
+          PY
+          )"
+
+          # Verify GitHub build-provenance attestations for every Linux package before
+          # hashing its bytes directly into the Ed25519-signed manifest.
+          verify_and_hash() {
+            local file="$1"
+            local expected_name
+            expected_name="$(basename "$file")"
+            gh attestation verify "$file" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --deny-self-hosted-runners \
+              --format json | python3 -c '
+          import json, sys
+          items = json.load(sys.stdin)
+          expected_name, tag = sys.argv[1], sys.argv[2]
+          allowed_refs = {f"refs/tags/{tag}", "refs/heads/main"}
+          matched = False
+          for item in items:
+              vr = item.get("verificationResult", {})
+              cert = vr.get("signature", {}).get("certificate", {})
+              ref = cert.get("sourceRepositoryRef") or ""
+              subjects = vr.get("statement", {}).get("subject", [])
+              if ref in allowed_refs and any(s.get("name") == expected_name for s in subjects):
+                  matched = True
+                  break
+          if not matched:
+              raise SystemExit(
+                  f"attestation for {expected_name} did not match subject name and allowed ref {sorted(allowed_refs)}"
+              )
+          ' "$expected_name" "$TAG"
+            sha256sum "$file" | awk '{print $1}'
+          }
+          SHA_X86_DEB="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-x86_64.deb")"
+          SHA_ARM_DEB="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-arm64.deb")"
+          SHA_X86_TAR="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-x86_64.tar.gz")"
+          SHA_ARM_TAR="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-arm64.tar.gz")"
 
           # Fetch existing published feed files strictly; fail on transient/5xx errors so
           # the other channel (stable vs beta) can never be silently dropped or spoofed.
@@ -373,17 +439,6 @@ jobs:
             exit 1
           fi
 
-          SUMS_ARGS=()
-          for sums in \
-            "$RUNNER_TEMP/release-assets/SHA256SUMS-linux-x86_64.txt" \
-            "$RUNNER_TEMP/release-assets/SHA256SUMS-linux-arm64.txt" \
-            "$RUNNER_TEMP/release-assets/SHA256SUMS-macos-arm64.txt"
-          do
-            if [[ -f "$sums" ]]; then
-              SUMS_ARGS+=(--sha256sums-file "$sums")
-            fi
-          done
-
           BASE_DL="https://github.com/danchamorro/quarry/releases/download/${TAG}"
           python3 -B scripts/generate-update-feeds.py \
             --tag "$TAG" \
@@ -398,7 +453,10 @@ jobs:
             --linux-arm64-deb-url "${BASE_DL}/Quarry-${TAG}-linux-arm64.deb" \
             --linux-x86-64-tar-url "${BASE_DL}/Quarry-${TAG}-linux-x86_64.tar.gz" \
             --linux-arm64-tar-url "${BASE_DL}/Quarry-${TAG}-linux-arm64.tar.gz" \
-            "${SUMS_ARGS[@]}" \
+            --linux-x86-64-deb-sha256 "$SHA_X86_DEB" \
+            --linux-arm64-deb-sha256 "$SHA_ARM_DEB" \
+            --linux-x86-64-tar-sha256 "$SHA_X86_TAR" \
+            --linux-arm64-tar-sha256 "$SHA_ARM_TAR" \
             "${EXISTING_ARGS[@]}" \
             --verify-public-key "G+Ar/3ShL2n+fmP3LlxqP4dkGyGmR3uPX+nYvODnD5U=" \
             --out-dir "$RUNNER_TEMP/update-feeds"

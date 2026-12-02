@@ -248,6 +248,8 @@ pub struct InstallContext {
     pub current_build: Option<u64>,
     pub install_method: InstallMethod,
     pub arch: String,
+    /// Non-default prefix for Linux tarball installations (`install.sh --prefix <DIR>`).
+    pub install_prefix: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -288,6 +290,7 @@ impl InstallContext {
                 current_build: macos_bundle_build,
                 install_method,
                 arch: default_arch,
+                install_prefix: None,
             };
         }
 
@@ -314,6 +317,7 @@ impl InstallContext {
             current_build: None,
             install_method: InstallMethod::OtherDevBuild,
             arch: default_arch,
+            install_prefix: None,
         }
     }
 
@@ -333,6 +337,7 @@ impl InstallContext {
 
         let mut install_method = InstallMethod::LinuxDevBuild;
         let mut metadata: Option<LinuxReleaseMetadata> = None;
+        let mut install_prefix: Option<PathBuf> = None;
 
         if let Some(exe) = exe_path {
             // 1. System package under /usr/bin (Debian/Ubuntu .deb or Arch AUR).
@@ -355,9 +360,20 @@ impl InstallContext {
             //    (`.../bin/quarry-gpui` with `../share/doc/quarry/RELEASE_METADATA.json` or
             //    `$XDG_DATA_HOME/doc/quarry/RELEASE_METADATA.json`).
             if install_method == InstallMethod::LinuxDevBuild {
-                let mut candidates = Vec::new();
+                let default_local_prefix = home_dir
+                    .filter(|p| p.is_absolute())
+                    .map(|h| h.join(".local"));
+                let mut candidates: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
                 if let Some(prefix) = exe.parent().and_then(Path::parent) {
-                    candidates.push(prefix.join("share/doc/quarry/RELEASE_METADATA.json"));
+                    let custom_prefix = if default_local_prefix.as_deref() == Some(prefix) {
+                        None
+                    } else {
+                        Some(prefix.to_path_buf())
+                    };
+                    candidates.push((
+                        prefix.join("share/doc/quarry/RELEASE_METADATA.json"),
+                        custom_prefix,
+                    ));
                 }
                 let default_data_dir = xdg_data_home
                     .filter(|p| p.is_absolute())
@@ -372,13 +388,14 @@ impl InstallContext {
                         .filter(|p| p.is_absolute())
                         .is_some_and(|h| exe.starts_with(h.join(".local/bin")));
                     if in_local_bin {
-                        candidates.push(data_dir.join("doc/quarry/RELEASE_METADATA.json"));
+                        candidates.push((data_dir.join("doc/quarry/RELEASE_METADATA.json"), None));
                     }
                 }
-                for candidate in candidates {
+                for (candidate, prefix) in candidates {
                     if let Some(parsed) = read_linux_release_metadata(&candidate) {
                         install_method = InstallMethod::LinuxTarball;
                         metadata = Some(parsed);
+                        install_prefix = prefix;
                         break;
                     }
                 }
@@ -404,6 +421,7 @@ impl InstallContext {
             current_build: None,
             install_method,
             arch,
+            install_prefix,
         }
     }
 
@@ -958,8 +976,15 @@ impl AvailableUpdate {
                     .primary_asset_sha256(ctx)
                     .filter(|s| is_valid_sha256(s))?;
                 let file = format!("Quarry-{tag}-linux-{arch}.tar.gz");
+                let install_cmd = match ctx.install_prefix.as_deref() {
+                    Some(prefix) => {
+                        let quoted = posix_shell_quote_path(prefix)?;
+                        format!("./install.sh --prefix {quoted}")
+                    }
+                    None => "./install.sh".to_string(),
+                };
                 Some(format!(
-                    "printf '%s  %s\\n' '{sha}' '{file}' | sha256sum -c - && tar -xzf {file} && cd Quarry-{tag}-linux-{arch} && ./install.sh"
+                    "printf '%s  %s\\n' '{sha}' '{file}' | sha256sum -c - && tar -xzf {file} && cd Quarry-{tag}-linux-{arch} && {install_cmd}"
                 ))
             }
             _ => None,
@@ -1199,6 +1224,17 @@ pub fn verify_and_parse_manifest(
 
 fn is_valid_sha256(hex: &str) -> bool {
     hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn posix_shell_quote_path(path: &Path) -> Option<String> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let s = path.to_str()?;
+    if s.is_empty() || s.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return None;
+    }
+    Some(format!("'{}'", s.replace('\'', "'\\''")))
 }
 
 fn validate_channel_entry(
@@ -1786,12 +1822,14 @@ mod tests {
             current_build: Some(500),
             install_method: InstallMethod::MacOsSparkleBundle,
             arch: "arm64".into(),
+            install_prefix: None,
         };
         let dev_ctx = InstallContext {
             current_version: AppVersion::parse("0.2.0-beta.8").unwrap(),
             current_build: None,
             install_method: InstallMethod::LinuxDevBuild,
             arch: "arm64".into(),
+            install_prefix: None,
         };
 
         let mut prefs = UpdatePreferences::load_from(Some(path.clone()), true);
@@ -1855,12 +1893,50 @@ mod tests {
 
         let ctx = InstallContext::detect_linux(Some(&bin), "0.2.0", None, Some(home), "x86_64");
         assert_eq!(ctx.install_method, InstallMethod::LinuxTarball);
+        assert_eq!(ctx.install_prefix, None);
         assert_eq!(
             ctx.current_version,
             AppVersion::parse("0.2.0-beta.8").unwrap()
         );
         assert_eq!(ctx.arch, "arm64");
         assert!(ctx.is_official_packaged_install());
+
+        // Custom-prefix tarball install (`/opt/quarry`) preserves `--prefix` in upgrade command.
+        let custom_prefix = dir.path().join("opt/quarry");
+        let custom_bin = custom_prefix.join("bin/quarry-gpui");
+        let custom_meta = custom_prefix.join("share/doc/quarry/RELEASE_METADATA.json");
+        std::fs::create_dir_all(custom_bin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(custom_meta.parent().unwrap()).unwrap();
+        std::fs::write(&custom_bin, b"").unwrap();
+        std::fs::write(
+            &custom_meta,
+            r#"{"name":"Quarry","version":"0.2.0","tag":"v0.2.0-beta.8","architecture":"arm64"}"#,
+        )
+        .unwrap();
+
+        let custom_ctx =
+            InstallContext::detect_linux(Some(&custom_bin), "0.2.0", None, Some(home), "x86_64");
+        assert_eq!(custom_ctx.install_method, InstallMethod::LinuxTarball);
+        assert_eq!(
+            custom_ctx.install_prefix.as_deref(),
+            Some(custom_prefix.as_path())
+        );
+
+        let manifest: UpdateManifest = serde_json::from_slice(&sample_manifest_json()).unwrap();
+        let avail = select_available_update(&manifest, &custom_ctx.current_version, true).unwrap();
+        let default_cmd = avail.recommended_command(&ctx).unwrap();
+        assert!(
+            default_cmd.ends_with("&& ./install.sh"),
+            "cmd={default_cmd}"
+        );
+        let custom_cmd = avail.recommended_command(&custom_ctx).unwrap();
+        assert!(
+            custom_cmd.ends_with(&format!(
+                "&& ./install.sh --prefix '{}'",
+                custom_prefix.display()
+            )),
+            "cmd={custom_cmd}"
+        );
     }
 
     #[test]

@@ -9482,6 +9482,7 @@ async fn in_app_updates_opt_in_prompt_and_settings_persist_offline_by_default(
         current_build: Some(500),
         install_method: quarry_workbench::InstallMethod::LinuxDeb,
         arch: "arm64".into(),
+        install_prefix: None,
     };
     let mut prefs = quarry_workbench::UpdatePreferences::load_from(Some(pref_path.clone()), true);
     prefs.record_packaged_launch(&ctx).unwrap();
@@ -9550,6 +9551,7 @@ async fn in_app_updates_banner_renders_hides_in_focus_mode_and_persists_dismissa
         current_build: None,
         install_method: quarry_workbench::InstallMethod::LinuxDeb,
         arch: "arm64".into(),
+        install_prefix: None,
     };
     let prefs = quarry_workbench::UpdatePreferences::load_from(Some(pref_path.clone()), true);
     let manifest = quarry_workbench::UpdateManifest {
@@ -9629,6 +9631,7 @@ async fn in_app_updates_production_window_startup_opens_opt_in_prompt_without_pa
         current_build: Some(500),
         install_method: quarry_workbench::InstallMethod::MacOsSparkleBundle,
         arch: "arm64".into(),
+        install_prefix: None,
     };
     let mut prefs = quarry_workbench::UpdatePreferences::load_from(Some(pref_path), true);
     prefs.record_packaged_launch(&ctx).unwrap();
@@ -9665,6 +9668,7 @@ async fn in_app_updates_failed_pref_write_surfaces_error_and_preserves_committed
         current_build: None,
         install_method: quarry_workbench::InstallMethod::LinuxDeb,
         arch: "arm64".into(),
+        install_prefix: None,
     };
     // persist_enabled=true with path=None guarantees every write returns Err(no writable dir).
     let prefs = quarry_workbench::UpdatePreferences::load_from(None, true);
@@ -9767,6 +9771,7 @@ async fn in_app_updates_failed_background_check_advances_throttle(cx: &mut TestA
         current_build: None,
         install_method: quarry_workbench::InstallMethod::LinuxDeb,
         arch: "arm64".into(),
+        install_prefix: None,
     };
     let mut prefs = quarry_workbench::UpdatePreferences::load_from(Some(pref_path.clone()), true);
     prefs.set_auto_check(true).unwrap();
