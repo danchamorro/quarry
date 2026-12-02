@@ -20,6 +20,7 @@ GitHub pull requests.
 
 ### Changed
 
+- Overhauled `docs/USER_GUIDE.md` into categorized workflow sections with a complete Table of Contents, verified all desktop menus, shortcuts, modals, and `quarry` CLI subcommands through `v0.2.0-beta.9`, and added dedicated documentation for opt-in in-app updates, **Split File…**, Pretty JSON preview, and custom keybindings. (#268)
 - Extracted update-feed signing and Cloudflare Pages deployment into a dedicated `.github/workflows/publish-update-feeds.yml` workflow supporting both `release` publication events and explicit `workflow_dispatch` runs (with opt-in bootstrap mode and non-draft release verification), and updated `README.md` and `docs/LINUX_AND_OMARCHY.md` download instructions for `v0.2.0-beta.9`. (#266)
 - Updated `README.md`, `docs/LINUX_AND_OMARCHY.md`, `docs/BETA_RELEASE_CHECKLIST.md`, `docs/BETA_TESTER_GUIDE.md`, and `docs/V1_CLAIM_LEDGER.md` to document opt-in in-app updates, live signed update feeds at `https://updates.quarrycsv.com/`, Linux `.deb` package verification, and GitHub provenance attestation checks. (#267)
 
