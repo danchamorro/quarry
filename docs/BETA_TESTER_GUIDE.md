@@ -4,12 +4,14 @@
 
 <a id="candidate-and-compatibility"></a>
 
-Choose a tag and the download for your operating system and CPU on [GitHub Releases](https://github.com/danchamorro/quarry/releases). The v0.2.0 GPUI series provides Apple Silicon macOS archives and Linux tarballs for x86_64 and arm64. The tag identifies the code in the archive. The guide on `main` may describe features added later.
+Choose a tag and the download for your operating system and CPU on [GitHub Releases](https://github.com/danchamorro/quarry/releases). The v0.2.0 GPUI series provides Apple Silicon macOS archives (`.dmg` and `.zip`), Linux `.tar.gz` bundles for `x86_64` and `arm64` starting with `v0.2.0-beta.2`, and Linux `.deb` packages starting with `v0.2.0-beta.8`. The tag identifies the code in the archive. The guide on `main` may describe features added later.
 
 ## Install or update
 
-1. Save your work and quit Quarry.
-2. Download the archive and its matching checksum file from the same release. Follow the [macOS install instructions](../README.md#download--install) or [Linux install instructions](LINUX_AND_OMARCHY.md#installing-a-prebuilt-release-recommended).
+1. For fresh installs (or updating from `v0.2.0-beta.8` or earlier), save your work, quit Quarry, and download the archive and its matching checksum file from the same release. Follow the [macOS install instructions](../README.md#download--install) or [Linux install instructions](LINUX_AND_OMARCHY.md#installing-a-prebuilt-release-recommended).
+2. Starting with `v0.2.0-beta.9`, packaged installs support opt-in update checks via **Quarry → Check for Updates…** (or automatic daily checks under **Quarry → Update Settings…**; fresh launches stay offline until you opt in or run a manual check):
+   - **macOS:** Sparkle 2 verifies and installs the update in-app and relaunches Quarry (prompting first if you have unsaved edits).
+   - **Linux:** Quarry displays a signed update banner with **Download** (opens the release download URL), **Release Notes**, and **Copy Update Command** (copies a SHA-256-verified shell command to run in your terminal for `.deb` or `.tar.gz` installs).
 3. Launch the installed **Quarry** from Applications on macOS or the app launcher on Linux. If launch fails, record the exact message. Leave platform security settings in place.
 4. Choose **Quarry → About Quarry → Copy Build Details**. Record the tag, OS version, CPU architecture, and whether this was a fresh install or an update.
 
