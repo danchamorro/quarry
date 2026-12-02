@@ -12,7 +12,7 @@ Quarry runs natively on Linux (`x86_64` and `arm64`) and [Omarchy](https://omarc
 - **Native desktop integration:** Uses XDG desktop portals for file pickers, in-window application menus (`Quarry`, `File`, `Edit`, `Data`, `View`, `Window`), and Linux **AT-SPI** (`accesskit_unix`) accessibility.
 - **Live Resource HUD:** Displays real-time Linux `VmRSS` alongside per-volume free disk space and active/dormant tab counts.
 - **CoW section splice-save:** Uses Linux `FICLONE` copy-on-write reflinks when supported by the filesystem (such as Btrfs or XFS), with a bounded streaming fallback on ext4 and other filesystems.
-- **100% local-first:** Zero outbound network sockets and zero telemetry.
+- **Offline by default, zero telemetry:** Zero unsolicited outbound network calls and zero telemetry. Starting with `v0.2.0-beta.9`, packaged builds offer optional, opt-in update checks against Ed25519-signed static feeds (`https://updates.quarrycsv.com/`) via **Quarry → Check for Updates…** and **Quarry → Update Settings…**, showing a dismissible banner with **Download**, **Release Notes**, and a SHA-256-verified **Copy Update Command** tailored to `.deb` or `.tar.gz` installs.
 
 ---
 

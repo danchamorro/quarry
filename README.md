@@ -44,7 +44,7 @@ Quarry opens, searches, filters, cleans, sorts, deduplicates, joins, splices, an
 
 ## Download & Install
 
-Prebuilt releases for **macOS (Apple Silicon)** and **Linux / Ubuntu / Omarchy (`x86_64` & `arm64`)** are available on [GitHub Releases](https://github.com/danchamorro/quarry/releases) (latest: **[v0.2.0-beta.9](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9)**)—no Rust toolchain required. Save open work and quit Quarry before updating an existing installation.
+Prebuilt releases for **macOS (Apple Silicon)** and **Linux / Ubuntu / Omarchy (`x86_64` & `arm64`)** are available on [GitHub Releases](https://github.com/danchamorro/quarry/releases) (latest: **[v0.2.0-beta.9](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9)**)—no Rust toolchain required. Save open work and quit Quarry before manually updating an existing installation. Starting with `v0.2.0-beta.9`, packaged installs also include opt-in in-app updates (**Quarry → Check for Updates…** and **Quarry → Update Settings…**).
 
 ### macOS (Apple Silicon)
 
@@ -98,7 +98,7 @@ See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for GNOME Wayland and
 ## Free, Open Source, and Local-First
 
 - **Dual-licensed under [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE):** Quarry is completely free and open source. Every feature is available in source builds and official releases free of charge—no paid editions, no license keys, no paywalled features, and no Contributor License Agreement (CLA).
-- **100% local execution, zero telemetry:** Quarry makes zero network requests and collects zero telemetry. Release dependency graphs across four build targets, linked binaries, and live offline socket audits verify zero HTTP/TLS/network transport dependencies ([v1.0 Claim Ledger](docs/V1_CLAIM_LEDGER.md)).
+- **Offline by default, zero telemetry:** Quarry runs 100% locally, collects zero telemetry, and makes zero unsolicited network calls. Fresh launches make no outbound connections, and source/dev builds disable automatic checks; packaged releases offer optional, opt-in update checks (and manual **Quarry → Check for Updates…**) against Ed25519-signed static feeds at `https://updates.quarrycsv.com/` (**Quarry → Update Settings…**). Release dependency graphs across four build targets (`cargo tree -i`) verify zero HTTP/TLS transport crates in Quarry's shipping targets ([v1.0 Claim Ledger](docs/V1_CLAIM_LEDGER.md)).
 - **Audited third-party attribution:** All bundled third-party notices are checked in and verified under [`packaging/licenses/`](packaging/licenses/AUDIT.md).
 
 ---
@@ -118,6 +118,7 @@ See the [Linux & Omarchy Guide](docs/LINUX_AND_OMARCHY.md) for GNOME Wayland and
 | **Search, Query Bar & Filtering** | Inline **Query Bar** (`Cmd/Ctrl+Shift+F`, `/` Quick Filter) with SQL-like `AND` / `OR` expressions, ranges, and bounded opt-in regular expressions synced two-way with the **Filters** popover (plus CLI `quarry filter` / `quarry export --where`); overlay-aware literal **Find**, **Replace in Cell**, and **Replace All** (plus CLI `quarry search --regex`), exact arbitrary-precision decimal numeric rules, and **Export Filtered…**. |
 | **Out-of-Core Transforms** | Adaptive **300 MB** in-RAM fast path with automatic bounded out-of-core disk spilling and a persisted scratch directory (`File → Temporary Storage…`). Stable multi-column **Sort** (1–16 levels: Text, exact Number, Natural, Date / time, Character count, Word count, Shuffle, Reverse), **Find & Remove Duplicates** (selected columns or whole rows), **Clean Selected Columns** (Trim, Collapse spaces, Uppercase, Lowercase, Fill empty), **Split**, **Combine**, **Move**, **Insert**, and **Delete** rows or columns. |
 | **Multi-File & Formats** | **Split File…** (`File → Split File…`, split by row count or bookmarks with part preview, header modes, and optional footer), **Combine Files…** (exact-schema streaming append), **Join Files…** (Inner, Left, Right, Full with searchable column pickers, compound keys, preview, and partitioned multi-threaded hash-join + sort-merge skew fallback), direct read-only **`.csv.gz`** reading, and **UTF-8**, **UTF-16 LE/BE**, **Windows-1252**, and **ISO-8859-1** encodings. |
+| **In-App Updates (Opt-In)** | Offline on first launch with a one-time second-launch opt-in prompt, **Quarry → Check for Updates…**, **Quarry → Update Settings…** (stable/beta toggle), and Command Palette actions backed by Ed25519-signed static feeds (`https://updates.quarrycsv.com/`): native **Sparkle 2** upgrades on macOS (EdDSA + Developer ID verification and unsaved-edit relaunch protection) and a signed update banner on Linux with **Download**, **Release Notes**, persisted **Dismiss**, and SHA-256-verified **Copy Update Command** for `.deb` and `.tar.gz` installs. |
 
 > **Note:** All capabilities listed above are included in **[v0.2.0-beta.9](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9)**. See the [User Guide](docs/USER_GUIDE.md) for usage details.
 
