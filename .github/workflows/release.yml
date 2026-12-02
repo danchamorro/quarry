@@ -64,6 +64,11 @@ jobs:
             echo "error: checked-out HEAD ($HEAD_COMMIT) does not match tag $TAG ($TAG_COMMIT)" >&2
             exit 1
           fi
+          MAIN_COMMIT="$(git rev-parse --verify "refs/remotes/origin/main^{commit}")"
+          if ! git merge-base --is-ancestor "$HEAD_COMMIT" "$MAIN_COMMIT"; then
+            echo "error: release tag $TAG ($HEAD_COMMIT) is not an ancestor of main ($MAIN_COMMIT)" >&2
+            exit 1
+          fi
           IS_PRE=false
           if [[ "$TAG" == *-* ]]; then
             IS_PRE=true
@@ -320,10 +325,12 @@ jobs:
     steps:
       # Always execute the signer script from the trusted default branch (`main`), never
       # from an arbitrary release tag, so tag contents cannot execute with signing secrets.
+      # Full history (`fetch-depth: 0`) lets us verify that the release tag and attested
+      # build commits are ancestors of `main`.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
       - name: Check update feed signing and Cloudflare secrets
         id: feed_secrets
@@ -357,6 +364,11 @@ jobs:
             echo "error: invalid release tag '$TAG'" >&2
             exit 1
           fi
+          TAG_COMMIT="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" HEAD; then
+            echo "error: release tag '$TAG' ($TAG_COMMIT) is not an ancestor of main ($(git rev-parse HEAD))" >&2
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/release-assets" "$RUNNER_TEMP/update-feeds"
           gh release download "$TAG" \
             --pattern "Quarry-${TAG}-macos-arm64.zip" \
@@ -367,10 +379,10 @@ jobs:
             --dir "$RUNNER_TEMP/release-assets"
 
           # Read CFBundleVersion directly from Quarry.app/Contents/Info.plist inside the
-          # published macOS archive so appcast <sparkle:version> always matches the bundle.
-          BUILD_NUM="$(python3 - "$RUNNER_TEMP/release-assets/Quarry-${TAG}-macos-arm64.zip" "$TAG" <<'PY'
+          # published macOS archive and verify it matches the trusted `main` tag commit.
+          BUILD_NUM="$(python3 - "$RUNNER_TEMP/release-assets/Quarry-${TAG}-macos-arm64.zip" "$TAG" "$TAG_COMMIT" <<'PY'
           import plistlib, sys, zipfile
-          zip_path, expected_tag = sys.argv[1], sys.argv[2]
+          zip_path, expected_tag, expected_commit = sys.argv[1], sys.argv[2], sys.argv[3].lower()
           with zipfile.ZipFile(zip_path) as zf:
               plist = plistlib.loads(zf.read("Quarry.app/Contents/Info.plist"))
           if plist.get("CFBundleIdentifier") != "io.github.danchamorro.quarry":
@@ -378,6 +390,11 @@ jobs:
           rel_tag = plist.get("QuarryReleaseTag")
           if rel_tag != expected_tag:
               raise SystemExit(f"QuarryReleaseTag mismatch: {rel_tag!r} != {expected_tag!r}")
+          rel_rev = str(plist.get("QuarryGitRevision", "")).strip().lower()
+          if rel_rev != expected_commit:
+              raise SystemExit(f"QuarryGitRevision mismatch: {rel_rev!r} != {expected_commit!r}")
+          if plist.get("QuarrySourceStatus") != "clean":
+              raise SystemExit(f"unexpected QuarrySourceStatus: {plist.get('QuarrySourceStatus')!r}")
           build = str(plist.get("CFBundleVersion", "")).strip()
           if not build.isdigit() or int(build) <= 0:
               raise SystemExit(f"invalid CFBundleVersion: {build!r}")
@@ -395,30 +412,44 @@ jobs:
             gh attestation verify "$file" \
               --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-digest "$TAG_COMMIT" \
+              --signer-digest "$TAG_COMMIT" \
               --deny-self-hosted-runners \
               --format json | python3 -c '
           import json, sys
           items = json.load(sys.stdin)
-          expected_name, tag, expected_sha = sys.argv[1], sys.argv[2], sys.argv[3].lower()
+          expected_name, tag, expected_sha, tag_commit = (
+              sys.argv[1],
+              sys.argv[2],
+              sys.argv[3].lower(),
+              sys.argv[4].lower(),
+          )
           allowed_refs = {f"refs/tags/{tag}", "refs/heads/main"}
           matched = False
           for item in items:
               vr = item.get("verificationResult", {})
               cert = vr.get("signature", {}).get("certificate", {})
               ref = cert.get("sourceRepositoryRef") or ""
+              source_digest = str(cert.get("sourceRepositoryDigest") or "").lower()
+              signer_digest = str(cert.get("buildSignerDigest") or "").lower()
               subjects = vr.get("statement", {}).get("subject", [])
-              if ref in allowed_refs and any(
-                  s.get("name") == expected_name
-                  and str((s.get("digest") or {}).get("sha256", "")).lower() == expected_sha
-                  for s in subjects
+              if (
+                  ref in allowed_refs
+                  and source_digest == tag_commit
+                  and signer_digest == tag_commit
+                  and any(
+                      s.get("name") == expected_name
+                      and str((s.get("digest") or {}).get("sha256", "")).lower() == expected_sha
+                      for s in subjects
+                  )
               ):
                   matched = True
                   break
           if not matched:
               raise SystemExit(
-                  f"attestation for {expected_name} ({expected_sha}) did not match subject name, digest, and allowed ref {sorted(allowed_refs)}"
+                  f"attestation for {expected_name} ({expected_sha}) did not match trusted main commit ({tag_commit}), subject name, and digest"
               )
-          ' "$expected_name" "$TAG" "$sha" || return 1
+          ' "$expected_name" "$TAG" "$sha" "$TAG_COMMIT" || return 1
             printf '%s\n' "$sha"
           }
           SHA_X86_DEB="$(verify_and_hash "$RUNNER_TEMP/release-assets/Quarry-${TAG}-linux-x86_64.deb")"
