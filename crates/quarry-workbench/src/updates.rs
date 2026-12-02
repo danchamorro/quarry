@@ -967,7 +967,7 @@ impl AvailableUpdate {
                     .filter(|s| is_valid_sha256(s))?;
                 let file = format!("Quarry-{tag}-linux-{arch}.deb");
                 Some(format!(
-                    "printf '%s  %s\\n' '{sha}' '{file}' | sha256sum -c - && sudo apt-get install ./{file}"
+                    "sudo sh -eu -c 'd=$(mktemp -d /tmp/quarry-update.XXXXXX); trap \"rm -rf -- \\\"\\$d\\\"\" EXIT; chmod 0755 \"$d\" && install -m 0644 -- \"$1\" \"$d/$1\" && printf \"%s  %s\\n\" \"$2\" \"$d/$1\" | sha256sum -c - && apt-get install \"$d/$1\"' _ '{file}' '{sha}'"
                 ))
             }
             InstallMethod::LinuxArchPackage => Some("yay -Syu quarry-bin".to_string()),
@@ -976,16 +976,18 @@ impl AvailableUpdate {
                     .primary_asset_sha256(ctx)
                     .filter(|s| is_valid_sha256(s))?;
                 let file = format!("Quarry-{tag}-linux-{arch}.tar.gz");
-                let install_cmd = match ctx.install_prefix.as_deref() {
+                let dir_name = format!("Quarry-{tag}-linux-{arch}");
+                match ctx.install_prefix.as_deref() {
                     Some(prefix) => {
                         let quoted = posix_shell_quote_path(prefix)?;
-                        format!("./install.sh --prefix {quoted}")
+                        Some(format!(
+                            "sh -eu -c 'd=$(mktemp -d /tmp/quarry-update.XXXXXX); trap \"rm -rf -- \\\"\\$d\\\"\" EXIT; cp -- \"$1\" \"$d/$1\" && printf \"%s  %s\\n\" \"$2\" \"$d/$1\" | sha256sum -c - && tar -xzf \"$d/$1\" -C \"$d\" && \"$d/$3/install.sh\" --prefix \"$4\"' _ '{file}' '{sha}' '{dir_name}' {quoted}"
+                        ))
                     }
-                    None => "./install.sh".to_string(),
-                };
-                Some(format!(
-                    "printf '%s  %s\\n' '{sha}' '{file}' | sha256sum -c - && tar -xzf {file} && cd Quarry-{tag}-linux-{arch} && {install_cmd}"
-                ))
+                    None => Some(format!(
+                        "sh -eu -c 'd=$(mktemp -d /tmp/quarry-update.XXXXXX); trap \"rm -rf -- \\\"\\$d\\\"\" EXIT; cp -- \"$1\" \"$d/$1\" && printf \"%s  %s\\n\" \"$2\" \"$d/$1\" | sha256sum -c - && tar -xzf \"$d/$1\" -C \"$d\" && \"$d/$3/install.sh\"' _ '{file}' '{sha}' '{dir_name}'"
+                    )),
+                }
             }
             _ => None,
         }
@@ -1926,15 +1928,15 @@ mod tests {
         let avail = select_available_update(&manifest, &custom_ctx.current_version, true).unwrap();
         let default_cmd = avail.recommended_command(&ctx).unwrap();
         assert!(
-            default_cmd.ends_with("&& ./install.sh"),
+            default_cmd
+                .contains("\"$d/$3/install.sh\"' _ 'Quarry-v0.2.0-beta.9-linux-arm64.tar.gz'")
+                && !default_cmd.contains("--prefix"),
             "cmd={default_cmd}"
         );
         let custom_cmd = avail.recommended_command(&custom_ctx).unwrap();
         assert!(
-            custom_cmd.ends_with(&format!(
-                "&& ./install.sh --prefix '{}'",
-                custom_prefix.display()
-            )),
+            custom_cmd.contains("--prefix \"$4\"")
+                && custom_cmd.ends_with(&format!(" '{}'", custom_prefix.display())),
             "cmd={custom_cmd}"
         );
     }

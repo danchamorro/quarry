@@ -9606,7 +9606,7 @@ async fn in_app_updates_banner_renders_hides_in_focus_mode_and_persists_dismissa
         assert_eq!(
             clip,
             format!(
-                "printf '%s  %s\\n' '{}' 'Quarry-v0.2.0-beta.9-linux-arm64.deb' | sha256sum -c - && sudo apt-get install ./Quarry-v0.2.0-beta.9-linux-arm64.deb",
+                "sudo sh -eu -c 'd=$(mktemp -d /tmp/quarry-update.XXXXXX); trap \"rm -rf -- \\\"\\$d\\\"\" EXIT; chmod 0755 \"$d\" && install -m 0644 -- \"$1\" \"$d/$1\" && printf \"%s  %s\\n\" \"$2\" \"$d/$1\" | sha256sum -c - && apt-get install \"$d/$1\"' _ 'Quarry-v0.2.0-beta.9-linux-arm64.deb' '{}'",
                 "a".repeat(64)
             )
         );
