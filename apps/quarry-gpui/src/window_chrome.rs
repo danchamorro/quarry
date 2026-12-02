@@ -6,12 +6,16 @@ use std::rc::Rc;
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
-    ParentElement, Render, Role, StatefulInteractiveElement, Styled, Window, WindowControlArea,
+    ParentElement, Render, Styled, Window, WindowControlArea,
     component::{
-        ActiveTheme, Icon, IconName, InteractiveElementExt as _, Sizable, menu::AppMenuBar,
+        ActiveTheme, Icon, IconName, InteractiveElementExt as _, Sizable,
+        button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants},
+        menu::AppMenuBar,
         window_corner_radii,
     },
-    div, prelude::FluentBuilder as _, px, rgb,
+    div,
+    prelude::FluentBuilder as _,
+    px, rgb, transparent_black,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -135,40 +139,31 @@ fn render_window_control_button(
     on_close_window: Option<CloseWindowCallback>,
     cx: &App,
 ) -> AnyElement {
-    let hover_fg = if kind.is_close() {
-        cx.theme().danger_foreground
+    let (hover_bg, active_bg) = if kind.is_close() {
+        (
+            cx.theme().danger.opacity(0.22),
+            cx.theme().danger.opacity(0.34),
+        )
     } else {
-        cx.theme().secondary_foreground
-    };
-    let hover_bg = if kind.is_close() {
-        cx.theme().danger
-    } else {
-        cx.theme().secondary_hover
-    };
-    let active_bg = if kind.is_close() {
-        cx.theme().danger_active
-    } else {
-        cx.theme().secondary_active
+        (cx.theme().secondary_hover, cx.theme().secondary_active)
     };
 
-    div()
-        .id(kind.id())
-        .role(Role::Button)
-        .aria_label(kind.aria_label())
-        .flex()
+    let variant = ButtonCustomVariant::new(cx)
+        .color(transparent_black())
+        .foreground(cx.theme().foreground)
+        .hover(hover_bg)
+        .active(active_bg);
+
+    Button::new(kind.id())
+        .custom(variant)
+        .small()
+        .compact()
+        .rounded(ButtonRounded::None)
+        .icon(Icon::new(kind.icon()).small())
+        .accessibility_label(kind.aria_label())
+        .tooltip(kind.aria_label())
         .w(px(WINDOW_CONTROL_WIDTH_PX))
         .h_full()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .text_color(cx.theme().foreground)
-        .hover(|style| style.bg(hover_bg).text_color(hover_fg))
-        .active(|style| style.bg(active_bg).text_color(hover_fg))
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            // Prevent window-move drag from starting when pressing a window control button.
-            window.prevent_default();
-            cx.stop_propagation();
-        })
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             match kind {
@@ -183,7 +178,6 @@ fn render_window_control_button(
                 }
             }
         })
-        .child(Icon::new(kind.icon()).small())
         .into_any_element()
 }
 
@@ -226,7 +220,6 @@ pub(crate) fn render_linux_top_bar_with_policy(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-
     if !policy.client_decorated {
         return div()
             .id("linux-menu-bar")
@@ -251,7 +244,12 @@ pub(crate) fn render_linux_top_bar_with_policy(
         .flex()
         .items_center()
         .flex_shrink_0()
-        .h_full();
+        .h_full()
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            // Prevent window-move drag from starting when pressing a window control button.
+            window.prevent_default();
+            cx.stop_propagation();
+        });
     if policy.show_minimize {
         controls = controls.child(render_window_control_button(
             WindowControlKind::Minimize,
@@ -467,8 +465,11 @@ mod tests {
         impl Render for CsdHarness {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let close_calls = Arc::clone(&self.close_calls);
-                div().size_full().flex().flex_col().child(
-                    render_linux_top_bar_with_policy(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(render_linux_top_bar_with_policy(
                         self.policy,
                         self.menu_bar.clone(),
                         "ubuntu.csv * · Quarry".to_owned(),
@@ -478,8 +479,7 @@ mod tests {
                         },
                         window,
                         cx,
-                    ),
-                )
+                    ))
             }
         }
 
@@ -517,5 +517,111 @@ mod tests {
         vcx.run_until_parked();
 
         assert_eq!(close_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui_kit::test]
+    fn client_close_button_is_keyboard_focusable_and_activates_on_enter(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::FocusHandle;
+        use gpui_kit::component::Root;
+        use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, VisualTestContext, size};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn press_key(vcx: &mut VisualTestContext, key: &'static str) {
+            let keystroke = Keystroke::parse(key).expect("valid test keystroke");
+            vcx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            vcx.simulate_event(KeyUpEvent { keystroke });
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+
+        struct CsdKeyboardHarness {
+            focus_handle: FocusHandle,
+            menu_bar: Entity<AppMenuBar>,
+            policy: LinuxChromePolicy,
+            close_calls: Arc<AtomicUsize>,
+        }
+
+        impl Render for CsdKeyboardHarness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let close_calls = Arc::clone(&self.close_calls);
+                div()
+                    .id("csd-keyboard-harness")
+                    .track_focus(&self.focus_handle)
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(render_linux_top_bar_with_policy(
+                        self.policy,
+                        self.menu_bar.clone(),
+                        "ubuntu.csv * · Quarry".to_owned(),
+                        0x202020,
+                        move |_, _| {
+                            close_calls.fetch_add(1, Ordering::SeqCst);
+                        },
+                        window,
+                        cx,
+                    ))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let close_calls = Arc::new(AtomicUsize::new(0));
+        // Only Close enabled so Tab lands deterministically on the Close window control button.
+        let policy = linux_chrome_policy(
+            Decorations::Client {
+                tiling: Tiling::default(),
+            },
+            WindowControls {
+                maximize: false,
+                minimize: false,
+                fullscreen: false,
+                window_menu: false,
+            },
+            false,
+        );
+        let calls_for_view = Arc::clone(&close_calls);
+        let mut harness_focus = None;
+        let (_root, vcx) = cx.add_window_view(|window, cx| {
+            let focus_handle = cx.focus_handle();
+            harness_focus = Some(focus_handle.clone());
+            let calls = Arc::clone(&calls_for_view);
+            let harness = cx.new(|cx| CsdKeyboardHarness {
+                focus_handle,
+                menu_bar: AppMenuBar::new(cx),
+                policy,
+                close_calls: calls,
+            });
+            Root::new(harness, window, cx)
+        });
+        let harness_focus = harness_focus.expect("harness focus handle");
+        vcx.simulate_resize(size(px(900.), px(600.)));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.activate_window();
+            harness_focus.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+
+        press_key(vcx, "tab");
+        vcx.update(|window, cx| {
+            assert!(
+                window.focused(cx).is_some() && !harness_focus.is_focused(window),
+                "Tab should move focus to the CSD Close window control button"
+            );
+        });
+        press_key(vcx, "enter");
+        assert_eq!(close_calls.load(Ordering::SeqCst), 1);
+
+        press_key(vcx, "space");
+        assert_eq!(close_calls.load(Ordering::SeqCst), 2);
     }
 }

@@ -60,14 +60,14 @@ The Linux release workflow also builds native `.deb` packages (`Quarry-<tag>-lin
 sudo apt-get install -y ./Quarry-<tag>-linux-<arch>.deb
 
 # Remove cleanly (keeping ~/.config/quarry):
-sudo apt-get remove quarry
+sudo apt-get remove quarry-editor
 ```
 
 To build a `.deb` package locally on Ubuntu or Debian from source:
 
 ```bash
 ./scripts/linux-app.sh deb
-sudo apt-get install -y ./target/package/linux-*/quarry_*.deb
+sudo apt-get install -y ./target/package/linux-*/quarry-editor_*.deb
 ```
 
 ---
