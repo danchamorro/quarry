@@ -73,7 +73,7 @@ awk -v file="$DEB" 'substr($0, 67) == file' "SHA256SUMS-linux-${ARCH}.txt" | sha
   sudo apt-get install -y "./${DEB}"
 ```
 
-Remove cleanly at any time (keeping `~/.config/quarry`) with `sudo apt-get remove quarry-editor`.
+Remove cleanly at any time (keeping `~/.config/quarry`) with `sudo apt-get remove quarry-editor`. If you previously installed an earlier `.tar.gz` bundle into `~/.local`, run `"${XDG_DATA_HOME:-$HOME/.local/share}/doc/quarry/uninstall.sh"` first so `~/.local/bin` and `~/.local/share/applications` do not shadow the `.deb` package.
 
 **Universal Linux & Omarchy (`.tar.gz` user install):**
 

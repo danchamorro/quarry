@@ -53,7 +53,9 @@ sudo /usr/local/share/doc/quarry/uninstall.sh
 
 ### Debian & Ubuntu `.deb` Packages
 
-Official Linux releases starting with [v0.2.0-beta.8](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8) ship native `.deb` packages (`Quarry-v0.2.0-beta.8-linux-x86_64.deb` and `Quarry-v0.2.0-beta.8-linux-arm64.deb`) under package name `quarry-editor`, declaring all required runtime dependencies—including `libxkbcommon-x11-0`, Wayland, Vulkan, Fontconfig, FreeType, and XCB—so `apt` resolves them automatically with no manual `ldd` step:
+Official Linux releases starting with [v0.2.0-beta.8](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.8) ship native `.deb` packages (`Quarry-v0.2.0-beta.8-linux-x86_64.deb` and `Quarry-v0.2.0-beta.8-linux-arm64.deb`) under package name `quarry-editor`, declaring all required runtime dependencies—including `libxkbcommon-x11-0`, Wayland, Vulkan, Fontconfig, FreeType, and XCB—so `apt` resolves them automatically with no manual `ldd` step.
+
+Download the `.deb` package and its matching `SHA256SUMS-linux-*.txt` file into the same directory, then verify and install from that directory (if you previously installed an earlier `.tar.gz` bundle into `~/.local`, run `"${XDG_DATA_HOME:-$HOME/.local/share}/doc/quarry/uninstall.sh"` first so user-level files do not shadow the `.deb` package):
 
 ```bash
 # Verify and install a downloaded .deb package (set ARCH and TAG to match the downloaded file):
