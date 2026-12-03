@@ -6,7 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
-use crate::source_stamp::{FileIdentity, open_regular_file};
+use crate::source_stamp::FileIdentity;
+#[cfg(not(unix))]
+use crate::source_stamp::open_regular_file;
 use crate::unicode_nfc::normalize_nfc;
 use crate::{CaseSensitivity, QuarryError, SourceStamp};
 
@@ -404,6 +406,7 @@ pub fn expand_combine_folder_cancellable(
             #[cfg(not(unix))]
             let entry_kind = classify_dir_entry_fallback(&entry_path);
 
+            let mut is_symlink = false;
             match entry_kind {
                 Err(error) => {
                     push_exclusion(
@@ -414,44 +417,51 @@ pub fn expand_combine_folder_cancellable(
                     );
                     continue;
                 }
-                Ok(EntryKind::Symlink) => match fs::metadata(&entry_path) {
-                    Ok(target_meta) if target_meta.is_dir() => {
-                        push_exclusion(
-                            entry_path,
-                            rel_path,
-                            CombineExclusionReason::SymlinkDirectory,
-                            CombineExclusionReason::SymlinkDirectory.label().to_owned(),
-                        );
-                        continue;
+                Ok(EntryKind::Symlink) => {
+                    is_symlink = true;
+                    #[cfg(unix)]
+                    let target_kind = classify_symlink_target_unix(dir_fd, &raw_name);
+                    #[cfg(not(unix))]
+                    let target_kind = classify_symlink_target_fallback(&entry_path);
+                    match target_kind {
+                        Ok(EntryKind::Directory(_)) => {
+                            push_exclusion(
+                                entry_path,
+                                rel_path,
+                                CombineExclusionReason::SymlinkDirectory,
+                                CombineExclusionReason::SymlinkDirectory.label().to_owned(),
+                            );
+                            continue;
+                        }
+                        Ok(EntryKind::RegularFile) => {}
+                        Ok(_) => {
+                            push_exclusion(
+                                entry_path,
+                                rel_path,
+                                CombineExclusionReason::NotRegularFile,
+                                CombineExclusionReason::NotRegularFile.label().to_owned(),
+                            );
+                            continue;
+                        }
+                        Err(error) => {
+                            // Symlink loops (ELOOP) or dangling directory links must never abort
+                            // traversal of sibling files or recurse infinitely.
+                            let is_loop = is_symlink_loop(&error);
+                            let reason = if is_loop {
+                                CombineExclusionReason::SymlinkDirectory
+                            } else {
+                                CombineExclusionReason::NotRegularFile
+                            };
+                            let detail = if is_loop {
+                                "excluded: symlink loop".to_owned()
+                            } else {
+                                format!("excluded: broken symlink ({error})")
+                            };
+                            push_exclusion(entry_path, rel_path, reason, detail);
+                            continue;
+                        }
                     }
-                    Ok(target_meta) if target_meta.is_file() => {}
-                    Ok(_) => {
-                        push_exclusion(
-                            entry_path,
-                            rel_path,
-                            CombineExclusionReason::NotRegularFile,
-                            CombineExclusionReason::NotRegularFile.label().to_owned(),
-                        );
-                        continue;
-                    }
-                    Err(error) => {
-                        // Symlink loops (ELOOP) or dangling directory links must never abort
-                        // traversal of sibling files or recurse infinitely.
-                        let is_loop = is_symlink_loop(&error);
-                        let reason = if is_loop {
-                            CombineExclusionReason::SymlinkDirectory
-                        } else {
-                            CombineExclusionReason::NotRegularFile
-                        };
-                        let detail = if is_loop {
-                            "excluded: symlink loop".to_owned()
-                        } else {
-                            format!("excluded: broken symlink ({error})")
-                        };
-                        push_exclusion(entry_path, rel_path, reason, detail);
-                        continue;
-                    }
-                },
+                }
                 Ok(EntryKind::Directory(dir_id)) => {
                     if depth < options.max_depth {
                         let mut child_components = rel_components.clone();
@@ -525,16 +535,56 @@ pub fn expand_combine_folder_cancellable(
                 continue;
             }
 
-            let canonical =
+            // Open nonblocking (`O_NONBLOCK` + `fstat`) relative to the verified directory fd on
+            // Unix so neither a concurrent FIFO swap nor a swapped ancestor directory can redirect
+            // the open outside the verified tree.
+            #[cfg(unix)]
+            let mut file = match open_regular_file_at(dir_fd, &raw_name) {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                    push_exclusion(
+                        entry_path,
+                        rel_path,
+                        CombineExclusionReason::NotRegularFile,
+                        CombineExclusionReason::NotRegularFile.label().to_owned(),
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    return Err(QuarryError::CombineFile {
+                        path: entry_path,
+                        record: None,
+                        reason: error.to_string(),
+                    });
+                }
+            };
+            #[cfg(unix)]
+            let stamp = SourceStamp::from_file(&file)?;
+            #[cfg(unix)]
+            let identity = stamp.file_identity();
+            #[cfg(unix)]
+            let canonical = resolve_verified_entry_path_unix(
+                &canonical_root,
+                root_id,
+                &rel_components,
+                expected_dir_id,
+                &entry_path,
+                is_symlink,
+                identity,
+            )?;
+
+            #[cfg(not(unix))]
+            let canonical = {
+                let _ = is_symlink;
                 entry_path
                     .canonicalize()
                     .map_err(|error| QuarryError::CombineFile {
                         path: entry_path.clone(),
                         record: None,
                         reason: format!("Could not resolve file path: {error}"),
-                    })?;
-
-            // Open nonblocking (`O_NONBLOCK` + `fstat`) so a concurrent FIFO swap never hangs.
+                    })?
+            };
+            #[cfg(not(unix))]
             let mut file = match open_regular_file(&canonical) {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
@@ -554,6 +604,11 @@ pub fn expand_combine_folder_cancellable(
                     });
                 }
             };
+            #[cfg(not(unix))]
+            let stamp = SourceStamp::from_file(&file)?;
+            #[cfg(not(unix))]
+            let identity = stamp.file_identity();
+
             // Check both the matched entry path and resolved canonical target path so a symlink
             // like `link.csv -> real.csv.gz` is excluded consistently during expansion.
             let compressed_entry =
@@ -586,9 +641,6 @@ pub fn expand_combine_folder_cancellable(
                 );
                 continue;
             }
-
-            let stamp = SourceStamp::from_file(&file)?;
-            let identity = stamp.file_identity();
 
             if dest_canonical.as_ref().is_some_and(|d| d == &canonical)
                 || dest_identity
@@ -929,6 +981,111 @@ fn classify_dir_entry_unix(
     })
 }
 
+#[cfg(unix)]
+fn classify_symlink_target_unix(
+    dir_fd: rustix::fd::BorrowedFd<'_>,
+    raw_name: &OsString,
+) -> Result<EntryKind, std::io::Error> {
+    use rustix::fs::{AtFlags, FileType, statat};
+    let stat =
+        statat(dir_fd, raw_name.as_os_str(), AtFlags::empty()).map_err(std::io::Error::from)?;
+    Ok(match FileType::from_raw_mode(stat.st_mode) {
+        FileType::Directory => EntryKind::Directory(None),
+        FileType::RegularFile => EntryKind::RegularFile,
+        _ => EntryKind::Other,
+    })
+}
+
+#[cfg(unix)]
+fn open_regular_file_at(
+    dir_fd: rustix::fd::BorrowedFd<'_>,
+    raw_name: &OsString,
+) -> std::io::Result<fs::File> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let fd = openat(
+        dir_fd,
+        raw_name.as_os_str(),
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(std::io::Error::from)?;
+    let file = fs::File::from(fd);
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn resolve_verified_entry_path_unix(
+    canonical_root: &Path,
+    root_id: Option<DirId>,
+    rel_components: &[OsString],
+    expected_dir_id: Option<DirId>,
+    entry_path: &Path,
+    is_symlink: bool,
+    opened_identity: Option<FileIdentity>,
+) -> Result<PathBuf, QuarryError> {
+    use rustix::fs::{Mode, OFlags, fstat, open};
+    let changed_err = || {
+        QuarryError::CombineFile {
+        path: entry_path.to_path_buf(),
+        record: None,
+        reason: "Folder structure changed during expansion (a directory or ancestor was replaced). Retry folder expansion.".to_owned(),
+    }
+    };
+    if canonical_root.canonicalize().ok().as_deref() != Some(canonical_root) {
+        return Err(changed_err());
+    }
+    let fresh_root = open(
+        canonical_root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| changed_err())?;
+    let root_stat = fstat(&fresh_root).map_err(|_| changed_err())?;
+    #[allow(clippy::unnecessary_cast)]
+    let fresh_root_id = (root_stat.st_dev as u64, root_stat.st_ino as u64);
+    if let Some(expected_root) = root_id
+        && fresh_root_id != expected_root
+    {
+        return Err(changed_err());
+    }
+    if !rel_components.is_empty() {
+        open_verified_dir_fd(&fresh_root, rel_components, expected_dir_id)
+            .map_err(|_| changed_err())?;
+    }
+    let canonical = entry_path
+        .canonicalize()
+        .map_err(|error| QuarryError::CombineFile {
+            path: entry_path.to_path_buf(),
+            record: None,
+            reason: format!("Could not resolve file path: {error}"),
+        })?;
+    if !is_symlink && let Some(expected_dir) = expected_dir_id {
+        let parent_id = canonical.parent().and_then(|parent| {
+            use std::os::unix::fs::MetadataExt;
+            fs::symlink_metadata(parent)
+                .ok()
+                .map(|m| (m.dev(), m.ino()))
+        });
+        if parent_id != Some(expected_dir) {
+            return Err(changed_err());
+        }
+    }
+    if let Some(expected_file_id) = opened_identity {
+        let canonical_id = FileIdentity::from_path(&canonical).ok().flatten();
+        if canonical_id != Some(expected_file_id) {
+            return Err(changed_err());
+        }
+    }
+    Ok(canonical)
+}
+
 #[cfg(not(unix))]
 fn classify_dir_entry_fallback(entry_path: &Path) -> Result<EntryKind, std::io::Error> {
     let sym_meta = fs::symlink_metadata(entry_path)?;
@@ -937,6 +1094,18 @@ fn classify_dir_entry_fallback(entry_path: &Path) -> Result<EntryKind, std::io::
     } else if sym_meta.is_dir() {
         EntryKind::Directory(dir_identity(entry_path))
     } else if sym_meta.is_file() {
+        EntryKind::RegularFile
+    } else {
+        EntryKind::Other
+    })
+}
+
+#[cfg(not(unix))]
+fn classify_symlink_target_fallback(entry_path: &Path) -> Result<EntryKind, std::io::Error> {
+    let target_meta = fs::metadata(entry_path)?;
+    Ok(if target_meta.is_dir() {
+        EntryKind::Directory(None)
+    } else if target_meta.is_file() {
         EntryKind::RegularFile
     } else {
         EntryKind::Other
@@ -1386,5 +1555,47 @@ mod tests {
         assert!(report.exclusions.iter().any(|e| {
             e.relative_path == "alias.csv" && e.reason == CombineExclusionReason::Compressed
         }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_verified_entry_path_rejects_root_replaced_by_symlink() {
+        use std::os::unix::fs::symlink;
+        let base = tempdir().unwrap();
+        let root = base.path().join("root");
+        let outside = base.path().join("outside");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(root.join("a.csv"), "id\n1\n").unwrap();
+        fs::write(outside.join("a.csv"), "id\n999\n").unwrap();
+
+        let canonical_root = root.canonicalize().unwrap();
+        let (root_fd, root_id) = open_root_dir_fd(&canonical_root).unwrap();
+        let raw_name = OsString::from("a.csv");
+        let entry_path = canonical_root.join(&raw_name);
+
+        // Simulate attacker renaming `root` and replacing it with a symlink to `outside`
+        // after `root_fd` was opened.
+        let moved = base.path().join("root_old");
+        fs::rename(&canonical_root, &moved).unwrap();
+        symlink(&outside, &canonical_root).unwrap();
+
+        let file = open_regular_file_at(rustix::fd::AsFd::as_fd(&root_fd), &raw_name).unwrap();
+        let identity = SourceStamp::from_file(&file).unwrap().file_identity();
+        let err = resolve_verified_entry_path_unix(
+            &canonical_root,
+            root_id,
+            &[],
+            root_id,
+            &entry_path,
+            false,
+            identity,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Folder structure changed during expansion"),
+            "expected changed-ancestor rejection, got: {err}"
+        );
     }
 }
