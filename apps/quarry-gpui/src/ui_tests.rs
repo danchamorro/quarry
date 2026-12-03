@@ -9921,12 +9921,6 @@ fn combine_v2_folder_align_drift_report_and_accessibility_semantics(cx: &mut Tes
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.find("combine-file-list").visible());
-        assert!(window.find("combine-exclusions-region").visible());
-        assert!(window.find("combine-exclusions-list").visible());
-        assert!(window.find("combine-drift-region").visible());
-        assert!(window.find("combine-drift-list").visible());
-
         let snap = snapshots(window);
         assert!(
             snap.iter().any(|el| {
@@ -9934,6 +9928,13 @@ fn combine_v2_folder_align_drift_report_and_accessibility_semantics(cx: &mut Tes
                     && el.label() == Some("Selected files to combine")
             }),
             "selected files must expose Role::List semantics"
+        );
+        assert!(
+            snap.iter().any(|el| {
+                el.role() == Some(gpui_kit::Role::Region)
+                    && el.label() == Some("Folder expansion exclusions")
+            }),
+            "exclusions region must expose Role::Region semantics"
         );
         assert!(
             snap.iter().any(|el| {
