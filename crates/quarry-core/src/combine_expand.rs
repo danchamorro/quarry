@@ -585,7 +585,21 @@ fn strip_compressed_extension(name: &str) -> Option<&str> {
 }
 
 fn is_symlink_loop(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::FilesystemLoop
+    #[cfg(target_os = "macos")]
+    const ELOOP: i32 = 62;
+    #[cfg(target_os = "linux")]
+    const ELOOP: i32 = 40;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        error.raw_os_error() == Some(ELOOP)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        error
+            .to_string()
+            .to_ascii_lowercase()
+            .contains("symbolic link")
+    }
 }
 
 #[cfg(unix)]
