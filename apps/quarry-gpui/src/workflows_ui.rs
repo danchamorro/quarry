@@ -20,8 +20,9 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use quarry_core::{CombineSchemaMode, Encoding, HeaderMatchMode, HeaderMode, JoinMode, JoinSource};
 use quarry_workbench::{
-    ADAPTIVE_MEMORY_BUDGET_BYTES, DelimiterMode, JoinSideSource, MAX_CONFIGURABLE_AUTO_DISABLE_MB,
-    ThemeAppearance, ThemePreference, WindowId, format_bytes, format_decimal_mb,
+    ADAPTIVE_MEMORY_BUDGET_BYTES, DelimiterMode, JoinAnalysisPreview, JoinEarlyPreview,
+    JoinPreviewCell, JoinSideSource, MAX_CONFIGURABLE_AUTO_DISABLE_MB, ThemeAppearance,
+    ThemePreference, WindowId, format_bytes, format_decimal_mb,
 };
 
 use crate::menus::encoding_from_label;
@@ -1377,6 +1378,8 @@ struct JoinColumnPickers {
 
 struct JoinDialogState {
     sides: [JoinColumnPickers; 2],
+    preview_col_page: usize,
+    preview_table_scroll: ScrollHandle,
     _observer: Subscription,
 }
 
@@ -1388,6 +1391,7 @@ impl JoinDialogState {
         cx: &mut Context<Self>,
     ) {
         let keys = controller.read(cx).join().keys.clone();
+        let mut columns_changed = false;
         for (side, pickers) in self.sides.iter_mut().enumerate() {
             let columns = controller.read(cx).join().headers[side]
                 .as_ref()
@@ -1395,6 +1399,7 @@ impl JoinDialogState {
             if columns != pickers.columns {
                 pickers.columns = columns.to_vec();
                 pickers.rows.clear();
+                columns_changed = true;
             }
             pickers.rows.truncate(keys.len());
             for (row, pair) in keys.iter().enumerate() {
@@ -1435,7 +1440,548 @@ impl JoinDialogState {
                 pickers.rows.push((select, subscription));
             }
         }
+        if columns_changed {
+            self.preview_col_page = 0;
+            self.preview_table_scroll.set_offset(point(px(0.), px(0.)));
+        } else {
+            let included_cols = controller
+                .read(cx)
+                .join()
+                .output_columns
+                .iter()
+                .filter(|col| col.included)
+                .count();
+            let max_page = included_cols
+                .div_ceil(JOIN_PREVIEW_COL_PAGE_SIZE)
+                .saturating_sub(1);
+            if self.preview_col_page > max_page {
+                self.preview_col_page = max_page;
+                self.preview_table_scroll.set_offset(point(px(0.), px(0.)));
+            }
+        }
     }
+}
+
+const JOIN_PREVIEW_COL_PAGE_SIZE: usize = 64;
+
+fn format_join_ui_count(n: u64) -> String {
+    let digits = n.to_string();
+    let len = digits.len();
+    if len <= 3 {
+        return digits;
+    }
+    let mut out = String::with_capacity(len + (len - 1) / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn render_join_preview_table(
+    scroll_id: &'static str,
+    headers: &[String],
+    rows: &[Vec<JoinPreviewCell>],
+    empty_message: &str,
+    dialog_state: Entity<JoinDialogState>,
+    cx: &App,
+) -> impl IntoElement {
+    let total_cols = headers.len();
+    let page_count = total_cols.div_ceil(JOIN_PREVIEW_COL_PAGE_SIZE).max(1);
+    let page = dialog_state.read(cx).preview_col_page.min(page_count - 1);
+    let col_start = page * JOIN_PREVIEW_COL_PAGE_SIZE;
+    let col_end = (col_start + JOIN_PREVIEW_COL_PAGE_SIZE).min(total_cols);
+    let visible_cols = col_end.saturating_sub(col_start);
+
+    let mut col_widths: Vec<f32> = Vec::with_capacity(visible_cols);
+    for (col_ix, header) in headers
+        .iter()
+        .enumerate()
+        .skip(col_start)
+        .take(visible_cols)
+    {
+        let mut max_chars = header.chars().count();
+        for row in rows {
+            if let Some(JoinPreviewCell::Value(cell)) = row.get(col_ix) {
+                max_chars = max_chars.max(cell.chars().count().min(32));
+            }
+        }
+        let width = ((max_chars as f32) * 7.5 + 24.0).clamp(96.0, 210.0);
+        col_widths.push(width);
+    }
+    let total_width: f32 = col_widths.iter().sum();
+    let wide = total_width > 660.0 || page_count > 1;
+    let header_bg = cx.theme().secondary;
+    let border_col = cx.theme().border;
+    let row_border = cx.theme().table_row_border;
+    let fg = cx.theme().foreground;
+    let muted = cx.theme().muted_foreground;
+    let mono = cx.theme().mono_font_family.clone();
+
+    let header_row = div()
+        .id((scroll_id, 0usize))
+        .flex()
+        .items_center()
+        .bg(header_bg)
+        .border_b_1()
+        .border_color(border_col)
+        .children((0..visible_cols).map(|offset| {
+            let col_ix = col_start + offset;
+            let title = headers[col_ix].clone();
+            div()
+                .id(("join-preview-hdr", col_ix))
+                .aria_label(title.clone())
+                .test_support()
+                .w(px(col_widths[offset]))
+                .flex_shrink_0()
+                .px_2()
+                .py_1()
+                .border_r_1()
+                .border_color(row_border)
+                .truncate()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg)
+                .child(title)
+        }));
+
+    let body_rows: Vec<AnyElement> = if rows.is_empty() {
+        vec![
+            div()
+                .px_2()
+                .py_2()
+                .text_size(px(11.))
+                .text_color(muted)
+                .child(empty_message.to_owned())
+                .into_any_element(),
+        ]
+    } else {
+        rows.iter()
+            .enumerate()
+            .map(|(row_ix, row)| {
+                let row_label = (0..visible_cols)
+                    .map(|offset| {
+                        let col_ix = col_start + offset;
+                        match row.get(col_ix) {
+                            Some(JoinPreviewCell::Value(val)) => {
+                                format!("{}: {val}", headers[col_ix])
+                            }
+                            Some(JoinPreviewCell::Empty) => {
+                                format!("{}: (empty)", headers[col_ix])
+                            }
+                            Some(JoinPreviewCell::Omitted) | None => {
+                                format!("{}: (omitted in preview)", headers[col_ix])
+                            }
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                div()
+                    .id((scroll_id, row_ix + 1))
+                    .role(Role::ListItem)
+                    .aria_label(format!("Row {}: {row_label}", row_ix + 1))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(row_border)
+                    .when(row_ix % 2 == 1, |el| el.bg(header_bg.opacity(0.35)))
+                    .children((0..visible_cols).map(|offset| {
+                        let col_ix = col_start + offset;
+                        let (display_text, is_muted) = match row.get(col_ix) {
+                            Some(JoinPreviewCell::Value(val)) => (val.clone(), false),
+                            Some(JoinPreviewCell::Empty) => ("—".to_owned(), true),
+                            Some(JoinPreviewCell::Omitted) | None => ("…".to_owned(), true),
+                        };
+                        div()
+                            .w(px(col_widths[offset]))
+                            .flex_shrink_0()
+                            .px_2()
+                            .py_1()
+                            .border_r_1()
+                            .border_color(row_border)
+                            .truncate()
+                            .font_family(mono.clone())
+                            .text_size(px(11.))
+                            .text_color(if is_muted { muted } else { fg })
+                            .child(display_text)
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    };
+
+    let state_prev = dialog_state.clone();
+    let state_next = dialog_state.clone();
+    let table_scroll = dialog_state.read(cx).preview_table_scroll.clone();
+    let hint_text = if page_count > 1 {
+        format!(
+            "Columns {}–{} of {} · scroll horizontally or page columns",
+            col_start + 1,
+            col_end,
+            total_cols
+        )
+    } else {
+        format!("{total_cols} output columns · scroll horizontally to inspect all columns")
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .when(wide, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(div().text_size(px(11.)).text_color(muted).child(hint_text))
+                    .when(page_count > 1, |bar| {
+                        bar.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("join-preview-cols-prev")
+                                        .label("‹ Prev cols")
+                                        .ghost()
+                                        .xsmall()
+                                        .disabled(page == 0)
+                                        .on_click(move |_, _, cx| {
+                                            state_prev.update(cx, |s, cx| {
+                                                s.preview_col_page = page.saturating_sub(1);
+                                                s.preview_table_scroll
+                                                    .set_offset(point(px(0.), px(0.)));
+                                                cx.notify();
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Button::new("join-preview-cols-next")
+                                        .label("Next cols ›")
+                                        .ghost()
+                                        .xsmall()
+                                        .disabled(page + 1 >= page_count)
+                                        .on_click(move |_, _, cx| {
+                                            state_next.update(cx, |s, cx| {
+                                                s.preview_col_page = (page + 1).min(page_count - 1);
+                                                s.preview_table_scroll
+                                                    .set_offset(point(px(0.), px(0.)));
+                                                cx.notify();
+                                            });
+                                        }),
+                                ),
+                        )
+                    }),
+            )
+        })
+        .child(
+            div()
+                .id(scroll_id)
+                .role(Role::List)
+                .aria_label("Joined sample rows")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .max_h(px(176.))
+                .overflow_scroll()
+                .track_scroll(&table_scroll)
+                .border_1()
+                .border_color(border_col)
+                .rounded(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_full()
+                        .w(px(total_width.max(320.0)))
+                        .child(header_row)
+                        .children(body_rows),
+                ),
+        )
+}
+
+fn render_join_analysis_preview(
+    preview: JoinAnalysisPreview,
+    dialog_state: Entity<JoinDialogState>,
+    cx: &App,
+) -> impl IntoElement {
+    let border_col = cx.theme().border;
+    let warn_col = cx.theme().warning;
+    let warn_fg = cx.theme().warning_foreground;
+    let muted = cx.theme().muted_foreground;
+    let fg = cx.theme().foreground;
+    let card_bg = cx.theme().secondary;
+
+    let mut headline = format!(
+        "Output: {} rows (~{}) · {} matched pairs",
+        format_join_ui_count(preview.output_rows),
+        format_bytes(preview.output_bytes),
+        format_join_ui_count(preview.matching_pairs),
+    );
+    if preview.many_to_many_groups > 0 {
+        headline.push_str(&format!(
+            " · {} many-to-many groups",
+            format_join_ui_count(preview.many_to_many_groups)
+        ));
+    }
+    let sample_caption = if preview.sample_rows.is_empty() {
+        format!(
+            "Sample output (0 rows · {} columns)",
+            preview.output_headers.len()
+        )
+    } else {
+        format!(
+            "Sample output (showing {} of {} rows · {} columns)",
+            preview.sample_rows.len(),
+            format_join_ui_count(preview.output_rows),
+            preview.output_headers.len()
+        )
+    };
+
+    div()
+        .id("join-plan-summary")
+        .role(Role::Region)
+        .aria_label("Join match summary and preview")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_2p5()
+        .border_1()
+        .border_color(if preview.zero_matches {
+            warn_col
+        } else {
+            border_col
+        })
+        .rounded(px(6.))
+        .child(
+            div()
+                .id("join-preview-headline")
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child(headline),
+                )
+                .when(preview.zero_matches, |row| {
+                    row.child(
+                        div()
+                            .id("join-zero-match-badge")
+                            .aria_label("Zero matches")
+                            .test_support()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(4.))
+                            .bg(warn_col)
+                            .text_color(warn_fg)
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Zero matches"),
+                    )
+                }),
+        )
+        .when_some(preview.zero_match_explanation, |el, explanation| {
+            el.child(
+                div()
+                    .id("join-zero-match-banner")
+                    .role(Role::Alert)
+                    .aria_label(explanation.clone())
+                    .test_support()
+                    .p_2()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(warn_col)
+                    .bg(warn_col.opacity(0.14))
+                    .text_size(px(11.5))
+                    .text_color(fg)
+                    .child(explanation),
+            )
+        })
+        .child(
+            div()
+                .id("join-match-summary-sides")
+                .role(Role::List)
+                .aria_label("Match summary by input")
+                .flex()
+                .gap_2()
+                .children(
+                    preview
+                        .sides
+                        .into_iter()
+                        .enumerate()
+                        .map(|(side_ix, side)| {
+                            let is_zero = side.input_rows > 0 && side.matching_rows == 0;
+                            let mut extra = Vec::new();
+                            if side.input_rows > 0 {
+                                extra.push(format!(
+                                    "{} unmatched",
+                                    format_join_ui_count(side.unmatched_rows)
+                                ));
+                            }
+                            if side.empty_key_rows > 0 {
+                                extra.push(format!(
+                                    "{} empty keys",
+                                    format_join_ui_count(side.empty_key_rows)
+                                ));
+                            }
+                            if side.duplicate_groups > 0 {
+                                extra.push(format!(
+                                    "{} dup groups",
+                                    format_join_ui_count(side.duplicate_groups)
+                                ));
+                            }
+                            let extra_line = extra.join(" · ");
+                            let a11y_label = format!(
+                                "{} ({}): {}{}",
+                                side.role,
+                                side.input_name,
+                                side.match_rate.summary,
+                                if extra_line.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(", {extra_line}")
+                                }
+                            );
+                            let pct_label = side.match_rate.percentage.clone();
+                            div()
+                                .id(("join-side-summary", side_ix))
+                                .role(Role::ListItem)
+                                .aria_label(a11y_label)
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .p_2()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(if is_zero { warn_col } else { border_col })
+                                .bg(card_bg.opacity(0.45))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(fg)
+                                                .child(format!(
+                                                    "{} · {}",
+                                                    side.role, side.input_name
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(("join-side-rate", side_ix))
+                                                .aria_label(pct_label)
+                                                .test_support()
+                                                .flex_shrink_0()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(if is_zero {
+                                                    cx.theme().danger
+                                                } else {
+                                                    fg
+                                                })
+                                                .child(side.match_rate.percentage),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(fg)
+                                        .child(side.match_rate.summary),
+                                )
+                                .when(!extra_line.is_empty(), |card| {
+                                    card.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(muted)
+                                            .child(extra_line),
+                                    )
+                                })
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(muted)
+                        .child(sample_caption),
+                )
+                .child(render_join_preview_table(
+                    "join-preview-table-scroll",
+                    &preview.output_headers,
+                    &preview.sample_rows,
+                    "No output rows to preview.",
+                    dialog_state,
+                    cx,
+                )),
+        )
+}
+
+fn render_join_early_preview(
+    preview: JoinEarlyPreview,
+    dialog_state: Entity<JoinDialogState>,
+    cx: &App,
+) -> impl IntoElement {
+    let empty_msg = if preview.main_sample_count == 0 && preview.additional_sample_count == 0 {
+        "No sample rows available yet. Click Preview to run full join analysis."
+    } else if preview.skipped_clipped_keys {
+        "Sample keys exceed early-preview length — click Preview to analyze all rows."
+    } else {
+        "No matching rows in the first sample rows — click Preview to analyze all rows."
+    };
+    div()
+        .id("join-early-preview")
+        .role(Role::Region)
+        .aria_label("Join early preview")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .p_2()
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(px(6.))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(cx.theme().muted_foreground)
+                .child("Early preview (sample rows only — click Preview for exact counts and match rates)"),
+        )
+        .child(render_join_preview_table(
+            "join-early-table-scroll",
+            &preview.output_headers,
+            &preview.sample_rows,
+            empty_msg,
+            dialog_state,
+            cx,
+        ))
 }
 
 pub fn open_join_dialog(
@@ -1456,6 +2002,8 @@ pub fn open_join_dialog(
         );
         let mut state = JoinDialogState {
             sides: Default::default(),
+            preview_col_page: 0,
+            preview_table_scroll: ScrollHandle::new(),
             _observer: observer,
         };
         state.sync_columns(&controller, window, cx);
@@ -1464,10 +2012,14 @@ pub fn open_join_dialog(
     let open_output_cb = std::rc::Rc::new(on_open_output);
     let on_closed = std::rc::Rc::new(on_closed);
     let controller_close = controller.clone();
+    let dialog_open = Arc::new(AtomicBool::new(true));
     let anchor = DialogAnchor::new(cx);
 
     window.open_dialog(cx, move |dialog, _, cx| {
         let on_closed = on_closed.clone();
+        let dialog_open_body = dialog_open.clone();
+        let dialog_open_dest = dialog_open.clone();
+        let dialog_open_close = dialog_open.clone();
         let state = state.clone();
         let c_body = controller.clone();
         let c_footer = controller.clone();
@@ -1498,7 +2050,7 @@ pub fn open_join_dialog(
 
         dialog
             .title("Join Files")
-            .w(px(720.))
+            .w(px(760.))
             .overlay_closable(false)
             .close_button(true)
             .keyboard(true)
@@ -1529,26 +2081,13 @@ pub fn open_join_dialog(
                 let needs_layout = wf.needs_layout_confirmation();
                 let ack_expansion = wf.acknowledge_expansion;
                 let ack_layout = wf.acknowledge_layout;
-                let plan_stats = wf.plan.as_ref().map(|plan| {
-                    let a = plan.analysis();
-                    (
-                        format!(
-                            "Output: {} rows (~{}) · Matched: {} main / {} additional · Unmatched: {} / {} · Many-to-many groups: {}",
-                            a.output_rows,
-                            format_bytes(a.output_bytes),
-                            a.matching_rows[0],
-                            a.matching_rows[1],
-                            a.unmatched_rows[0],
-                            a.unmatched_rows[1],
-                            a.many_to_many_groups
-                        ),
-                        a.preview
-                            .iter()
-                            .take(4)
-                            .map(|row| row.join(" | "))
-                            .collect::<Vec<_>>(),
-                    )
-                });
+                let analysis_preview = wf.analysis_preview();
+                let early_preview = if analysis_preview.is_none() {
+                    wf.early_preview()
+                } else {
+                    None
+                };
+                let dialog_open_browse = dialog_open_body.clone();
                 let dest_label = wf
                     .destination
                     .as_ref()
@@ -1572,154 +2111,184 @@ pub fn open_join_dialog(
 
                 let body = div()
                     .id("join-dialog-scroll")
+                    .test_support()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .max_h(px(440.))
+                    .gap_2p5()
+                    .max_h(px(500.))
                     .overflow_y_scroll()
-                    // Side pickers (Main & Additional)
-                    .children([0usize, 1usize].into_iter().map(|side| {
-                        let c_browse = c_body.clone();
-                        let c_clear = c_body.clone();
-                        let c_unique = c_body.clone();
-                        let title = if side == 0 { "Main input" } else { "Additional input" };
-                        let tabs_for_side = open_tabs.clone();
+                    // Side pickers (Main & Additional side-by-side so bottom preview stays visible)
+                    .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap_1()
-                            .p_2()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .rounded(px(4.))
-                            .child(
+                            .gap_2()
+                            .children([0usize, 1usize].into_iter().map(|side| {
+                                let c_browse = c_body.clone();
+                                let c_clear = c_body.clone();
+                                let c_unique = c_body.clone();
+                                let dialog_open_side = dialog_open_browse.clone();
+                                let title = if side == 0 {
+                                    "Main input"
+                                } else {
+                                    "Additional input"
+                                };
+                                let tabs_for_side = open_tabs.clone();
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .items_center()
-                                    .gap_2()
+                                    .flex_col()
+                                    .gap_1()
+                                    .p_2()
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .rounded(px(4.))
                                     .child(
                                         div()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .w(px(120.))
-                                            .child(title),
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_size(px(12.))
+                                                    .child(title),
+                                            )
+                                            .child(div().flex_1())
+                                            .child(
+                                                Button::new(("join-browse", side))
+                                                    .label("Browse File…")
+                                                    .xsmall()
+                                                    .disabled(busy)
+                                                    .on_click(move |_, _, cx| {
+                                                        let sel = cx.prompt_for_paths(
+                                                            PathPromptOptions {
+                                                                files: true,
+                                                                directories: false,
+                                                                multiple: false,
+                                                                prompt: Some(
+                                                                    format!("Select {title}").into(),
+                                                                ),
+                                                            },
+                                                        );
+                                                        let c_browse = c_browse.clone();
+                                                        let dialog_open_side =
+                                                            dialog_open_side.clone();
+                                                        cx.spawn(async move |cx| {
+                                                            if let Ok(Ok(Some(paths))) = sel.await
+                                                                && dialog_open_side
+                                                                    .load(AtomicOrdering::Acquire)
+                                                                && let Some(path) =
+                                                                    paths.into_iter().next()
+                                                            {
+                                                                cx.update(|cx| {
+                                                                    c_browse.update(cx, |c, cx| {
+                                                                        let _ = c
+                                                                            .join_set_file_side(
+                                                                                side, path, cx,
+                                                                            );
+                                                                    });
+                                                                });
+                                                            }
+                                                        })
+                                                        .detach();
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new(("join-clear", side))
+                                                    .label("Clear")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .disabled(busy)
+                                                    .on_click(move |_, _, cx| {
+                                                        c_clear.update(cx, |c, cx| {
+                                                            c.join_clear_side(side, cx);
+                                                        });
+                                                    }),
+                                            ),
                                     )
                                     .child(
                                         div()
-                                            .flex_1()
                                             .truncate()
+                                            .text_size(px(11.5))
                                             .text_color(cx.theme().muted_foreground)
                                             .child(side_labels[side].clone()),
                                     )
-                                    .child(
-                                        Button::new(("join-browse", side))
-                                            .label("Browse File…")
-                                            .small()
-                                            .disabled(busy)
-                                            .on_click(move |_, _, cx| {
-                                                let sel = cx.prompt_for_paths(PathPromptOptions {
-                                                    files: true,
-                                                    directories: false,
-                                                    multiple: false,
-                                                    prompt: Some(format!("Select {title}").into()),
-                                                });
-                                                let c_browse = c_browse.clone();
-                                                cx.spawn(async move |cx| {
-                                                    if let Ok(Ok(Some(paths))) = sel.await
-                                                        && let Some(path) = paths.into_iter().next()
-                                                    {
-                                                        cx.update(|cx| {
-                                                            c_browse.update(cx, |c, cx| {
-                                                                let _ = c.join_set_file_side(side, path, cx);
-                                                            });
-                                                        });
-                                                    }
-                                                })
-                                                .detach();
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new(("join-clear", side))
-                                            .label("Clear")
-                                            .ghost()
-                                            .xsmall()
-                                            .disabled(busy)
-                                            .on_click(move |_, _, cx| {
-                                                c_clear.update(cx, |c, cx| {
-                                                    c.join_clear_side(side, cx);
-                                                });
-                                            }),
-                                    ),
-                            )
-                            .when(!tabs_for_side.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .id(("join-open-tabs-scroll", side))
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap_1()
-                                        .max_h(px(68.))
-                                        .overflow_y_scroll()
-                                        .child(
+                                    .when(!tabs_for_side.is_empty(), |row| {
+                                        row.child(
                                             div()
-                                                .text_size(px(11.))
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child("Use open tab:"),
+                                                .id(("join-open-tabs-scroll", side))
+                                                .flex()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap_1()
+                                                .max_h(px(52.))
+                                                .overflow_y_scroll()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child("Use open tab:"),
+                                                )
+                                                .children(tabs_for_side.into_iter().map(
+                                                    |(doc_id, label, _)| {
+                                                        let c_tab = c_body.clone();
+                                                        Button::new((
+                                                            "join-open-tab",
+                                                            side * 10_000
+                                                                + doc_id.raw() as usize,
+                                                        ))
+                                                        .label(label)
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .disabled(busy)
+                                                        .on_click(move |_, _, cx| {
+                                                            c_tab.update(cx, |c, cx| {
+                                                                let _ = c.join_set_open_tab_side(
+                                                                    side, doc_id, cx,
+                                                                );
+                                                            });
+                                                        })
+                                                    },
+                                                )),
                                         )
-                                        .children(tabs_for_side.into_iter().map(
-                                            |(doc_id, label, _)| {
-                                                let c_tab = c_body.clone();
-                                                Button::new((
-                                                    "join-open-tab",
-                                                    side * 10_000 + doc_id.raw() as usize,
-                                                ))
-                                                .label(label)
-                                                .ghost()
-                                                .xsmall()
-                                                .disabled(busy)
-                                                .on_click(move |_, _, cx| {
-                                                    c_tab.update(cx, |c, cx| {
-                                                        let _ = c.join_set_open_tab_side(
-                                                            side, doc_id, cx,
-                                                        );
-                                                    });
-                                                })
-                                            },
-                                        )),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child({
-                                        let c_hdr = c_body.clone();
-                                        Checkbox::new(("join-has-header", side))
-                                            .label("First row is header")
-                                            .checked(side_has_header[side])
-                                            .disabled(busy || side_is_open_tab[side])
-                                            .on_click(move |checked, _, cx| {
-                                                c_hdr.update(cx, |c, cx| {
-                                                    let _ = c.join_set_side_has_header(
-                                                        side, *checked, cx,
-                                                    );
-                                                });
-                                            })
                                     })
                                     .child(
-                                        Checkbox::new(("join-unique", side))
-                                            .label("Require unique keys on this input")
-                                            .checked(req_unique[side])
-                                            .disabled(busy)
-                                            .on_click(move |checked, _, cx| {
-                                                c_unique.update(cx, |c, cx| {
-                                                    c.join_set_require_unique(side, *checked, cx);
-                                                });
-                                            }),
-                                    ),
-                            )
-                    }))
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap_2()
+                                            .child({
+                                                let c_hdr = c_body.clone();
+                                                Checkbox::new(("join-has-header", side))
+                                                    .label("First row is header")
+                                                    .checked(side_has_header[side])
+                                                    .disabled(busy || side_is_open_tab[side])
+                                                    .on_click(move |checked, _, cx| {
+                                                        c_hdr.update(cx, |c, cx| {
+                                                            let _ = c.join_set_side_has_header(
+                                                                side, *checked, cx,
+                                                            );
+                                                        });
+                                                    })
+                                            })
+                                            .child(
+                                                Checkbox::new(("join-unique", side))
+                                                    .label("Require unique keys")
+                                                    .checked(req_unique[side])
+                                                    .disabled(busy)
+                                                    .on_click(move |checked, _, cx| {
+                                                        c_unique.update(cx, |c, cx| {
+                                                            c.join_set_require_unique(
+                                                                side, *checked, cx,
+                                                            );
+                                                        });
+                                                    }),
+                                            ),
+                                    )
+                            })),
+                    )
                     // Join mode selector & case sensitivity
                     .child(
                         div()
@@ -1841,7 +2410,7 @@ pub fn open_join_dialog(
                                         .flex()
                                         .flex_col()
                                         .gap_1()
-                                        .max_h(px(120.))
+                                        .max_h(px(88.))
                                         .overflow_y_scroll()
                                         .border_1()
                                         .border_color(cx.theme().border)
@@ -1919,26 +2488,11 @@ pub fn open_join_dialog(
                                 .child(text),
                         )
                     })
-                    .when_some(plan_stats, |el, (summary, preview_rows)| {
-                        el.child(
-                            div()
-                                .id("join-plan-summary")
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .p_2()
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .rounded(px(4.))
-                                .child(div().text_size(px(12.)).child(summary))
-                                .children(preview_rows.into_iter().map(|line| {
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(cx.theme().muted_foreground)
-                                        .truncate()
-                                        .child(line)
-                                })),
-                        )
+                    .when_some(analysis_preview, |el, preview| {
+                        el.child(render_join_analysis_preview(preview, state.clone(), cx))
+                    })
+                    .when_some(early_preview, |el, preview| {
+                        el.child(render_join_early_preview(preview, state.clone(), cx))
                     })
                     .when(needs_expansion, |el| {
                         let c_exp = c_body.clone();
@@ -1981,6 +2535,8 @@ pub fn open_join_dialog(
                             div()
                                 .id("join-result")
                                 .role(Role::Status)
+                                .aria_label(text.clone())
+                                .test_support()
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(text),
@@ -1991,6 +2547,8 @@ pub fn open_join_dialog(
                             div()
                                 .id("join-message")
                                 .role(Role::Alert)
+                                .aria_label(msg.clone())
+                                .test_support()
                                 .text_size(px(12.))
                                 .text_color(cx.theme().danger)
                                 .child(msg),
@@ -2055,8 +2613,11 @@ pub fn open_join_dialog(
                                     .unwrap_or_else(|_| PathBuf::from("."));
                                 let sel = cx.prompt_for_new_path(&default_dir, Some("joined.csv"));
                                 let c_dest = c_dest.clone();
+                                let dialog_open_dest = dialog_open_dest.clone();
                                 cx.spawn(async move |cx| {
-                                    if let Ok(Ok(Some(path))) = sel.await {
+                                    if let Ok(Ok(Some(path))) = sel.await
+                                        && dialog_open_dest.load(AtomicOrdering::Acquire)
+                                    {
                                         cx.update(|cx| {
                                             c_dest.update(cx, |c, cx| {
                                                 let _ = c.join_prepare_destination(path, cx);
@@ -2094,6 +2655,7 @@ pub fn open_join_dialog(
                     }),
             )
             .on_close(move |_, window, cx| {
+                dialog_open_close.store(false, AtomicOrdering::Release);
                 // Always release open-tab DocumentLeases when Join Files closes.
                 c_close.update(cx, |c, cx| c.join_release_all(cx));
                 on_closed(window, cx);

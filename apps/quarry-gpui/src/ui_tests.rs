@@ -10022,3 +10022,306 @@ fn combine_v2_folder_align_drift_report_and_accessibility_semantics(cx: &mut Tes
         "a,b,c,_source_file\n2,y,,part2.csv\nx,10,z,part10.csv\n"
     );
 }
+
+#[gpui_kit::test]
+fn join_preview_redesign_shows_early_preview_match_rates_zero_match_explanations_and_wide_table(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let main_path = dir.path().join("WideOrders.csv");
+    let add_path = dir.path().join("WidePayments.csv");
+    let disjoint_path = dir.path().join("Disjoint.csv");
+    let out_path = dir.path().join("WideJoined.csv");
+
+    // Build a 68-column wide join (36 main columns + 32 additional columns) with:
+    // - populated column 21 (`m21`: "main21_1") alongside genuinely empty column 22 (`m22`: "")
+    // - populated trailing column 68 (`p32`: "tail68_1") past the 64-column page boundary
+    let main_headers: Vec<String> = std::iter::once("order_id".to_owned())
+        .chain((2..=36).map(|i| format!("m{i}")))
+        .collect();
+    let make_main_row = |id: usize| -> String {
+        std::iter::once(id.to_string())
+            .chain((2..=36).map(|i| {
+                if i == 22 {
+                    String::new()
+                } else {
+                    format!("main{i}_{id}")
+                }
+            }))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    std::fs::write(
+        &main_path,
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            main_headers.join(","),
+            make_main_row(1),
+            make_main_row(2),
+            make_main_row(3),
+        ),
+    )
+    .unwrap();
+
+    let add_headers: Vec<String> = std::iter::once("order_id".to_owned())
+        .chain((2..=32).map(|i| format!("p{i}")))
+        .collect();
+    let make_add_row = |id: usize| -> String {
+        std::iter::once(id.to_string())
+            .chain((2..=32).map(|i| format!("pay{i}_{id}")))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    std::fs::write(
+        &add_path,
+        format!(
+            "{}\n{}\n{}\n",
+            add_headers.join(","),
+            make_add_row(1),
+            make_add_row(2),
+        ),
+    )
+    .unwrap();
+    std::fs::write(&disjoint_path, "order_id,p2\n999,none\n").unwrap();
+
+    let controller = init_test_app(cx);
+    let (handle, view) = open_test_window(cx, &controller);
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| q.open_join_dialog_now(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.join_set_file_side(0, main_path.clone(), cx).unwrap();
+            c.join_set_file_side(1, add_path.clone(), cx).unwrap();
+        });
+    });
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).join();
+        !wf.busy() && wf.headers[0].is_some() && wf.headers[1].is_some()
+    });
+
+    // Pre-analysis early preview renders output columns & sample rows only (no match rates).
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("join-preview").visible());
+        assert!(window.try_find("join-early-preview").is_some());
+        assert!(window.try_find("join-plan-summary").is_none());
+        assert!(window.try_find(("join-side-summary", 0usize)).is_none());
+        assert!(window.try_find(("join-side-rate", 0usize)).is_none());
+        let early_row1 = window
+            .find(("join-early-table-scroll", 1usize))
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(early_row1.contains("order_id: 1"));
+        assert!(early_row1.contains("m21: main21_1"));
+        assert!(early_row1.contains("m22: (empty)"));
+        // Verify no provisional percentages appear anywhere in rendered snapshots before analysis.
+        assert!(
+            !snapshots(window)
+                .iter()
+                .any(|el| el.label().is_some_and(|l| l.contains('%'))),
+            "early preview must not display provisional percentages"
+        );
+    })
+    .unwrap();
+
+    // Click the actual Preview button in the GPUI dialog.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("join-preview", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).join();
+        !wf.busy() && wf.plan.is_some()
+    });
+
+    // Verify rendered match-rate summary cards, populated column 21 vs empty column 22,
+    // horizontal scrolling, and column paging to reach column 65..68.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("join-early-preview").is_none());
+        assert!(window.try_find("join-plan-summary").is_some());
+        assert!(window.try_find("join-zero-match-badge").is_none());
+        assert!(window.try_find("join-zero-match-banner").is_none());
+
+        let main_card = window
+            .find(("join-side-summary", 0usize))
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        let add_card = window
+            .find(("join-side-summary", 1usize))
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            main_card.contains("WideOrders.csv") && main_card.contains("2 / 3 matched (66.7%)"),
+            "unexpected Main summary label: {main_card}"
+        );
+        assert!(
+            add_card.contains("WidePayments.csv") && add_card.contains("2 / 2 matched (100%)"),
+            "unexpected Additional summary label: {add_card}"
+        );
+        assert_eq!(
+            window.find(("join-side-rate", 0usize)).label(),
+            Some("66.7%")
+        );
+        assert_eq!(
+            window.find(("join-side-rate", 1usize)).label(),
+            Some("100%")
+        );
+
+        // Page 1 row 1 must show populated column 21 (`m21`) alongside genuinely empty column 22 (`m22`).
+        let page1_row1 = window
+            .find(("join-preview-table-scroll", 1usize))
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            page1_row1.contains("m21: main21_1"),
+            "column 21 must be populated, got: {page1_row1}"
+        );
+        assert!(
+            page1_row1.contains("m22: (empty)"),
+            "column 22 must remain genuinely empty, got: {page1_row1}"
+        );
+
+        // Scroll the dialog body down so the preview table and paging buttons are in viewport,
+        // then scroll the wide table horizontally to bring column 21 into view.
+        window.scroll(
+            "join-dialog-scroll",
+            ScrollDelta::Pixels(point(px(0.), px(-400.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find(("join-preview-hdr", 0usize)).visible());
+        assert!(!window.find(("join-preview-hdr", 20usize)).visible());
+        window.scroll(
+            "join-preview-table-scroll",
+            ScrollDelta::Pixels(point(px(-1800.), px(0.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            !window.find(("join-preview-hdr", 0usize)).visible(),
+            "horizontal scrolling should move column 1 off-screen"
+        );
+        assert!(
+            window.find(("join-preview-hdr", 20usize)).visible(),
+            "horizontal scrolling should reveal column 21 (`m21`)"
+        );
+
+        // Page columns forward via the rendered button to inspect columns 65–68 (`p29`..`p32`).
+        assert!(window.find("join-preview-cols-next").visible());
+        window.click("join-preview-cols-next", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("join-preview-hdr", 64usize)).label(),
+            Some("p29")
+        );
+        assert_eq!(
+            window.find(("join-preview-hdr", 67usize)).label(),
+            Some("p32")
+        );
+        let page2_row1 = window
+            .find(("join-preview-table-scroll", 1usize))
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            page2_row1.contains("p29: pay29_1") && page2_row1.contains("p32: pay32_1"),
+            "page 2 should display populated columns 65..68, got: {page2_row1}"
+        );
+    })
+    .unwrap();
+
+    // Perform a file-to-file write and confirm early preview does not reappear during or after write.
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.join_prepare_destination(out_path.clone(), cx).unwrap();
+        });
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("join-run", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("join-early-preview").is_none(),
+            "early preview must not reappear while writing"
+        );
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).join();
+        !wf.busy() && wf.result.is_some()
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("join-early-preview").is_none(),
+            "early preview must not reappear after a completed file-to-file join"
+        );
+        assert!(window.try_find("join-result").is_some());
+    })
+    .unwrap();
+    assert!(out_path.exists());
+
+    // Switch Additional input to disjoint keys and click through all 4 join modes via UI buttons,
+    // asserting the rendered zero-match badge and Role::Alert explanation banner on screen.
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.join_set_file_side(1, disjoint_path.clone(), cx).unwrap();
+        });
+    });
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).join();
+        !wf.busy() && wf.headers[1].is_some()
+    });
+
+    for (mode_ix, expected_fragment) in [
+        (0usize, "WideOrders.csv"), // Left
+        (1usize, "empty"),          // Inner
+        (2usize, "Disjoint.csv"),   // Right
+        (3usize, "Full Outer"),     // Full Outer
+    ] {
+        cx.update_window(handle.into(), |_, window, cx| {
+            // Scroll back to top of dialog body to click the join mode button.
+            window.scroll(
+                "join-dialog-scroll",
+                ScrollDelta::Pixels(point(px(0.), px(600.))),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click(("join-mode", mode_ix), cx);
+            window.render_frame(cx);
+            window.click("join-preview", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+            let wf = controller.read(cx).join();
+            !wf.busy() && wf.plan.is_some()
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("join-zero-match-badge").is_some());
+            let banner = window
+                .find("join-zero-match-banner")
+                .label()
+                .unwrap_or_default()
+                .to_owned();
+            assert!(
+                banner.contains(expected_fragment),
+                "mode_ix {mode_ix} rendered alert banner {banner:?} did not mention {expected_fragment:?}"
+            );
+            assert_eq!(window.find(("join-side-rate", 0usize)).label(), Some("0%"));
+            assert_eq!(window.find(("join-side-rate", 1usize)).label(), Some("0%"));
+        })
+        .unwrap();
+    }
+}

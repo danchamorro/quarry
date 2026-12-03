@@ -79,7 +79,9 @@ pub use updates::{
     verify_and_parse_manifest,
 };
 pub use workflows::{
-    CombineWorkflow, InspectWorkflow, JoinOutputColumnDraft, JoinSideSource, JoinWorkflow,
+    CombineWorkflow, InspectWorkflow, JoinAnalysisPreview, JoinEarlyPreview, JoinMatchRate,
+    JoinOutputColumnDraft, JoinPreviewCell, JoinSideMatchSummary, JoinSideSource, JoinWorkflow,
+    format_join_match_rate, format_join_zero_match_explanation,
 };
 
 pub use document::{
