@@ -478,8 +478,7 @@ pub fn open_combine_dialog(
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .justify_between()
+                            .flex_col()
                             .gap_2()
                             .child(
                                 div()
@@ -494,8 +493,9 @@ pub fn open_combine_dialog(
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
-                                    .gap_1()
+                                    .gap_2()
                                     .child(
                                         Button::new("combine-add-files")
                                             .label("+ Add Files…")
