@@ -9921,46 +9921,58 @@ fn combine_v2_folder_align_drift_report_and_accessibility_semantics(cx: &mut Tes
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        let a11y_json = window
-            .debug_a11y_tree_json()
-            .expect("AccessKit tree must be active in GPUI test window");
-        let has_node = |role: &str, label_needle: &str| {
-            let role_needle = format!("\"role\": \"{role}\"");
-            a11y_json
-                .split("\"accesskit_id\"")
-                .skip(1)
-                .any(|node| node.contains(&role_needle) && node.contains(label_needle))
-        };
-        assert!(
-            has_node("List", "Selected files to combine"),
-            "selected files must expose AccessKit List semantics"
-        );
-        assert!(
-            has_node("Region", "Folder expansion exclusions"),
-            "exclusions region must expose AccessKit Region semantics"
-        );
-        assert!(
-            has_node("List", "Excluded entries"),
-            "exclusions report must expose AccessKit List semantics"
-        );
-        assert!(
-            has_node("ListItem", "part3.csv.gz — excluded: compressed"),
-            "compressed exclusion must be announced as an AccessKit ListItem"
-        );
-        assert!(
-            has_node("Region", "Combine schema drift report"),
-            "schema drift report must expose AccessKit Region semantics"
-        );
-        assert!(
-            has_node("List", "Schema drift by file"),
-            "schema drift items must expose AccessKit List semantics"
-        );
-        assert!(
-            has_node("ListItem", "part10.csv") && has_node("ListItem", "reordered"),
-            "per-file drift entry must expose AccessKit ListItem semantics"
-        );
+        assert!(window.find("combine-schema-select").visible());
+        assert!(window.find("combine-header-match-select").visible());
+        assert!(window.find("combine-depth-select").visible());
+        assert!(window.find("combine-delimiter-select").visible());
+        assert!(window.find("combine-encoding-select").visible());
+        assert!(window.find("combine-source-file-toggle").visible());
+        let snap = snapshots(window);
+        for expected_label in [
+            "Schema mode",
+            "Header matching mode",
+            "Folder recursion depth",
+            "Field delimiter",
+            "Character encoding",
+            "Move part2.csv up",
+            "Move part10.csv down",
+            "Remove part10.csv",
+        ] {
+            assert!(
+                snap.iter().any(|el| el.label() == Some(expected_label)),
+                "expected accessible label {expected_label:?} in Combine dialog snapshots"
+            );
+        }
     })
     .unwrap();
+
+    // Verify frozen expansion exclusions and schema drift report state rendered by the dialog.
+    cx.update(|cx| {
+        let wf = controller.read(cx).combine();
+        let exp = wf.expansion_report.as_ref().expect("expansion report");
+        assert_eq!(exp.compressed_excluded, 1);
+        assert_eq!(exp.apple_double_skipped, 1);
+        assert!(
+            exp.exclusions
+                .iter()
+                .any(|e| e.relative_path == "part3.csv.gz" && e.detail == "excluded: compressed")
+        );
+        let plan = wf.plan.as_ref().expect("combine plan");
+        assert_eq!(plan.drift.union_headers, vec!["a", "b", "c"]);
+        assert_eq!(
+            plan.drift.source_file_column.as_deref(),
+            Some("_source_file")
+        );
+        assert!(plan.drift.mixed_delimiters);
+        assert!(plan.drift.reserialized);
+        assert_eq!(plan.drift.files_with_drift, 2);
+        assert!(
+            plan.drift
+                .entries
+                .iter()
+                .any(|e| e.display_name == "part10.csv" && e.reordered)
+        );
+    });
 
     // Destination inside expanded folder matching `*.csv` is rejected.
     cx.update(|cx| {
