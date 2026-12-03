@@ -2896,6 +2896,7 @@ fn zstd_window_log_27_bootstraps_fast_and_respects_max_decompressed_bytes() {
         &path,
         OpenOptions {
             bootstrap_limit: 64 * 1024,
+            sample_bytes: 64 * 1024,
             ..OpenOptions::default()
         },
         None,
@@ -2924,6 +2925,7 @@ fn zstd_window_log_27_bootstraps_fast_and_respects_max_decompressed_bytes() {
         &late_bad_path,
         OpenOptions {
             bootstrap_limit: 4 * 1024,
+            sample_bytes: 4 * 1024,
             ..OpenOptions::default()
         },
         None,
@@ -2946,6 +2948,7 @@ fn zstd_window_log_27_bootstraps_fast_and_respects_max_decompressed_bytes() {
         &path,
         OpenOptions {
             bootstrap_limit: 256 * 1024,
+            sample_bytes: 256 * 1024,
             ..OpenOptions::default()
         },
         None,
@@ -3045,6 +3048,7 @@ fn zstd_full_open_reopen_tar_probe_raw_inspect_and_require_checksum() {
         &mixed_path,
         OpenOptions {
             bootstrap_limit: 4 * 1024,
+            sample_bytes: 4 * 1024,
             ..OpenOptions::default()
         },
         None,
@@ -3066,6 +3070,7 @@ fn zstd_full_open_reopen_tar_probe_raw_inspect_and_require_checksum() {
         &mixed_path,
         OpenOptions {
             bootstrap_limit: 4 * 1024,
+            sample_bytes: 4 * 1024,
             ..OpenOptions::default()
         },
         None,
