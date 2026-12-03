@@ -3219,6 +3219,7 @@ pub fn open_temporary_storage_dialog(
                 let checking = c.storage_check_running();
                 let check_res = c.storage_check_result().cloned();
                 let cache_enabled = c.index_cache_enabled();
+                let require_zstd_checksum = c.require_zstd_checksum();
                 let cache_clearing = c.cache_clear_running();
                 let cache_status = c.cache_clear_status().cloned();
                 let wrap_threshold_bytes = c.word_wrap_auto_disable_bytes();
@@ -3228,11 +3229,13 @@ pub fn open_temporary_storage_dialog(
                 let c_choose = c_body.clone();
                 let c_reset = c_body.clone();
                 let c_cache_tog = c_body.clone();
+                let c_zstd_ck = c_body.clone();
                 let c_cache_clr = c_body.clone();
                 let c_wrap_apply = c_body.clone();
                 let err_choose = err_state.clone();
                 let err_reset = err_state.clone();
                 let err_cache = err_state.clone();
+                let err_zstd_ck = err_state.clone();
                 let err_wrap = err_state.clone();
                 let wrap_input_apply = wrap_input.clone();
                 let wrap_status_apply = wrap_status.clone();
@@ -3370,6 +3373,36 @@ pub fn open_temporary_storage_dialog(
                                             cx.notify();
                                         });
                                     }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        Checkbox::new("storage-require-zstd-checksum-toggle")
+                                            .label(
+                                                "Require Zstandard (.zst) content checksums when opening",
+                                            )
+                                            .checked(require_zstd_checksum)
+                                            .on_click(move |checked, _, cx| {
+                                                let res = c_zstd_ck.update(cx, |c, cx| {
+                                                    c.set_require_zstd_checksum(*checked, cx)
+                                                });
+                                                err_zstd_ck.update(cx, |e, cx| {
+                                                    *e = res.err();
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(
+                                                "When unchecked, checksum-free .zst frames open read-only and display Integrity: structural only (no checksum).",
+                                            ),
+                                    ),
                             )
                             .child(
                                 div()

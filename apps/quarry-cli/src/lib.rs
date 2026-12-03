@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use quarry_core::{
-    CaseSensitivity, ColumnTransformation, CompletedIndex, CompressedBootstrap,
+    CaseSensitivity, ChecksumCoverage, ColumnTransformation, CompletedIndex, CompressedBootstrap,
     CompressedDecompressJob, CompressedOpenConfig, CompressedOpenOutcome, CompressedProgress,
     CompressedRawDecompressJob, CompressionFormat, DateFormatSuggestionConfig, DateTimeFormat,
     DecompressedCopy, Dialect, DuplicateJob, DuplicateOutcome, DuplicateSpec, DuplicateTarget,
@@ -96,6 +96,7 @@ fn inspect_command(args: Vec<String>) -> CliResult<()> {
         let arg = &args[cursor];
         match arg.as_str() {
             "--details" => details = true,
+            "--require-checksum" => compressed.require_checksum = true,
             "--delimiter"
             | "--header"
             | "--encoding"
@@ -237,26 +238,26 @@ fn print_help() {
          Usage:\n  \
            quarry inspect <FILE> [--delimiter ,] [--header auto|first-row|none] [--details] \
          [--omit-findings 1,2 --output FILE] [--cancel-after-bytes N] \
-         [--temp-dir DIRECTORY] [--max-decompressed-bytes N]\n  \
+         [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry open <FILE> [--rows 100] [--delimiter ,] [--jump ROW] \
          [--jump-count 5] [--cache-state unknown|cold|warm] [--metrics-only] [--no-wait] \
-         [--temp-dir DIRECTORY] [--max-decompressed-bytes N]\n  \
+         [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry viewport <FILE> [--iterations 500] [--rows 100] \
          [--seed 1] [--cache-state unknown|cold|warm] [--live] \
          [--interval-ms 16] [--chunk-bytes 1048576] \
-         [--temp-dir DIRECTORY] [--max-decompressed-bytes N]\n  \
+         [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry search <FILE> --query PATTERN [--regex] [--ignore-case] [--start-row 1] \
          [--start-column 1] [--cancel-after-bytes N] \
-         [--cache-state unknown|warm] [--temp-dir DIRECTORY] [--max-decompressed-bytes N]\n  \
+         [--cache-state unknown|warm] [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry filter <FILE> (--where EXPR | --column N --operator contains|equals|not-equals|regex|gt|gte|lt|lte|between \
          --value VALUE [--upper-bound VALUE] [--and N OPERATOR VALUE [UPPER]]...) \
          [--ignore-case] [--delimiter ,] [--header auto|first-row|none] [--cancel-after-bytes N] \
-         [--cache-state unknown|cold|warm] [--temp-dir DIRECTORY] [--max-decompressed-bytes N]\n  \
+         [--cache-state unknown|cold|warm] [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry export <FILE> --output FILE (--where EXPR | --column N \
          --operator contains|equals|not-equals|regex|gt|gte|lt|lte|between --value VALUE \
          [--upper-bound VALUE] [--and N OPERATOR VALUE [UPPER]]...) \
          [--ignore-case] [--delimiter ,] [--header auto|first-row|none] [--cancel-after-bytes N] \
-         [--cache-state unknown|cold|warm] [--temp-dir DIRECTORY] [--max-decompressed-bytes N]\n  \
+         [--cache-state unknown|cold|warm] [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry edit-save-as <FILE> --output FILE \
          --edit DATA_ROW COLUMN VALUE [--edit DATA_ROW COLUMN VALUE]... \
          [--cancel-after-bytes N] [--cache-state unknown|cold|warm]\n  \
@@ -276,7 +277,7 @@ fn print_help() {
          [--cancel-after-bytes N] [--cache-state unknown|cold|warm]\n  \
            quarry suggest-date-format <FILE> --column N [--max-rows N] [--max-bytes N] \
          [--delimiter ,] [--header auto|first-row|none] \
-         [--temp-dir DIRECTORY] [--max-decompressed-bytes N]\n  \
+         [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry duplicates <FILE> (--columns 1,2 | --all-fields) [--match-case] [--output FILE] \
          [--temp-dir DIRECTORY] [--threads N] [--memory-budget SIZE] \
          [--delimiter ,] [--header auto|first-row|none] \
@@ -287,7 +288,7 @@ fn print_help() {
          [--sort-natural] [--delimiter ,] \
          [--encoding auto|utf8|utf16le|utf16be|windows1252|latin1]\n  \
            quarry convert-utf8 <FILE> --output FILE [--edit DATA_ROW COLUMN VALUE]... \
-         [--temp-dir DIRECTORY] [--max-decompressed-bytes N]\n  \
+         [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry clear-index-cache [--index-cache-dir DIRECTORY]\n  \
            quarry generate --size 10GB --columns 40 --delimiter , \
          --output FILE [--seed 1]\n  \
@@ -297,14 +298,15 @@ fn print_help() {
          --memory-budget accepts byte counts or size suffixes (for example 512MB, 512MiB, 1GB).\n\
          Indexing commands (open, viewport, search) accept --no-index-cache and --index-cache-dir DIRECTORY.\n\
          Auto detects Unicode BOMs and otherwise uses UTF-8; no legacy guessing.\n\n\
-         Compressed input: inspect, open, viewport, search, filter, export, and convert-utf8 read gzip (.gz) files.\n\
+         Compressed input: inspect, open, viewport, search, filter, export, suggest-date-format, and convert-utf8 read gzip (.gz) and Zstandard (.zst) files.\n\
          Quarry decompresses the file once into a private temporary copy and indexes it in the same pass.\n\
          The copy goes in --temp-dir (default: the system temporary folder, or $XDG_CACHE_HOME/quarry/tmp on Linux when /tmp is tmpfs) and is removed when the command ends.\n\
          --max-decompressed-bytes caps the copy (for example 512MB, 1GB, or a byte count).\n\
+         --require-checksum rejects Zstandard (.zst) frames that omit an RFC 8878 content checksum.\n\
          open --no-wait reads only the first rows and writes no temporary file.\n\
          Compressed files are read-only: edit-save-as, replace-all-save-as, transform-save-as, sort-save-as,\n\
          and duplicates reject them; convert-utf8 writes an uncompressed copy to use instead.\n\
-         Outputs are always uncompressed and must not end in .gz. Zstandard, bzip2, XZ, ZIP, and tar are not supported.\n\n\
+         Outputs are always uncompressed and must not end in .gz, .tgz, .zst, .zstd, or .tzst. bzip2, XZ, ZIP, and tar are not supported.\n\n\
          Duplicates: count only by default; --output explicitly removes extra occurrences.\n\
          Use --columns 1,2 for selected columns or --all-fields for whole-row matching.\n\
          The first row is kept. Matching ignores ASCII case unless --match-case is set.\n\
@@ -801,7 +803,9 @@ fn filter_command(args: Vec<String>) -> CliResult<()> {
             "--threads" => {
                 threads = Some(parse_threads(value(&args, &mut cursor, "--threads")?)?);
             }
-            "--temp-dir" | "--max-decompressed-bytes" => compressed.parse(&args, &mut cursor)?,
+            "--temp-dir" | "--max-decompressed-bytes" | "--require-checksum" => {
+                compressed.parse(&args, &mut cursor)?
+            }
             option if option.starts_with('-') => {
                 return Err(format!("unknown option {option:?}").into());
             }
@@ -1085,7 +1089,9 @@ fn export_command(args: Vec<String>) -> CliResult<()> {
             "--threads" => {
                 threads = Some(parse_threads(value(&args, &mut cursor, "--threads")?)?);
             }
-            "--temp-dir" | "--max-decompressed-bytes" => compressed.parse(&args, &mut cursor)?,
+            "--temp-dir" | "--max-decompressed-bytes" | "--require-checksum" => {
+                compressed.parse(&args, &mut cursor)?
+            }
             option if option.starts_with('-') => {
                 return Err(format!("unknown option {option:?}").into());
             }
@@ -1376,7 +1382,7 @@ fn save_copy_command(args: Vec<String>, utf8: bool) -> CliResult<()> {
             "--threads" => {
                 threads = Some(parse_threads(value(&args, &mut cursor, "--threads")?)?);
             }
-            "--temp-dir" | "--max-decompressed-bytes" if utf8 => {
+            "--temp-dir" | "--max-decompressed-bytes" | "--require-checksum" if utf8 => {
                 compressed.parse(&args, &mut cursor)?
             }
             option if option.starts_with('-') => {
@@ -2187,7 +2193,9 @@ fn suggest_date_format_command(args: Vec<String>) -> CliResult<()> {
                 delimiter = Some(parse_delimiter(value(&args, &mut cursor, "--delimiter")?)?)
             }
             "--header" => header_mode = parse_header_mode(value(&args, &mut cursor, "--header")?)?,
-            "--temp-dir" | "--max-decompressed-bytes" => compressed.parse(&args, &mut cursor)?,
+            "--temp-dir" | "--max-decompressed-bytes" | "--require-checksum" => {
+                compressed.parse(&args, &mut cursor)?
+            }
             option if option.starts_with('-') => {
                 return Err(format!("unknown option {option:?}").into());
             }
@@ -3825,7 +3833,9 @@ fn search_command_to_writer(args: Vec<String>, out: &mut dyn Write) -> CliResult
             "--index-cache-dir" => {
                 index_cache.cache_dir = Some(parse_index_cache_dir(&args, &mut cursor)?);
             }
-            "--temp-dir" | "--max-decompressed-bytes" => compressed.parse(&args, &mut cursor)?,
+            "--temp-dir" | "--max-decompressed-bytes" | "--require-checksum" => {
+                compressed.parse(&args, &mut cursor)?
+            }
             option if option.starts_with('-') => {
                 return Err(format!("unknown option {option:?}").into());
             }
@@ -4096,7 +4106,9 @@ fn viewport_command(args: Vec<String>) -> CliResult<()> {
             "--index-cache-dir" => {
                 index_cache.cache_dir = Some(parse_index_cache_dir(&args, &mut cursor)?);
             }
-            "--temp-dir" | "--max-decompressed-bytes" => compressed.parse(&args, &mut cursor)?,
+            "--temp-dir" | "--max-decompressed-bytes" | "--require-checksum" => {
+                compressed.parse(&args, &mut cursor)?
+            }
             option if option.starts_with('-') => {
                 return Err(format!("unknown option {option:?}").into());
             }
@@ -4457,7 +4469,9 @@ fn open_command(args: Vec<String>) -> CliResult<()> {
             }
             "--metrics-only" => metrics_only = true,
             "--no-wait" => wait_for_index = false,
-            "--temp-dir" | "--max-decompressed-bytes" => compressed.parse(&args, &mut cursor)?,
+            "--temp-dir" | "--max-decompressed-bytes" | "--require-checksum" => {
+                compressed.parse(&args, &mut cursor)?
+            }
             option if option.starts_with('-') => {
                 return Err(format!("unknown option {option:?}").into());
             }
@@ -4812,22 +4826,32 @@ impl XorShift64 {
     }
 }
 
-/// Options for commands that can read a gzip-compressed input.
+/// Options for commands that can read a gzip- or Zstandard-compressed input.
 #[derive(Debug, Default)]
 struct CompressedArgs {
     /// Folder for the private decompressed copy; the system temporary folder by default.
     temp_dir: Option<PathBuf>,
     max_decompressed_bytes: Option<u64>,
+    require_checksum: bool,
 }
 
 impl CompressedArgs {
-    /// Reads the value of `--temp-dir` or `--max-decompressed-bytes` at `cursor`.
+    /// Reads `--temp-dir`, `--max-decompressed-bytes`, or `--require-checksum` at `cursor`.
     fn parse(&mut self, args: &[String], cursor: &mut usize) -> CliResult<()> {
         let option = args[*cursor].as_str();
-        let raw = value(args, cursor, option)?;
         match option {
-            "--temp-dir" => self.temp_dir = Some(PathBuf::from(raw)),
-            "--max-decompressed-bytes" => self.max_decompressed_bytes = Some(parse_size(raw)?),
+            "--require-checksum" => {
+                self.require_checksum = true;
+                return Ok(());
+            }
+            "--temp-dir" => {
+                let raw = value(args, cursor, option)?;
+                self.temp_dir = Some(PathBuf::from(raw));
+            }
+            "--max-decompressed-bytes" => {
+                let raw = value(args, cursor, option)?;
+                self.max_decompressed_bytes = Some(parse_size(raw)?);
+            }
             _ => unreachable!("only compressed-input options are parsed here"),
         }
         Ok(())
@@ -4840,6 +4864,7 @@ impl CompressedArgs {
                 .unwrap_or_else(quarry_core::default_temp_dir),
         );
         config.max_decompressed_bytes = self.max_decompressed_bytes;
+        config.require_checksum = self.require_checksum;
         config
     }
 }
@@ -4847,6 +4872,7 @@ impl CompressedArgs {
 /// Facts about a compressed input, printed by read-only commands.
 struct CompressedSummary {
     format: CompressionFormat,
+    checksum_coverage: ChecksumCoverage,
     compressed_size: u64,
     decompressed_size: u64,
     bootstrap: Duration,
@@ -4903,6 +4929,11 @@ fn write_compressed_summary(
     writeln!(out, "Compression: {}", compression_name(summary.format))?;
     writeln!(
         out,
+        "Integrity: {}",
+        summary.checksum_coverage.cli_summary()
+    )?;
+    writeln!(
+        out,
         "Compressed size: {} ({} bytes)",
         human_bytes(summary.compressed_size),
         summary.compressed_size
@@ -4930,11 +4961,12 @@ fn write_compressed_summary(
 fn compression_name(format: CompressionFormat) -> &'static str {
     match format {
         CompressionFormat::Gzip => "Gzip",
+        CompressionFormat::Zstd => "Zstandard",
     }
 }
 
 /// Opens a file for `filter` or `export`, validating any `--where` expression against the
-/// bootstrapped header schema *before* starting full gzip decompression and indexing.
+/// bootstrapped header schema *before* starting full decompression and indexing.
 fn open_input_for_filter(
     path: &Path,
     options: OpenOptions,
@@ -4965,8 +4997,13 @@ fn open_input_for_filter(
         ));
     };
     interrupt::install();
-    let bootstrap =
-        CompressedBootstrap::open(path, options, encoding, compressed.max_decompressed_bytes)?;
+    let bootstrap = CompressedBootstrap::open_with_checksum_requirement(
+        path,
+        options,
+        encoding,
+        compressed.max_decompressed_bytes,
+        compressed.require_checksum,
+    )?;
     let query = match (prebuilt_query, where_expr) {
         (Some(query), None) => query,
         (None, Some(expr)) => {
@@ -4983,6 +5020,9 @@ fn open_input_for_filter(
         })?;
     let summary = CompressedSummary {
         format,
+        checksum_coverage: session
+            .compressed_checksum_coverage()
+            .unwrap_or_else(|| bootstrap.checksum_coverage()),
         compressed_size: bootstrap.compressed_size(),
         decompressed_size: session.file_size,
         bootstrap: bootstrap.metrics.first_rows,
@@ -5001,7 +5041,7 @@ fn open_input_for_filter(
     ))
 }
 
-/// Opens a file for reading. A gzip file is decompressed once, with its index built in
+/// Opens a file for reading. A compressed file is decompressed once, with its index built in
 /// the same pass, into a private copy that is removed when the returned input drops.
 fn open_input(
     path: &Path,
@@ -5019,8 +5059,13 @@ fn open_input(
         });
     };
     interrupt::install();
-    let bootstrap =
-        CompressedBootstrap::open(path, options, encoding, compressed.max_decompressed_bytes)?;
+    let bootstrap = CompressedBootstrap::open_with_checksum_requirement(
+        path,
+        options,
+        encoding,
+        compressed.max_decompressed_bytes,
+        compressed.require_checksum,
+    )?;
     let (session, index, progress) =
         run_decompression(&bootstrap, compressed, &cleanup.0, |_, progress, report| {
             if report {
@@ -5030,6 +5075,9 @@ fn open_input(
         })?;
     let summary = CompressedSummary {
         format,
+        checksum_coverage: session
+            .compressed_checksum_coverage()
+            .unwrap_or_else(|| bootstrap.checksum_coverage()),
         compressed_size: bootstrap.compressed_size(),
         decompressed_size: session.file_size,
         bootstrap: bootstrap.metrics.first_rows,
@@ -5090,12 +5138,13 @@ fn decompression_progress_line(progress: &CompressedProgress) -> String {
     )
 }
 
-/// Quarry writes uncompressed delimited text, so an output name must not claim gzip.
-/// The rule (`.gz` or `.tgz`, any case) is the one every core writer enforces.
+/// Quarry writes uncompressed delimited text, so an output name must not claim
+/// compression. The rule (`.gz`, `.tgz`, `.zst`, `.zstd`, or `.tzst`, any case)
+/// is the one every core writer enforces.
 fn reject_compressed_output(path: &Path) -> CliResult<()> {
     if is_compressed_destination(path) {
         return Err(format!(
-            "{}: Quarry writes uncompressed delimited files; choose an output name without .gz or .tgz",
+            "{}: Quarry writes uncompressed delimited files; choose an output name without .gz, .tgz, .zst, .zstd, or .tzst",
             path.display()
         )
         .into());
@@ -5114,6 +5163,7 @@ struct DecompressedInput {
 impl DecompressedInput {
     fn print_summary(&self) {
         println!("Compression: {}", compression_name(self.copy.format()));
+        println!("Integrity: {}", self.copy.checksum_coverage().cli_summary());
         println!(
             "Compressed size: {} ({} bytes)",
             human_bytes(self.copy.compressed_size()),
@@ -5200,21 +5250,23 @@ struct CompressedOpenRequest<'a> {
     compressed: &'a CompressedArgs,
 }
 
-/// `quarry open` for a gzip file: the first rows come from a bounded in-memory bootstrap;
+/// `quarry open` for a compressed file: the first rows come from a bounded in-memory bootstrap;
 /// unless `--no-wait` is set, one pass then writes the private copy and its index.
 fn open_compressed(request: CompressedOpenRequest<'_>) -> CliResult<()> {
     let memory_before = current_rss_bytes();
-    let bootstrap = CompressedBootstrap::open(
+    let bootstrap = CompressedBootstrap::open_with_checksum_requirement(
         request.path,
         request.options,
         request.encoding,
         request.compressed.max_decompressed_bytes,
+        request.compressed.require_checksum,
     )?;
     let memory_at_first_rows = current_rss_bytes();
 
     println!("Quarry\n");
     println!("File: {}", request.path.display());
     println!("Compression: {}", compression_name(request.format));
+    println!("Integrity: {}", bootstrap.checksum_coverage().cli_summary());
     println!(
         "Compressed size: {} ({} bytes)",
         human_bytes(bootstrap.compressed_size()),
@@ -5321,6 +5373,11 @@ fn open_compressed(request: CompressedOpenRequest<'_>) -> CliResult<()> {
         human_bytes(session.file_size),
         session.file_size
     );
+    if let Some(final_coverage) = session.compressed_checksum_coverage()
+        && final_coverage != bootstrap.checksum_coverage()
+    {
+        println!("Integrity: {}", final_coverage.cli_summary());
+    }
     println!("Rows parsed: {}", index.indexed_rows());
     println!("Columns: {}", index.maximum_width());
     println!(

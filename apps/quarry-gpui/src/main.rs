@@ -7100,11 +7100,9 @@ impl QuarryWindow {
                     .font_weight(FontWeight::MEDIUM)
                     .child("Quarry"),
             )
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Drop CSV, TSV, or .gz files here, or open a delimited file to begin."),
-            )
+            .child(div().text_color(cx.theme().muted_foreground).child(
+                "Drop CSV, TSV, .gz, or .zst files here, or open a delimited file to begin.",
+            ))
             .child(
                 div()
                     .flex()

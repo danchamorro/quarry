@@ -419,3 +419,23 @@ checksum-verified `cargo-about 0.9.2` and Rust `1.100.0` runtime notices.
   `389a4e4e9a32f059775b13a06e25a591445ba229d2838d26dd3e7c0c45127cfe`) and copied
   into `Quarry.app/Contents/Resources/Licenses/Sparkle-LICENSE.txt` by
   `scripts/macos-app.sh`.
+
+## Zstandard (`.csv.zst`) read support (2026-12-02)
+
+- **Statically bundled Zstandard decoder (`crates/quarry-core`):** Following
+  owner sign-off (`T7` / `T19`), added `zstd-safe@8.4.0` (`BSD-3-Clause`,
+  `default-features = false, features = ["std"]`) and its sole runtime
+  dependency `zstd-sys@2.2.0+zstd.1.6.0` (`BSD-3-Clause AND BSD-2-Clause`,
+  bundled Meta `libzstd` `1.6.0` compiled statically with `legacy`,
+  `zdict_builder`, and `pkg-config` disabled). Zero new build-dependency crates
+  and zero HTTP/TLS crates were added to `Cargo.lock`.
+- **Source license coverage:** Both `zstd-safe@8.4.0` (`LICENSE`, Copyright
+  2026 Alexandre Bury) and `zstd-sys@2.2.0+zstd.1.6.0` (`LICENSE`,
+  `LICENSE.BSD-3-Clause`, `LICENSE.BSD-2-Clause`, and `zstd/LICENSE`,
+  Copyright Meta Platforms, Inc. and affiliates / Yann Collet) satisfy the
+  existing OSI-approved `about.toml` allowlist (`BSD-3-Clause`, `BSD-2-Clause`)
+  with zero GPL/LGPL selections and zero uncollected fallback gaps across all
+  three shipping targets (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`,
+  and `aarch64-unknown-linux-gnu`). All three target notice inventories and
+  `reviewed.sha256` hashes were refreshed with checksum-verified
+  `cargo-about 0.9.2`.

@@ -389,10 +389,11 @@ fn compressed_inputs_are_read_only_and_outputs_are_never_gzip() {
 
     let live = failure(&fixture.run(&["viewport", &gz, "--live"]));
     assert!(live.contains("--live"), "{live}");
-    let unsupported = fixture.path("data.csv.zst");
-    std::fs::write(&unsupported, [0x28, 0xb5, 0x2f, 0xfd, 0, 0, 0, 0]).unwrap();
+    let unsupported = fixture.path("data.csv.xz");
+    std::fs::write(&unsupported, [0xfd, b'7', b'z', b'X', b'Z', 0x00, 0, 0]).unwrap();
     let error = failure(&fixture.run(&["open", &text(&unsupported)]));
     assert!(error.contains("gzip"), "{error}");
+    assert!(error.contains("Zstandard"), "{error}");
 }
 
 /// Ctrl-C during decompression stops the job and removes the private copy.
@@ -553,7 +554,10 @@ fn inspect_diagnoses_malformed_text_inside_valid_gzip() {
             "--output",
             &text(&destination),
         ]));
-        assert!(error.contains("without .gz or .tgz"), "{name}: {error}");
+        assert!(
+            error.contains("without .gz") && error.contains(".zst"),
+            "{name}: {error}"
+        );
         assert!(!destination.exists());
     }
 }
@@ -564,7 +568,15 @@ fn generate_and_other_writers_reject_compressed_output_names() {
     let plain = fixture.path("plain.csv");
     std::fs::write(&plain, CSV).unwrap();
     let plain = text(&plain);
-    for name in ["out.csv.gz", "out.tgz", "OUT.CSV.GZ", "Out.Tgz"] {
+    for name in [
+        "out.csv.gz",
+        "out.tgz",
+        "OUT.CSV.GZ",
+        "Out.Tgz",
+        "out.csv.zst",
+        "OUT.ZSTD",
+        "out.tzst",
+    ] {
         let destination = fixture.path(name);
         let out = text(&destination);
         for args in [
@@ -593,8 +605,131 @@ fn generate_and_other_writers_reject_compressed_output_names() {
                 .output()
                 .unwrap();
             let error = failure(&result);
-            assert!(error.contains("without .gz or .tgz"), "{args:?}: {error}");
+            assert!(
+                error.contains("without .gz") && error.contains(".zst"),
+                "{args:?}: {error}"
+            );
             assert!(!destination.exists(), "{args:?} wrote {name}");
         }
     }
+}
+
+fn zstd_bytes(data: &[u8], checksum: bool) -> Vec<u8> {
+    use zstd_safe::{CCtx, CParameter, InBuffer, OutBuffer, zstd_sys::ZSTD_EndDirective};
+
+    let mut cctx = CCtx::create();
+    cctx.set_parameter(CParameter::ChecksumFlag(checksum))
+        .unwrap();
+    cctx.set_pledged_src_size(Some(data.len() as u64)).unwrap();
+    let mut out = Vec::new();
+    let mut chunk = vec![0_u8; 64 * 1024];
+    let mut in_buf = InBuffer::around(data);
+    loop {
+        let mut out_buf = OutBuffer::around(chunk.as_mut_slice());
+        let remaining = cctx
+            .compress_stream2(&mut out_buf, &mut in_buf, ZSTD_EndDirective::ZSTD_e_end)
+            .unwrap();
+        out.extend_from_slice(&chunk[..out_buf.pos()]);
+        if remaining == 0 && in_buf.pos == data.len() {
+            break;
+        }
+    }
+    out
+}
+
+#[test]
+fn zstd_open_inspect_filter_export_and_require_checksum() {
+    let fixture = Fixture::new();
+    let zst_ck = fixture.path("sales_ck.csv.zst");
+    std::fs::write(&zst_ck, zstd_bytes(CSV, true)).unwrap();
+    let zst_nock = fixture.path("sales_nock.csv.zst");
+    std::fs::write(&zst_nock, zstd_bytes(CSV, false)).unwrap();
+
+    // 1. Checksummed .csv.zst succeeds with and without --require-checksum.
+    let out = success(&fixture.run(&["open", &text(&zst_ck), "--require-checksum"]));
+    assert!(out.contains("Compression: Zstandard"), "{out}");
+    assert!(out.contains("Integrity: verified (checksum)"), "{out}");
+    assert!(fixture.leftovers().is_empty());
+
+    // 2. Checksum-free .csv.zst opens by default, reports structural-only integrity,
+    //    and works with --no-wait.
+    let out = success(&fixture.run(&["open", &text(&zst_nock), "--no-wait"]));
+    assert!(out.contains("Compression: Zstandard"), "{out}");
+    assert!(
+        out.contains("Integrity: structural only (no checksum)"),
+        "{out}"
+    );
+    assert!(fixture.leftovers().is_empty());
+
+    // 3. Checksum-free .csv.zst is rejected when --require-checksum is passed across commands.
+    for cmd in [
+        vec!["open", &text(&zst_nock), "--require-checksum"],
+        vec!["inspect", &text(&zst_nock), "--require-checksum"],
+        vec![
+            "filter",
+            &text(&zst_nock),
+            "--column",
+            "2",
+            "--operator",
+            "equals",
+            "--value",
+            "north",
+            "--require-checksum",
+        ],
+    ] {
+        let err = failure(&fixture.run(&cmd));
+        assert!(err.contains("content checksum"), "{cmd:?}: {err}");
+        assert!(fixture.leftovers().is_empty());
+    }
+
+    // 4. Export from .csv.zst to uncompressed .csv succeeds and rejects .zst destination.
+    let exported = fixture.path("north.csv");
+    let out = success(&fixture.run(&[
+        "export",
+        &text(&zst_ck),
+        "--output",
+        &text(&exported),
+        "--column",
+        "2",
+        "--operator",
+        "equals",
+        "--value",
+        "north",
+        "--require-checksum",
+    ]));
+    assert!(out.contains("Compression: Zstandard"), "{out}");
+    assert!(exported.exists());
+    let bad_out = fixture.path("north.csv.zst");
+    let err = failure(&fixture.run(&[
+        "export",
+        &text(&zst_ck),
+        "--output",
+        &text(&bad_out),
+        "--column",
+        "2",
+        "--operator",
+        "equals",
+        "--value",
+        "north",
+    ]));
+    assert!(err.contains(".zst"), "{err}");
+    assert!(!bad_out.exists());
+
+    // 5. Inspect diagnoses malformed CSV inside valid .csv.zst and prints integrity summary.
+    let bad_zst = fixture.path("bad.csv.zst");
+    std::fs::write(
+        &bad_zst,
+        zstd_bytes(b"id,name\n1,good\n2,\"bad\"x\n", false),
+    )
+    .unwrap();
+    let output = fixture.run(&["inspect", &text(&bad_zst)]);
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Compression: Zstandard"), "{stdout}");
+    assert!(
+        stdout.contains("Integrity: structural only (no checksum)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Finding 1"), "{stdout}");
+    assert!(fixture.leftovers().is_empty());
 }

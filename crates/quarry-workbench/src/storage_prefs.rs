@@ -26,14 +26,15 @@ fn unix_storage_preferences_path(
         .map(|root| root.join("quarry/storage-preferences"))
 }
 
-/// Persisted user-selected temporary scratch folder and sidecar index-cache preference
-/// across restarts (ADR 0005 amendment).
+/// Persisted user-selected temporary scratch folder, sidecar index-cache, and
+/// compressed-checksum preferences across restarts (ADR 0005 / ADR 0012 amendments).
 /// `scratch_directory = None` means the OS default temporary folder; `index_cache_enabled = None`
-/// means the preference was not explicitly written (defaults to `true`).
+/// defaults to `true`; `require_zstd_checksum = None` defaults to `false`.
 #[derive(Debug, Default)]
 pub struct StoragePreferences {
     pub scratch_directory: Option<PathBuf>,
     pub index_cache_enabled: Option<bool>,
+    pub require_zstd_checksum: Option<bool>,
     pub load_error: Option<String>,
     path: Option<PathBuf>,
     persist_enabled: bool,
@@ -45,10 +46,17 @@ impl StoragePreferences {
         self.index_cache_enabled.unwrap_or(true)
     }
 
+    /// Effective Zstandard content-checksum requirement (defaults to `false` when unset,
+    /// matching RFC 8878 §3.1).
+    pub fn require_zstd_checksum(&self) -> bool {
+        self.require_zstd_checksum.unwrap_or(false)
+    }
+
     /// Loads preferences from an explicit path without failing when `path` is `None`.
     pub fn load_from(path: Option<PathBuf>, persist_enabled: bool) -> Self {
         let mut scratch_directory = None;
         let mut index_cache_enabled = None;
+        let mut require_zstd_checksum = None;
         let mut load_error = None;
         if let Some(pref_path) = path.as_ref() {
             match std::fs::File::open(pref_path) {
@@ -69,9 +77,10 @@ impl StoragePreferences {
                                     Ok(content) => {
                                         if !content.trim().is_empty() {
                                             match parse_storage_prefs(&content) {
-                                                Some((dir, cache)) => {
+                                                Some((dir, cache, require_ck)) => {
                                                     scratch_directory = dir;
                                                     index_cache_enabled = cache;
+                                                    require_zstd_checksum = require_ck;
                                                 }
                                                 None => {
                                                     load_error = Some(format!(
@@ -111,6 +120,7 @@ impl StoragePreferences {
         Self {
             scratch_directory,
             index_cache_enabled,
+            require_zstd_checksum,
             load_error,
             path,
             persist_enabled,
@@ -148,6 +158,13 @@ impl StoragePreferences {
                 "index_cache_enabled=true\n"
             } else {
                 "index_cache_enabled=false\n"
+            });
+        }
+        if let Some(require) = self.require_zstd_checksum {
+            encoded.push_str(if require {
+                "require_zstd_checksum=true\n"
+            } else {
+                "require_zstd_checksum=false\n"
             });
         }
         if encoded.len() as u64 > MAX_STORAGE_PREFERENCES_BYTES {
@@ -207,6 +224,18 @@ impl StoragePreferences {
         self.load_error = None;
         Ok(())
     }
+
+    /// Updates the persistent Zstandard content-checksum toggle and saves it atomically.
+    pub fn set_require_zstd_checksum(&mut self, require: bool) -> std::io::Result<()> {
+        let previous = self.require_zstd_checksum;
+        self.require_zstd_checksum = Some(require);
+        if let Err(error) = self.persist_current() {
+            self.require_zstd_checksum = previous;
+            return Err(error);
+        }
+        self.load_error = None;
+        Ok(())
+    }
 }
 
 fn encode_scratch_directory_pref(path: &Path) -> std::io::Result<String> {
@@ -257,9 +286,10 @@ fn encode_scratch_directory_pref(path: &Path) -> std::io::Result<String> {
     Ok(encoded)
 }
 
-fn parse_storage_prefs(content: &str) -> Option<(Option<PathBuf>, Option<bool>)> {
+fn parse_storage_prefs(content: &str) -> Option<(Option<PathBuf>, Option<bool>, Option<bool>)> {
     let mut scratch = None;
     let mut cache = None;
+    let mut require_zstd_checksum = None;
     let mut parsed_any = false;
     for line in content.lines() {
         let line = line.strip_suffix('\r').unwrap_or(line);
@@ -311,9 +341,18 @@ fn parse_storage_prefs(content: &str) -> Option<(Option<PathBuf>, Option<bool>)>
             parsed_any = true;
             continue;
         }
+        if let Some(val) = line.strip_prefix("require_zstd_checksum=") {
+            match val.trim() {
+                "true" => require_zstd_checksum = Some(true),
+                "false" => require_zstd_checksum = Some(false),
+                _ => return None,
+            }
+            parsed_any = true;
+            continue;
+        }
         return None;
     }
-    parsed_any.then_some((scratch, cache))
+    parsed_any.then_some((scratch, cache, require_zstd_checksum))
 }
 
 /// Inspects available disk space for `directory` (validating custom scratch folders) and sums
@@ -380,6 +419,7 @@ mod tests {
 
         prefs.set_scratch_directory(Some(&scratch)).unwrap();
         prefs.set_index_cache_enabled(false).unwrap();
+        prefs.set_require_zstd_checksum(true).unwrap();
         let reloaded = StoragePreferences::load_from(Some(pref_path.clone()), true);
         assert_eq!(
             reloaded.scratch_directory.as_deref(),
@@ -387,12 +427,15 @@ mod tests {
         );
         assert_eq!(reloaded.index_cache_enabled, Some(false));
         assert!(!reloaded.index_cache_enabled());
+        assert_eq!(reloaded.require_zstd_checksum, Some(true));
+        assert!(reloaded.require_zstd_checksum());
         assert!(reloaded.load_error.is_none());
 
         prefs.set_scratch_directory(None).unwrap();
         let cleared = StoragePreferences::load_from(Some(pref_path), true);
         assert!(cleared.scratch_directory.is_none());
         assert_eq!(cleared.index_cache_enabled, Some(false));
+        assert_eq!(cleared.require_zstd_checksum, Some(true));
     }
 
     #[test]

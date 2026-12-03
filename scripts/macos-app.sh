@@ -110,6 +110,22 @@ verify_app() {
         printf 'error: gzip document support is missing from %s\n' "$app" >&2
         return 1
     }
+    [[ "$(plist_value CFBundleDocumentTypes.2.CFBundleTypeRole "$plist")" == Viewer ]] || {
+        printf 'error: Zstandard viewer role is missing from %s\n' "$app" >&2
+        return 1
+    }
+    [[ "$(plist_value CFBundleDocumentTypes.2.LSHandlerRank "$plist")" == Alternate ]] || {
+        printf 'error: Zstandard alternate handler rank is missing from %s\n' "$app" >&2
+        return 1
+    }
+    [[ "$(plist_value CFBundleDocumentTypes.2.LSItemContentTypes.0 "$plist")" == com.facebook.zstd-archive ]] || {
+        printf 'error: Zstandard document support is missing from %s\n' "$app" >&2
+        return 1
+    }
+    [[ "$(plist_value UTImportedTypeDeclarations.0.UTTypeIdentifier "$plist")" == com.facebook.zstd-archive ]] || {
+        printf 'error: Zstandard imported UTI declaration is missing from %s\n' "$app" >&2
+        return 1
+    }
 }
 
 verify_app_licenses() {

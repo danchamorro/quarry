@@ -1898,6 +1898,7 @@ pub struct InspectWorkflow {
     pub operation_diagnostic: Option<Diagnostic>,
     working_directory: PathBuf,
     custom_working_directory: bool,
+    require_zstd_checksum: bool,
     working_cleanup: WorkingCopyCleanup,
     decompression_slots: DecompressionSlots,
     // Declared last so private copy outlives any worker reading it.
@@ -1936,6 +1937,7 @@ impl InspectWorkflow {
             operation_diagnostic: None,
             working_directory,
             custom_working_directory,
+            require_zstd_checksum: false,
             working_cleanup,
             decompression_slots,
             private_copy: None,
@@ -1945,6 +1947,10 @@ impl InspectWorkflow {
     pub fn set_working_directory(&mut self, directory: PathBuf, custom: bool) {
         self.working_directory = directory;
         self.custom_working_directory = custom;
+    }
+
+    pub fn set_require_zstd_checksum(&mut self, require: bool) {
+        self.require_zstd_checksum = require;
     }
 
     pub fn busy(&self) -> bool {
@@ -2153,7 +2159,7 @@ impl InspectWorkflow {
             encoding: self.encoding,
             ..InspectionOptions::default()
         };
-        if crate::compressed::is_gzip(&path) && self.session_for_compressed_guard.is_none() {
+        if crate::compressed::is_compressed(&path) && self.session_for_compressed_guard.is_none() {
             if !write_slot_available {
                 self.message = Some("Wait for an active file operation to finish.".into());
                 return;
@@ -2167,7 +2173,8 @@ impl InspectWorkflow {
                 ));
                 return;
             }
-            let config = CompressedOpenConfig::new(self.working_directory.clone());
+            let mut config = CompressedOpenConfig::new(self.working_directory.clone());
+            config.require_checksum = self.require_zstd_checksum;
             let slot = self.decompression_slots.claim();
             match CompressedRawDecompressJob::start(&path, config, self.working_cleanup.clone()) {
                 Ok(job) => {

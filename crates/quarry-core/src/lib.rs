@@ -66,9 +66,10 @@ pub use combine_expand::{
 #[doc(hidden)]
 pub use compressed::test_pause as compressed_test_pause;
 pub use compressed::{
-    CompressedBootstrap, CompressedDecompressJob, CompressedOpenConfig, CompressedOpenOutcome,
-    CompressedProgress, CompressedRawDecompressJob, CompressedSourceGuard, CompressionFormat,
-    DecompressedCopy, detect_compression, is_compressed_destination, reject_compressed_destination,
+    ChecksumCoverage, CompressedBootstrap, CompressedDecompressJob, CompressedOpenConfig,
+    CompressedOpenOutcome, CompressedProgress, CompressedRawDecompressJob, CompressedSourceGuard,
+    CompressionFormat, DecompressedCopy, MAX_ZSTD_WINDOW_BYTES, MAX_ZSTD_WINDOW_LOG,
+    detect_compression, is_compressed_destination, reject_compressed_destination,
 };
 pub use date_time_sort::{
     DEFAULT_DATE_FORMAT_SUGGESTION_MAX_BYTES, DEFAULT_DATE_FORMAT_SUGGESTION_MAX_ROWS,
