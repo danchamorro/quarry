@@ -734,9 +734,10 @@ fn zstd_open_inspect_filter_export_and_require_checksum() {
     assert!(stdout.contains("Finding 1"), "{stdout}");
     assert!(fixture.leftovers().is_empty());
 
-    // 6. Large checksummed .csv.zst with --no-wait must NOT claim verified checksums before EOF.
+    // 6. Large checksummed .csv.zst (> 1 MiB sample window) with --no-wait must NOT claim
+    //    verified checksums before EOF, while full open rejects the corrupted late trailer.
     let mut large_csv = String::from("id,name,region,payload\n");
-    for i in 0..25_000 {
+    for i in 0..60_000 {
         large_csv.push_str(&format!("{i},row_{i:05},north,padding_{i:010}\n"));
     }
     let large_zst = fixture.path("large_ck.csv.zst");
