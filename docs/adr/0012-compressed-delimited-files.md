@@ -242,7 +242,10 @@ established above for gzip.
 - **Desktop packaging:** The macOS app bundle declares `com.facebook.zstd-archive`
   in `UTImportedTypeDeclarations` (`.zst`, `.zstd`, `application/zstd`) and registers
   it under `CFBundleDocumentTypes` with role `Viewer` and `LSHandlerRank = Alternate`.
-  The Linux `.desktop` entry includes `application/gzip;application/zstd;`.
+  Linux desktop integration intentionally avoids claiming generic `application/gzip`
+  or `application/zstd` MIME types in `dev.quarry.gpui.desktop` so unrelated archives
+  are not associated with Quarry (scoped compressed-delimited MIME globs remain
+  tracked separately).
 
 ### Decoder crate evaluation (`zstd-safe` vs `ruzstd`)
 

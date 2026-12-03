@@ -2455,7 +2455,7 @@ impl Document {
 
     pub fn live_watch_unavailable_reason(&self) -> Option<&'static str> {
         if self.is_compressed() {
-            return Some("Live Watch Mode is unavailable for compressed (.gz) files.");
+            return Some("Live Watch Mode is unavailable for compressed (.gz/.zst) files.");
         }
         if self.is_section() {
             return Some(

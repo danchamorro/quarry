@@ -2159,34 +2159,48 @@ impl InspectWorkflow {
             encoding: self.encoding,
             ..InspectionOptions::default()
         };
-        if crate::compressed::is_compressed(&path) && self.session_for_compressed_guard.is_none() {
-            if !write_slot_available {
-                self.message = Some("Wait for an active file operation to finish.".into());
-                return;
-            }
-            if self.custom_working_directory
-                && let Err(error) = quarry_core::validate_scratch_directory(&self.working_directory)
-            {
-                self.message = Some(crate::format_unavailable_scratch_notice(
-                    &self.working_directory,
-                    &error.to_string(),
-                ));
-                return;
-            }
-            let mut config = CompressedOpenConfig::new(self.working_directory.clone());
-            config.require_checksum = self.require_zstd_checksum;
-            let slot = self.decompression_slots.claim();
-            match CompressedRawDecompressJob::start(&path, config, self.working_cleanup.clone()) {
-                Ok(job) => {
-                    self.raw_decompression = Some(RawGzipDecompression {
-                        job,
-                        cancelled: false,
-                        _slot: slot,
-                    });
+        if self.session_for_compressed_guard.is_none() {
+            match quarry_core::detect_compression(&path) {
+                Ok(Some(_)) => {
+                    if !write_slot_available {
+                        self.message = Some("Wait for an active file operation to finish.".into());
+                        return;
+                    }
+                    if self.custom_working_directory
+                        && let Err(error) =
+                            quarry_core::validate_scratch_directory(&self.working_directory)
+                    {
+                        self.message = Some(crate::format_unavailable_scratch_notice(
+                            &self.working_directory,
+                            &error.to_string(),
+                        ));
+                        return;
+                    }
+                    let mut config = CompressedOpenConfig::new(self.working_directory.clone());
+                    config.require_checksum = self.require_zstd_checksum;
+                    let slot = self.decompression_slots.claim();
+                    match CompressedRawDecompressJob::start(
+                        &path,
+                        config,
+                        self.working_cleanup.clone(),
+                    ) {
+                        Ok(job) => {
+                            self.raw_decompression = Some(RawGzipDecompression {
+                                job,
+                                cancelled: false,
+                                _slot: slot,
+                            });
+                        }
+                        Err(error) => self.message = Some(Diagnostic::from_error(&error).details()),
+                    }
+                    return;
                 }
-                Err(error) => self.message = Some(Diagnostic::from_error(&error).details()),
+                Ok(None) => {}
+                Err(error) => {
+                    self.message = Some(Diagnostic::from_error(&error).details());
+                    return;
+                }
             }
-            return;
         }
         let inspect_path = self
             .private_copy
@@ -3211,6 +3225,47 @@ mod tests {
         assert_eq!(
             preview.sample_rows[0][26],
             JoinPreviewCell::Value("matched".into())
+        );
+    }
+
+    #[test]
+    fn inspect_workflow_rejects_tar_archives_and_misnamed_zst_without_plain_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let tar_zst = dir.path().join("bundle.tar.zst");
+        std::fs::write(&tar_zst, [0x28, 0xb5, 0x2f, 0xfd, 0, 0, 0, 0]).unwrap();
+        let misnamed = dir.path().join("plain.csv.zst");
+        std::fs::write(&misnamed, b"a,b\n1,2\n").unwrap();
+
+        let mut wf = InspectWorkflow::new(
+            scratch.path().to_path_buf(),
+            true,
+            WorkingCopyCleanup::default(),
+            DecompressionSlots::default(),
+        );
+        wf.configure_for_path(tar_zst);
+        wf.start_inspect(true);
+        assert!(!wf.busy(), "tar.zst must not start plain or raw inspection");
+        assert!(
+            wf.message
+                .as_deref()
+                .is_some_and(|m| m.contains("tar archive")),
+            "{:?}",
+            wf.message
+        );
+
+        wf.configure_for_path(misnamed);
+        wf.start_inspect(true);
+        assert!(
+            !wf.busy(),
+            "misnamed .zst must not fall through to plain inspection"
+        );
+        assert!(
+            wf.message
+                .as_deref()
+                .is_some_and(|m| m.contains("Zstandard signature")),
+            "{:?}",
+            wf.message
         );
     }
 }

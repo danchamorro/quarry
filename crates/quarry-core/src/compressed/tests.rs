@@ -309,16 +309,32 @@ fn rejects_tar_archives_bad_methods_and_misnamed_compressed_files() {
     assert!(
         reason(&detect_compression(&renamed_zstd).unwrap_err()).contains("Zstandard signature")
     );
-    for magic_first in 0x21_u8..=0x27 {
-        let legacy = write(
-            dir.path(),
-            &format!("legacy_{magic_first:02x}.zst"),
-            &[magic_first, 0xb5, 0x2f, 0xfd, 0, 0],
-        );
-        assert!(
-            reason(&detect_compression(&legacy).unwrap_err()).contains("Legacy Zstandard"),
-            "legacy magic 0x{magic_first:02x}"
-        );
+    // Legacy Zstandard v0.1 (big-endian magic FD 2F B5 1E) and v0.2–v0.7 (22..=27 B5 2F FD),
+    // both with .zst extension and with a neutral filename.
+    let legacy_magics: [[u8; 4]; 7] = [
+        [0xfd, 0x2f, 0xb5, 0x1e],
+        [0x22, 0xb5, 0x2f, 0xfd],
+        [0x23, 0xb5, 0x2f, 0xfd],
+        [0x24, 0xb5, 0x2f, 0xfd],
+        [0x25, 0xb5, 0x2f, 0xfd],
+        [0x26, 0xb5, 0x2f, 0xfd],
+        [0x27, 0xb5, 0x2f, 0xfd],
+    ];
+    for (idx, magic) in legacy_magics.iter().enumerate() {
+        let mut bytes = magic.to_vec();
+        bytes.extend_from_slice(&[0, 0]);
+        for ext in ["zst", "dat"] {
+            let legacy = write(
+                dir.path(),
+                &format!("legacy_v0{}_{ext}.{ext}", idx + 1),
+                &bytes,
+            );
+            assert!(
+                reason(&detect_compression(&legacy).unwrap_err()).contains("Legacy Zstandard"),
+                "legacy v0.{} ({ext})",
+                idx + 1
+            );
+        }
     }
 }
 
@@ -2603,6 +2619,32 @@ fn zstd_frame_custom(
     }
     let mut out = Vec::new();
     let mut chunk = vec![0_u8; 64 * 1024];
+    if !include_fcs && window_log.is_some() && !data.is_empty() {
+        // Stream without an end-of-stream hint on the first call so libzstd
+        // emits the requested Window_Descriptor instead of shrinking it to data.len().
+        let split = (data.len() / 2).max(1);
+        let mut first = InBuffer::around(&data[..split]);
+        while first.pos < first.src.len() {
+            let mut out_buf = OutBuffer::around(chunk.as_mut_slice());
+            cctx.compress_stream2(&mut out_buf, &mut first, ZSTD_EndDirective::ZSTD_e_continue)
+                .unwrap();
+            let written = out_buf.pos();
+            out.extend_from_slice(&chunk[..written]);
+        }
+        let mut rest = InBuffer::around(&data[split..]);
+        loop {
+            let mut out_buf = OutBuffer::around(chunk.as_mut_slice());
+            let remaining = cctx
+                .compress_stream2(&mut out_buf, &mut rest, ZSTD_EndDirective::ZSTD_e_end)
+                .unwrap();
+            let written = out_buf.pos();
+            out.extend_from_slice(&chunk[..written]);
+            if remaining == 0 && rest.pos == rest.src.len() {
+                break;
+            }
+        }
+        return out;
+    }
     let mut in_buf = InBuffer::around(data);
     loop {
         let mut out_buf = OutBuffer::around(chunk.as_mut_slice());
@@ -2660,11 +2702,16 @@ fn zstd_reads_single_multi_frame_and_checksum_coverage() {
         "expected checksum error, got: {err}"
     );
 
-    // Empty Zstandard frame.
-    let (decoded, coverage, frames) = decode_zstd(&zstd_frame(b"", true), true).unwrap();
-    assert!(decoded.is_empty());
+    // Empty-output Zstandard streams (zero total bytes) are rejected per ADR 0012 / RFC 8878 contract,
+    // while an individual empty frame concatenated with a non-empty frame remains valid.
+    let err = decode_zstd(&zstd_frame(b"", true), true).unwrap_err();
+    assert!(err.to_string().contains("empty output"), "{err}");
+    let mut empty_then_data = zstd_frame(b"", true);
+    empty_then_data.extend(zstd_frame(b"a,b\n1,2\n", true));
+    let (decoded, coverage, frames) = decode_zstd(&empty_then_data, true).unwrap();
+    assert_eq!(decoded, b"a,b\n1,2\n");
     assert_eq!(coverage, ChecksumCoverage::All);
-    assert_eq!(frames, 1);
+    assert_eq!(frames, 2);
 
     // Concatenated multi-frame with mixed checksum coverage -> ChecksumCoverage::Some.
     let mut mixed = zstd_frame(b"first,", true);
@@ -2731,7 +2778,11 @@ fn zstd_handles_skippable_frames_and_rejects_skippable_only_or_oversized() {
 
 #[test]
 fn zstd_rejects_corrupt_headers_legacy_dict_oversized_windows_and_trailing_data() {
-    // 1. Legacy v0.1..v0.7 magic after a skippable frame.
+    // 1. Legacy v0.1 (FD 2F B5 1E) and v0.7 magic after a skippable or modern frame.
+    let mut legacy_v01 = zstd_frame(b"a,b\n", true);
+    legacy_v01.extend_from_slice(&[0xfd, 0x2f, 0xb5, 0x1e, 0, 0, 0, 0]);
+    let err = decode_zstd(&legacy_v01, false).unwrap_err();
+    assert!(err.to_string().contains("Legacy Zstandard"), "{err}");
     let mut legacy = skippable_frame(0x184D_2A50, b"ok");
     legacy.extend_from_slice(&[0x27, 0xb5, 0x2f, 0xfd, 0, 0, 0, 0]);
     let err = decode_zstd(&legacy, false).unwrap_err();
@@ -2824,12 +2875,20 @@ fn zstd_rejects_corrupt_headers_legacy_dict_oversized_windows_and_trailing_data(
 #[test]
 fn zstd_window_log_27_bootstraps_fast_and_respects_max_decompressed_bytes() {
     let source_dir = tempfile::tempdir().unwrap();
-    // Build a streaming (no-FCS) frame with windowLog = 27 (128 MiB) containing 256 KiB of CSV.
+    // Build a streaming (no-FCS) frame with an actual windowLog = 27 (128 MiB) header.
     let mut csv = String::from("id,region,value\n");
     for i in 0..8_000 {
         csv.push_str(&format!("{i},north,{}\n", i * 7));
     }
     let bytes = zstd_frame_custom(csv.as_bytes(), true, false, Some(MAX_ZSTD_WINDOW_LOG));
+    // Prove the frame actually declares a non-single-segment 128 MiB window (wd = 17 << 3 = 0x88).
+    assert_eq!(bytes[4] & 0x20, 0, "expected non-single-segment frame");
+    assert_eq!(
+        bytes[5],
+        ((MAX_ZSTD_WINDOW_LOG - 10) as u8) << 3,
+        "expected exact 128 MiB window descriptor (0x88), got 0x{:02x}",
+        bytes[5]
+    );
     let path = write(source_dir.path(), "window27.csv.zst", &bytes);
 
     let started = Instant::now();
@@ -2844,13 +2903,43 @@ fn zstd_window_log_27_bootstraps_fast_and_respects_max_decompressed_bytes() {
     )
     .unwrap();
     assert_eq!(bootstrap.format(), CompressionFormat::Zstd);
-    assert_eq!(bootstrap.checksum_coverage(), ChecksumCoverage::All);
+    assert!(!bootstrap.reached_eof());
+    // Preview did not reach EOF, so whole-stream checksum coverage must NOT be reported yet.
+    assert_eq!(bootstrap.checksum_coverage(), None);
+    assert!(!bootstrap.saw_unchecksummed_frame());
     assert!(!bootstrap.first_rows.is_empty());
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "windowLog=27 bootstrap should stream first block immediately, took {:?}",
         started.elapsed()
     );
+
+    // Corrupting the late 4-byte checksum trailer beyond bootstrap_limit must not cause
+    // bootstrap to claim verified checksums, and full decompression must reject it.
+    let mut late_bad = bytes.clone();
+    let last = late_bad.len() - 1;
+    late_bad[last] ^= 0xff;
+    let late_bad_path = write(source_dir.path(), "late_bad_ck.csv.zst", &late_bad);
+    let late_bootstrap = CompressedBootstrap::open(
+        &late_bad_path,
+        OpenOptions {
+            bootstrap_limit: 4 * 1024,
+            ..OpenOptions::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!late_bootstrap.reached_eof());
+    assert_eq!(late_bootstrap.checksum_coverage(), None);
+    let temp = tempfile::tempdir().unwrap();
+    let err = late_bootstrap
+        .start_decompression(config(temp.path()), WorkingCopyCleanup::default())
+        .unwrap()
+        .wait()
+        .unwrap_err();
+    assert!(reason(&err).contains("checksum"), "{err}");
+    assert!(entries(temp.path()).is_empty());
 
     // Tight max_decompressed_bytes on a streaming no-FCS frame is strictly enforced during bootstrap!
     let err = CompressedBootstrap::open(
@@ -2890,7 +2979,8 @@ fn zstd_full_open_reopen_tar_probe_raw_inspect_and_require_checksum() {
 
     let bootstrap = CompressedBootstrap::open(&path, OpenOptions::default(), None, None).unwrap();
     assert_eq!(bootstrap.format(), CompressionFormat::Zstd);
-    assert_eq!(bootstrap.checksum_coverage(), ChecksumCoverage::None);
+    assert_eq!(bootstrap.checksum_coverage(), Some(ChecksumCoverage::None));
+    assert!(bootstrap.saw_unchecksummed_frame());
     assert!(bootstrap.reached_eof());
     assert_eq!(bootstrap.decompressed_size(), Some(payload.len() as u64));
     assert_eq!(
@@ -2982,6 +3072,8 @@ fn zstd_full_open_reopen_tar_probe_raw_inspect_and_require_checksum() {
         None,
     )
     .unwrap();
+    assert!(!bootstrap.reached_eof());
+    assert_eq!(bootstrap.checksum_coverage(), None);
     let CompressedOpenOutcome::Complete { session, .. } = bootstrap
         .start_decompression(config(temp.path()), WorkingCopyCleanup::default())
         .unwrap()
@@ -2997,14 +3089,27 @@ fn zstd_full_open_reopen_tar_probe_raw_inspect_and_require_checksum() {
     drop(session);
     assert!(entries(temp.path()).is_empty());
 
-    // 3. Disguised tar archive inside .csv.zst is rejected by 512-byte ustar probe!
-    let tar_zst = write(
-        source_dir.path(),
-        "disguised.csv.zst",
-        &zstd_frame(&tar_header(b"inner.csv"), true),
-    );
+    // 3. Disguised tar archive inside .csv.zst is rejected by 512-byte ustar probe in BOTH
+    //    bootstrap Open AND raw inspection (even when the 512-byte tar header spans two frames)!
+    let header = tar_header(b"inner.csv");
+    let mut split_tar = zstd_frame(&header[..200], true);
+    split_tar.extend(zstd_frame(&header[200..], true));
+    let tar_zst = write(source_dir.path(), "disguised.csv.zst", &split_tar);
     let err = CompressedBootstrap::open(&tar_zst, OpenOptions::default(), None, None).unwrap_err();
     assert!(reason(&err).contains("tar archive"), "{err}");
+    let raw_tar_err = CompressedRawDecompressJob::start(
+        &tar_zst,
+        config(temp.path()),
+        WorkingCopyCleanup::default(),
+    )
+    .unwrap()
+    .wait()
+    .unwrap_err();
+    assert!(
+        reason(&raw_tar_err).contains("tar archive"),
+        "{raw_tar_err}"
+    );
+    assert!(entries(temp.path()).is_empty());
 
     // 4. Raw inspection of malformed CSV inside valid .csv.zst works and reports checksum coverage.
     let raw_zst = write(
@@ -3039,13 +3144,91 @@ fn zstd_full_open_reopen_tar_probe_raw_inspect_and_require_checksum() {
 
 #[test]
 fn zstd_cancellation_stops_skippable_and_body_reads() {
-    let cancel = Arc::new(AtomicBool::new(true));
-    let mut data = skippable_frame(0x184D_2A50, &vec![0xab; 16 * 1024]);
+    struct TriggerCancelReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        trigger_at: usize,
+        cancel: Arc<AtomicBool>,
+    }
+
+    impl Read for TriggerCancelReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remaining = &self.data[self.pos..];
+            let n = remaining.len().min(buf.len()).min(1024);
+            buf[..n].copy_from_slice(&remaining[..n]);
+            self.pos += n;
+            if self.pos >= self.trigger_at {
+                self.cancel.store(true, Ordering::Release);
+            }
+            Ok(n)
+        }
+    }
+
+    // 1. Mid-skippable-payload cancellation stops well before reading the full 64 KiB payload.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut data = skippable_frame(0x184D_2A50, &vec![0xab; 64 * 1024]);
     data.extend(zstd_frame(b"a,b\n1,2\n", true));
-    let mut reader = ZstdFrames::try_new(BufReader::new(data.as_slice()), false)
-        .unwrap()
-        .with_cancel(cancel);
+    let mut reader = ZstdFrames::try_new(
+        BufReader::with_capacity(
+            1024,
+            TriggerCancelReader {
+                data: &data,
+                pos: 0,
+                trigger_at: 2 * 1024,
+                cancel: Arc::clone(&cancel),
+            },
+        ),
+        false,
+    )
+    .unwrap()
+    .with_cancel(cancel);
     let mut out = [0_u8; 64];
     let err = reader.read(&mut out).unwrap_err();
     assert!(is_cancelled(&err), "{err}");
+    assert!(
+        reader.input.get_ref().pos < 16 * 1024,
+        "skippable cancellation read too far: {} bytes",
+        reader.input.get_ref().pos
+    );
+
+    // 2. Mid-body cancellation stops after reading the first chunk instead of draining the whole frame.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut body = String::from("id,payload\n");
+    for i in 0..20_000 {
+        body.push_str(&format!("{i},row_payload_{i:06}_abcdef\n"));
+    }
+    let frame = zstd_frame(body.as_bytes(), true);
+    let mut reader = ZstdFrames::try_new(
+        BufReader::with_capacity(
+            1024,
+            TriggerCancelReader {
+                data: &frame,
+                pos: 0,
+                trigger_at: 2 * 1024,
+                cancel: Arc::clone(&cancel),
+            },
+        ),
+        false,
+    )
+    .unwrap()
+    .with_cancel(cancel);
+    let mut buf = [0_u8; 512];
+    let mut err = None;
+    for _ in 0..10_000 {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+    }
+    let err = err.expect("expected mid-body cancellation");
+    assert!(is_cancelled(&err), "{err}");
+    assert!(
+        reader.input.get_ref().pos < frame.len(),
+        "body cancellation drained entire frame ({} bytes)",
+        frame.len()
+    );
 }

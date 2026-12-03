@@ -10,6 +10,6 @@ Icon=dev.quarry.gpui
 Terminal=false
 Categories=Utility;TextEditor;
 Keywords=csv;tsv;delimited;table;spreadsheet;data;editor;large;
-MimeType=text/csv;text/tab-separated-values;text/x-comma-separated-values;text/plain;application/gzip;application/zstd;
+MimeType=text/csv;text/tab-separated-values;text/x-comma-separated-values;text/plain;
 StartupNotify=true
 StartupWMClass=dev.quarry.gpui

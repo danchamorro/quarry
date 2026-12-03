@@ -733,4 +733,28 @@ fn zstd_open_inspect_filter_export_and_require_checksum() {
     );
     assert!(stdout.contains("Finding 1"), "{stdout}");
     assert!(fixture.leftovers().is_empty());
+
+    // 6. Large checksummed .csv.zst with --no-wait must NOT claim verified checksums before EOF.
+    let mut large_csv = String::from("id,name,region,payload\n");
+    for i in 0..25_000 {
+        large_csv.push_str(&format!("{i},row_{i:05},north,padding_{i:010}\n"));
+    }
+    let large_zst = fixture.path("large_ck.csv.zst");
+    let mut large_bytes = zstd_bytes(large_csv.as_bytes(), true);
+    // Corrupt the final 4-byte checksum trailer so --no-wait cannot legitimately claim verified.
+    let last = large_bytes.len() - 1;
+    large_bytes[last] ^= 0xff;
+    std::fs::write(&large_zst, &large_bytes).unwrap();
+    let preview_out = success(&fixture.run(&["open", &text(&large_zst), "--no-wait"]));
+    assert!(
+        preview_out.contains("pending full-stream verification"),
+        "{preview_out}"
+    );
+    assert!(
+        !preview_out.contains("Integrity: verified (checksum)"),
+        "preview must not claim verified checksum before EOF: {preview_out}"
+    );
+    let full_err = failure(&fixture.run(&["open", &text(&large_zst)]));
+    assert!(full_err.contains("checksum"), "{full_err}");
+    assert!(fixture.leftovers().is_empty());
 }

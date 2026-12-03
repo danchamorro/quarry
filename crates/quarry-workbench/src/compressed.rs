@@ -353,7 +353,12 @@ impl Document {
         let integrity = self
             .session
             .compressed_checksum_coverage()
-            .and_then(quarry_core::ChecksumCoverage::status_note);
+            .and_then(quarry_core::ChecksumCoverage::status_note)
+            .or_else(|| {
+                self.session
+                    .compressed_has_unchecksummed_frame()
+                    .then_some("Integrity: structural only (no checksum)")
+            });
         Some(match integrity {
             Some(note) => format!(
                 "{name} (read-only) · {} → {expanded} · {note}",

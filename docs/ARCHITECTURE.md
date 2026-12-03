@@ -112,10 +112,11 @@ Bootstrap by sampling a bounded region and parsing enough rows for the first vie
 
 ## Compressed files
 
-Quarry opens gzip (`.gz`) delimited files read-only; see
-[ADR 0012](adr/0012-compressed-delimited-files.md). Detection uses the gzip
-signature, not the name. Zstandard, bzip2, XZ, ZIP, and tar archives are
-rejected with a message that names the format.
+Quarry opens gzip (`.gz`) and Zstandard (`.zst`, `.zstd`) delimited files
+read-only; see [ADR 0012](adr/0012-compressed-delimited-files.md). Detection uses
+the file signature, not the name. bzip2, XZ, ZIP, legacy Zstandard (v0.1–v0.7),
+and tar archives (`.tar.gz`, `.tgz`, `.tar.zst`, `.tzst`, or a 512-byte `ustar`
+header) are rejected with a message that names the format.
 
 `CompressedBootstrap` decompresses only as far as the first rows need, in
 memory. The app shows those rows at once through an inert preview session that
@@ -126,11 +127,17 @@ pass runs. On completion the document adopts the copy's `Session` and index, so
 no second scan runs, and search, filters, filtered export, Save As, and
 inspection read the copy unchanged.
 
-The pass verifies every gzip member's CRC-32 and length and rejects trailing
-data. It keeps a 256 MiB free-space reserve, checked before the first write and
-every 64 MiB (and up front with the exact size when the bootstrap verified it),
-and honours
-an optional decompressed-size cap (`--max-decompressed-bytes` in the CLI).
+The pass verifies every gzip member's CRC-32 and length, strictly validates every
+Zstandard frame per RFC 8878 §3.1 (concatenated data frames, bounded skippable
+frames, pre-allocation `128 MiB` / `windowLog <= 27` window bound, no external
+dictionaries, declared `Frame_Content_Size`, and any present xxHash64 content
+checksum), and rejects empty-output streams and trailing data. Valid checksum-free
+Zstandard frames are accepted by default and reported as
+`Integrity: structural only (no checksum)`, with `--require-checksum` (CLI) and a
+persisted desktop setting to fail closed when checksums are absent. It keeps a
+256 MiB free-space reserve, checked before the first write and every 64 MiB (and
+up front with the exact size when the bootstrap verified it), and honours an
+optional decompressed-size cap (`--max-decompressed-bytes` in the CLI).
 Cancelling, a failure, or closing the document deletes the copy; the CLI also
 cancels on Ctrl-C. In the app, a cancelled or failed open keeps only the
 bootstrap rows as a preview, and an active decompression counts against the

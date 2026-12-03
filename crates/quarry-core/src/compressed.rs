@@ -68,6 +68,9 @@ const TRAILING_DATA: &str = "Unexpected data follows the end of the gzip stream;
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 const ZSTD_SKIPPABLE_SUFFIX: [u8; 3] = [0x2a, 0x4d, 0x18];
+/// Legacy Zstandard v0.1 wrote its magic big-endian (`0xFD2FB51E` BE -> `FD 2F B5 1E` on wire).
+const ZSTD_V01_LEGACY_MAGIC: [u8; 4] = [0xfd, 0x2f, 0xb5, 0x1e];
+/// Legacy Zstandard v0.2–v0.7 wrote little-endian `0xFD2FB522..=0xFD2FB527`.
 const ZSTD_LEGACY_SUFFIX: [u8; 3] = [0xb5, 0x2f, 0xfd];
 /// Maximum Zstandard decompression window exponent (`2^27 = 128 MiB`), enforced
 /// from the parsed RFC 8878 frame header before allocating decoder buffers.
@@ -213,7 +216,10 @@ fn is_zstd_skippable_magic(bytes: &[u8]) -> bool {
 }
 
 fn is_zstd_legacy_magic(bytes: &[u8]) -> bool {
-    bytes.len() >= 4 && (0x21..=0x27).contains(&bytes[0]) && bytes[1..4] == ZSTD_LEGACY_SUFFIX
+    bytes.starts_with(&ZSTD_V01_LEGACY_MAGIC)
+        || (bytes.len() >= 4
+            && (0x22..=0x27).contains(&bytes[0])
+            && bytes[1..4] == ZSTD_LEGACY_SUFFIX)
 }
 
 fn lowercase_name(path: &Path) -> String {
@@ -567,6 +573,13 @@ impl<R: BufRead> CompressedStream<R> {
             Self::Zstd(reader) => reader.checksum_coverage(),
         }
     }
+
+    fn saw_unchecksummed_frame(&self) -> bool {
+        match self {
+            Self::Gzip(_) => false,
+            Self::Zstd(reader) => reader.saw_unchecksummed_frame(),
+        }
+    }
 }
 
 impl<R: BufRead> Read for CompressedStream<R> {
@@ -860,6 +873,7 @@ enum ZstdState {
     Body {
         expected_fcs: Option<u64>,
         frame_bytes: u64,
+        has_checksum: bool,
     },
     End,
 }
@@ -872,8 +886,8 @@ enum ZstdState {
 /// header bits, legacy v0.1–v0.7 frames, and missing required content checksums
 /// are rejected before allocating decoder window buffers. Content checksums and
 /// declared `Frame_Content_Size` values are verified for every frame, skippable-only
-/// streams and trailing garbage are rejected, and cancellation is checked before
-/// every frame step and while skipping skippable payloads.
+/// or empty-output streams and trailing garbage are rejected, and cancellation is
+/// checked before every frame step and while skipping skippable payloads.
 pub(crate) struct ZstdFrames<R> {
     input: R,
     dctx: DCtx<'static>,
@@ -882,10 +896,16 @@ pub(crate) struct ZstdFrames<R> {
     header_len: usize,
     header_pos: usize,
     data_frames: u64,
+    total_output_bytes: u64,
     skippable_frames: u64,
     skippable_bytes: u64,
+    /// Counts are incremented only after a frame finishes (`res == 0`) and its
+    /// trailer (including any xxHash64 content checksum and FCS) verifies cleanly.
     frames_with_checksum: u64,
     frames_without_checksum: u64,
+    /// True as soon as any frame header without a content checksum is observed,
+    /// even during a bounded preview before the frame completes.
+    saw_unchecksummed_frame: bool,
     require_checksum: bool,
     state: ZstdState,
     cancel: Option<Arc<AtomicBool>>,
@@ -905,10 +925,12 @@ impl<R: BufRead> ZstdFrames<R> {
             header_len: 0,
             header_pos: 0,
             data_frames: 0,
+            total_output_bytes: 0,
             skippable_frames: 0,
             skippable_bytes: 0,
             frames_with_checksum: 0,
             frames_without_checksum: 0,
+            saw_unchecksummed_frame: false,
             require_checksum,
             state: ZstdState::FrameHeader,
             cancel: None,
@@ -934,6 +956,33 @@ impl<R: BufRead> ZstdFrames<R> {
         }
     }
 
+    pub(crate) fn saw_unchecksummed_frame(&self) -> bool {
+        self.saw_unchecksummed_frame || self.frames_without_checksum > 0
+    }
+
+    fn finish_frame(
+        &mut self,
+        expected_fcs: Option<u64>,
+        frame_bytes: u64,
+        has_checksum: bool,
+    ) -> io::Result<()> {
+        if let Some(expected) = expected_fcs
+            && frame_bytes != expected
+        {
+            return Err(corrupt(
+                "The Zstandard frame content size does not match the decompressed data; the file is corrupt.",
+            ));
+        }
+        self.data_frames += 1;
+        if has_checksum {
+            self.frames_with_checksum += 1;
+        } else {
+            self.frames_without_checksum += 1;
+        }
+        self.state = ZstdState::FrameHeader;
+        Ok(())
+    }
+
     fn check_cancelled(&self) -> io::Result<()> {
         if self
             .cancel
@@ -955,6 +1004,11 @@ impl<R: BufRead> ZstdFrames<R> {
                     } else {
                         "The Zstandard signature is missing; the file is not valid Zstandard data."
                     }));
+                }
+                if self.total_output_bytes == 0 {
+                    return Err(corrupt(
+                        "The Zstandard stream decompresses to empty output (0 bytes).",
+                    ));
                 }
                 self.state = ZstdState::End;
                 return Ok(false);
@@ -1160,10 +1214,8 @@ impl<R: BufRead> ZstdFrames<R> {
                 ));
             }
 
-            if has_checksum {
-                self.frames_with_checksum += 1;
-            } else {
-                self.frames_without_checksum += 1;
+            if !has_checksum {
+                self.saw_unchecksummed_frame = true;
             }
 
             self.dctx
@@ -1174,6 +1226,7 @@ impl<R: BufRead> ZstdFrames<R> {
             self.state = ZstdState::Body {
                 expected_fcs,
                 frame_bytes: 0,
+                has_checksum,
             };
             return Ok(true);
         }
@@ -1245,6 +1298,7 @@ impl<R: BufRead> Read for ZstdFrames<R> {
                 ZstdState::Body {
                     expected_fcs,
                     mut frame_bytes,
+                    has_checksum,
                 } => {
                     if self.header_pos < self.header_len {
                         let mut in_buf =
@@ -1258,16 +1312,10 @@ impl<R: BufRead> Read for ZstdFrames<R> {
                         let produced = out_buf.pos();
                         self.header_pos += consumed;
                         frame_bytes = frame_bytes.saturating_add(produced as u64);
+                        self.total_output_bytes =
+                            self.total_output_bytes.saturating_add(produced as u64);
                         if res == 0 {
-                            if let Some(expected) = expected_fcs
-                                && frame_bytes != expected
-                            {
-                                return Err(corrupt(
-                                    "The Zstandard frame content size does not match the decompressed data; the file is corrupt.",
-                                ));
-                            }
-                            self.data_frames += 1;
-                            self.state = ZstdState::FrameHeader;
+                            self.finish_frame(expected_fcs, frame_bytes, has_checksum)?;
                             if produced > 0 {
                                 return Ok(produced);
                             }
@@ -1276,6 +1324,7 @@ impl<R: BufRead> Read for ZstdFrames<R> {
                         self.state = ZstdState::Body {
                             expected_fcs,
                             frame_bytes,
+                            has_checksum,
                         };
                         if produced > 0 {
                             return Ok(produced);
@@ -1300,16 +1349,10 @@ impl<R: BufRead> Read for ZstdFrames<R> {
                     let produced = out_buf.pos();
                     self.input.consume(consumed);
                     frame_bytes = frame_bytes.saturating_add(produced as u64);
+                    self.total_output_bytes =
+                        self.total_output_bytes.saturating_add(produced as u64);
                     if res == 0 {
-                        if let Some(expected) = expected_fcs
-                            && frame_bytes != expected
-                        {
-                            return Err(corrupt(
-                                "The Zstandard frame content size does not match the decompressed data; the file is corrupt.",
-                            ));
-                        }
-                        self.data_frames += 1;
-                        self.state = ZstdState::FrameHeader;
+                        self.finish_frame(expected_fcs, frame_bytes, has_checksum)?;
                         if produced > 0 {
                             return Ok(produced);
                         }
@@ -1318,6 +1361,7 @@ impl<R: BufRead> Read for ZstdFrames<R> {
                     self.state = ZstdState::Body {
                         expected_fcs,
                         frame_bytes,
+                        has_checksum,
                     };
                     if produced > 0 {
                         return Ok(produced);
@@ -1475,7 +1519,11 @@ impl Seek for BootstrapStream<'_> {
 pub struct CompressedBootstrap {
     path: PathBuf,
     format: CompressionFormat,
-    checksum_coverage: ChecksumCoverage,
+    /// Whole-stream checksum coverage, populated only when bootstrap reached EOF
+    /// and verified every frame trailer.
+    checksum_coverage: Option<ChecksumCoverage>,
+    /// True if any previewed frame header omitted a content checksum.
+    saw_unchecksummed_frame: bool,
     require_checksum: bool,
     source_stamp: SourceStamp,
     encoding: Encoding,
@@ -1615,7 +1663,8 @@ impl CompressedBootstrap {
         )? {
             return Err(QuarryError::SourceChanged);
         }
-        let checksum_coverage = stream.decoder.checksum_coverage();
+        let checksum_coverage = stream.eof.then(|| stream.decoder.checksum_coverage());
+        let saw_unchecksummed_frame = stream.decoder.saw_unchecksummed_frame();
         Ok(Self {
             decompressed_size: stream.eof.then_some(stream.bytes.len() as u64),
             compressed_bytes_read: counter.load(Ordering::Relaxed),
@@ -1623,6 +1672,7 @@ impl CompressedBootstrap {
             path,
             format,
             checksum_coverage,
+            saw_unchecksummed_frame,
             require_checksum,
             source_stamp,
             encoding,
@@ -1644,9 +1694,15 @@ impl CompressedBootstrap {
         self.format
     }
 
-    /// Content-checksum coverage observed across the frames decoded during bootstrap.
-    pub fn checksum_coverage(&self) -> ChecksumCoverage {
+    /// Verified whole-stream content-checksum coverage when bootstrap reached EOF;
+    /// `None` when the file extends beyond the bounded bootstrap preview.
+    pub fn checksum_coverage(&self) -> Option<ChecksumCoverage> {
         self.checksum_coverage
+    }
+
+    /// True if any frame header read during bootstrap omitted a content checksum.
+    pub fn saw_unchecksummed_frame(&self) -> bool {
+        self.saw_unchecksummed_frame
     }
 
     pub fn compressed_size(&self) -> u64 {
@@ -1698,6 +1754,7 @@ impl CompressedBootstrap {
             compressed: Some(Arc::new(CompressedBacking {
                 format: self.format,
                 checksum_coverage: self.checksum_coverage,
+                saw_unchecksummed_frame: self.saw_unchecksummed_frame,
                 source_path: self.path.clone(),
                 source_stamp: self.source_stamp.clone(),
                 workspace: None,
@@ -1918,7 +1975,8 @@ pub enum CompressedOpenOutcome {
 /// Owns the private decompressed copy for as long as any session uses it.
 pub(crate) struct CompressedBacking {
     format: CompressionFormat,
-    checksum_coverage: ChecksumCoverage,
+    checksum_coverage: Option<ChecksumCoverage>,
+    saw_unchecksummed_frame: bool,
     source_path: PathBuf,
     source_stamp: SourceStamp,
     workspace: Option<SpillWorkspace>,
@@ -1932,6 +1990,7 @@ impl fmt::Debug for CompressedBacking {
         f.debug_struct("CompressedBacking")
             .field("format", &self.format)
             .field("checksum_coverage", &self.checksum_coverage)
+            .field("saw_unchecksummed_frame", &self.saw_unchecksummed_frame)
             .field("source_path", &self.source_path)
             .finish_non_exhaustive()
     }
@@ -1942,8 +2001,12 @@ impl CompressedBacking {
         self.format
     }
 
-    pub(crate) fn checksum_coverage(&self) -> ChecksumCoverage {
+    pub(crate) fn checksum_coverage(&self) -> Option<ChecksumCoverage> {
         self.checksum_coverage
+    }
+
+    pub(crate) fn saw_unchecksummed_frame(&self) -> bool {
+        self.saw_unchecksummed_frame
     }
 
     pub(crate) fn source_path(&self) -> &Path {
@@ -2243,6 +2306,7 @@ impl CopyWorker {
             Ok(Some(backing_stamp))
         })();
         let checksum_coverage = decoder.checksum_coverage();
+        let saw_unchecksummed_frame = decoder.saw_unchecksummed_frame();
         drop(output);
         drop(decoder);
         let stamp = match written {
@@ -2263,7 +2327,8 @@ impl CopyWorker {
             stamp,
             backing: CompressedBacking {
                 format,
-                checksum_coverage,
+                checksum_coverage: Some(checksum_coverage),
+                saw_unchecksummed_frame,
                 source_path,
                 source_stamp,
                 workspace: Some(workspace),
@@ -2437,7 +2502,9 @@ impl DecompressedCopy {
     }
 
     pub fn checksum_coverage(&self) -> ChecksumCoverage {
-        self.backing.checksum_coverage()
+        self.backing
+            .checksum_coverage()
+            .expect("completed decompressed copy always records whole-stream checksum coverage")
     }
 
     pub fn compressed_size(&self) -> u64 {
@@ -2642,6 +2709,9 @@ fn decompress(
         None => config.index_config.chunk_bytes,
     };
     let mut chunk = vec![0; chunk_bytes];
+    let mut tar_probe = [0_u8; TAR_PROBE_BYTES];
+    let mut tar_probe_len = 0_usize;
+    let mut tar_checked = false;
     let mut written = 0_u64;
     // Free space is checked before the first write, once per interval, and whenever
     // the next chunk exceeds the headroom above the reserve that the last check
@@ -2659,6 +2729,18 @@ fn decompress(
         };
         if read == 0 {
             break;
+        }
+        if !tar_checked {
+            let need = TAR_PROBE_BYTES - tar_probe_len;
+            let take = read.min(need);
+            tar_probe[tar_probe_len..tar_probe_len + take].copy_from_slice(&chunk[..take]);
+            tar_probe_len += take;
+            if tar_probe_len == TAR_PROBE_BYTES {
+                tar_checked = true;
+                if looks_like_tar(&tar_probe) {
+                    return Err(tar_archive(source_path));
+                }
+            }
         }
         let total = written.saturating_add(read as u64);
         if let Some(limit) = config.max_decompressed_bytes
@@ -2757,10 +2839,19 @@ impl Session {
         self.compressed.as_ref().map(|backing| backing.format())
     }
 
+    /// Verified whole-stream content-checksum coverage for a compressed document
+    /// (`None` for ordinary files or unverified preview sessions).
     pub fn compressed_checksum_coverage(&self) -> Option<ChecksumCoverage> {
         self.compressed
             .as_ref()
-            .map(|backing| backing.checksum_coverage())
+            .and_then(|backing| backing.checksum_coverage())
+    }
+
+    /// True if any previewed or decoded frame of a compressed document lacked a content checksum.
+    pub fn compressed_has_unchecksummed_frame(&self) -> bool {
+        self.compressed
+            .as_ref()
+            .is_some_and(|backing| backing.saw_unchecksummed_frame())
     }
 
     /// The compressed file the user opened; `path()` names the private copy.

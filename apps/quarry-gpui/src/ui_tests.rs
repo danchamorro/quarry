@@ -10492,15 +10492,8 @@ fn zstd_compressed_lifecycle_checksum_notice_and_storage_preference(cx: &mut Tes
                 cx,
             )
         });
-        assert!(
-            !outcome.errors.is_empty(),
-            "expected checksum-free .zst to be rejected"
-        );
-        assert!(
-            outcome.errors[0].contains("content checksum"),
-            "{:?}",
-            outcome.errors
-        );
+        let err = outcome.expect_err("expected checksum-free .zst to be rejected");
+        assert!(err.text.contains("content checksum"), "{err:?}");
     });
 
     // Opening checksummed .csv.zst still succeeds and has no structural-only warning.

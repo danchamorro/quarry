@@ -5022,7 +5022,7 @@ fn open_input_for_filter(
         format,
         checksum_coverage: session
             .compressed_checksum_coverage()
-            .unwrap_or_else(|| bootstrap.checksum_coverage()),
+            .expect("completed compressed session always records whole-stream checksum coverage"),
         compressed_size: bootstrap.compressed_size(),
         decompressed_size: session.file_size,
         bootstrap: bootstrap.metrics.first_rows,
@@ -5077,7 +5077,7 @@ fn open_input(
         format,
         checksum_coverage: session
             .compressed_checksum_coverage()
-            .unwrap_or_else(|| bootstrap.checksum_coverage()),
+            .expect("completed compressed session always records whole-stream checksum coverage"),
         compressed_size: bootstrap.compressed_size(),
         decompressed_size: session.file_size,
         bootstrap: bootstrap.metrics.first_rows,
@@ -5266,7 +5266,13 @@ fn open_compressed(request: CompressedOpenRequest<'_>) -> CliResult<()> {
     println!("Quarry\n");
     println!("File: {}", request.path.display());
     println!("Compression: {}", compression_name(request.format));
-    println!("Integrity: {}", bootstrap.checksum_coverage().cli_summary());
+    match bootstrap.checksum_coverage() {
+        Some(coverage) => println!("Integrity: {}", coverage.cli_summary()),
+        None if bootstrap.saw_unchecksummed_frame() => println!(
+            "Integrity: structural only so far (no checksum on previewed frame; full stream not yet verified)"
+        ),
+        None => println!("Integrity: pending full-stream verification (preview only)"),
+    }
     println!(
         "Compressed size: {} ({} bytes)",
         human_bytes(bootstrap.compressed_size()),
@@ -5374,7 +5380,7 @@ fn open_compressed(request: CompressedOpenRequest<'_>) -> CliResult<()> {
         session.file_size
     );
     if let Some(final_coverage) = session.compressed_checksum_coverage()
-        && final_coverage != bootstrap.checksum_coverage()
+        && bootstrap.checksum_coverage() != Some(final_coverage)
     {
         println!("Integrity: {}", final_coverage.cli_summary());
     }
