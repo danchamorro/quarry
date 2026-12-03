@@ -3540,7 +3540,7 @@ fn preview_row(
         (text_budget / max_slots).clamp(16, 256)
     };
     let mut remaining = limit;
-    let mut output = Vec::with_capacity(max_slots);
+    let mut output = Vec::new();
     for field in parsed {
         if remaining < slot_bytes {
             break;
@@ -3564,6 +3564,7 @@ fn preview_row(
         remaining = avail.saturating_sub(value.len());
         output.push(value);
     }
+    output.shrink_to_fit();
     Ok(output)
 }
 
@@ -5807,7 +5808,19 @@ mod tests {
         let zero_budget = preview_row(&many_empty, b',', 0, JoinConfig::default()).unwrap();
         assert!(zero_budget.is_empty());
         let capped_empty = preview_row(&many_empty, b',', 512, JoinConfig::default()).unwrap();
-        assert!(capped_empty.len() * std::mem::size_of::<String>() <= 512);
+        assert!(capped_empty.capacity() * std::mem::size_of::<String>() <= 512);
+
+        // Mixed populated + empty row must bound retained Vec slot capacity + String text capacity.
+        let mut mixed_fields = vec!["a".repeat(256), "b".repeat(256)];
+        mixed_fields.extend(std::iter::repeat_n(String::new(), 18));
+        let mixed_record = mixed_fields.join(",");
+        let mixed = preview_row(mixed_record.as_bytes(), b',', 480, JoinConfig::default()).unwrap();
+        let retained_bytes = mixed.capacity() * std::mem::size_of::<String>()
+            + mixed.iter().map(String::capacity).sum::<usize>();
+        assert!(
+            retained_bytes <= 480,
+            "retained capacity {retained_bytes} exceeded row limit 480"
+        );
     }
     #[cfg(unix)]
     #[test]
