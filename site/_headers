@@ -1,0 +1,11 @@
+/
+  Cache-Control: public, max-age=300
+  X-Content-Type-Options: nosniff
+
+/og-card.png
+  Cache-Control: public, max-age=86400
+  X-Content-Type-Options: nosniff
+
+/favicon.png
+  Cache-Control: public, max-age=86400
+  X-Content-Type-Options: nosniff
