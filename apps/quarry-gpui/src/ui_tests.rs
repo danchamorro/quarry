@@ -10022,3 +10022,143 @@ fn combine_v2_folder_align_drift_report_and_accessibility_semantics(cx: &mut Tes
         "a,b,c,_source_file\n2,y,,part2.csv\nx,10,z,part10.csv\n"
     );
 }
+
+#[gpui_kit::test]
+fn join_preview_redesign_shows_early_preview_match_rates_zero_match_explanations_and_wide_table(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let main_path = dir.path().join("WideOrders.csv");
+    let add_path = dir.path().join("WidePayments.csv");
+    let disjoint_path = dir.path().join("Disjoint.csv");
+    std::fs::write(
+        &main_path,
+        "order_id,c2,c3,c4,c5,c6,c7\n1,a,b,c,d,e,f\n2,g,h,i,j,k,l\n3,m,n,o,p,q,r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &add_path,
+        "order_id,p2,p3,p4,p5,p6\n1,paid,us,card,ok,tail1\n2,pending,eu,wire,ok,tail2\n",
+    )
+    .unwrap();
+    std::fs::write(&disjoint_path, "order_id,p2\n999,none\n").unwrap();
+
+    let controller = init_test_app(cx);
+    let (handle, view) = open_test_window(cx, &controller);
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| q.open_join_dialog_now(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.join_set_file_side(0, main_path.clone(), cx).unwrap();
+            c.join_set_file_side(1, add_path.clone(), cx).unwrap();
+        });
+    });
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).join();
+        !wf.busy() && wf.headers[0].is_some() && wf.headers[1].is_some()
+    });
+
+    // Pre-analysis early preview provides output columns & sample rows only (no match rates).
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("join-preview").visible());
+        assert!(window.find(("join-out-col", 0usize)).visible());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let wf = controller.read(cx).join();
+        assert!(wf.analysis_preview().is_none());
+        let early = wf.early_preview().expect("early preview before analysis");
+        assert_eq!(early.output_headers.len(), 13);
+        assert_eq!(early.sample_rows.len(), 3);
+        assert_eq!(early.sample_rows[0][0], "1");
+        assert_eq!(early.sample_rows[0][12], "tail1");
+        assert_eq!(early.sample_rows[2][12], "");
+    });
+
+    // Click the actual Preview button in the GPUI dialog.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("join-preview", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).join();
+        !wf.busy() && wf.plan.is_some()
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("join-choose-dest").visible());
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        let wf = controller.read(cx).join();
+        assert!(wf.early_preview().is_none());
+        let preview = wf.analysis_preview().expect("analysis preview");
+        assert!(!preview.zero_matches);
+        assert!(preview.zero_match_explanation.is_none());
+        assert_eq!(preview.output_headers.len(), 13);
+        assert_eq!(preview.sides[0].match_rate.percentage, "66.7%");
+        assert_eq!(preview.sides[1].match_rate.percentage, "100%");
+        assert_eq!(preview.sample_rows.len(), 3);
+    });
+
+    // Switch Additional input to disjoint keys and click through all 4 join modes via UI buttons.
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.join_set_file_side(1, disjoint_path.clone(), cx).unwrap();
+        });
+    });
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).join();
+        !wf.busy() && wf.headers[1].is_some()
+    });
+
+    for (mode_ix, expected_rows, expected_fragment) in [
+        (0usize, 3u64, "WideOrders.csv"), // Left
+        (1usize, 0u64, "empty"),          // Inner
+        (2usize, 1u64, "Disjoint.csv"),   // Right
+        (3usize, 4u64, "Full Outer"),     // Full Outer
+    ] {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click(("join-mode", mode_ix), cx);
+            window.render_frame(cx);
+            window.click("join-preview", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+            let wf = controller.read(cx).join();
+            !wf.busy() && wf.plan.is_some()
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.update(|cx| {
+            let preview = controller
+                .read(cx)
+                .join()
+                .analysis_preview()
+                .expect("zero-match analysis preview");
+            assert!(preview.zero_matches);
+            assert_eq!(preview.output_rows, expected_rows);
+            assert_eq!(preview.sides[0].match_rate.percentage, "0%");
+            assert_eq!(preview.sides[1].match_rate.percentage, "0%");
+            assert!(
+                preview
+                    .zero_match_explanation
+                    .as_deref()
+                    .is_some_and(|s| s.contains(expected_fragment)),
+                "mode_ix {mode_ix} explanation {:?} did not mention {expected_fragment:?}",
+                preview.zero_match_explanation
+            );
+        });
+    }
+}

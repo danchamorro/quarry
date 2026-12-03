@@ -206,14 +206,22 @@ impl Default for JoinFormat {
 #[derive(Clone, Debug)]
 pub struct JoinSourceVersion(SourceStamp);
 
-/// Bounded labels for selecting a saved input's key column.
+/// Bounded labels and initial sample rows for key picking and early pre-analysis preview.
 pub struct JoinHeader {
     pub delimiter: u8,
     pub encoding: Encoding,
     pub has_header: bool,
     pub columns: Vec<String>,
+    /// Up to 5 bounded initial data rows (clipped per cell and capped in total bytes) for
+    /// early pre-analysis preview (output columns + sample rows only; no provisional rates).
+    pub sample_rows: Vec<Vec<String>>,
     pub source_version: JoinSourceVersion,
 }
+
+const EARLY_PREVIEW_SAMPLE_ROWS: usize = 5;
+const EARLY_PREVIEW_CELL_BYTES: usize = 128;
+const EARLY_PREVIEW_TOTAL_BYTES: usize = 64 * 1024;
+const EARLY_PREVIEW_SCAN_LIMIT: usize = 256 * 1024;
 
 /// Check cancellation between bounded filesystem reads and seeks.
 struct HeaderReader<'a, R> {
@@ -335,11 +343,154 @@ fn header_info_using(
         } else {
             vec![String::new(); parsed.len()]
         };
+
+        // Best-effort bounded sample rows for early pre-analysis preview. Malformed or oversized
+        // data rows stop sample collection without failing header discovery (full analysis reports
+        // data-row errors explicitly).
+        let mut sample_rows: Vec<Vec<String>> = Vec::new();
+        let mut sample_budget = EARLY_PREVIEW_TOTAL_BYTES;
+        let push_sample_fields = |row_fields: &[Cow<'_, [u8]>],
+                                  out: &mut Vec<Vec<String>>,
+                                  budget: &mut usize|
+         -> bool {
+            let mut clipped = Vec::with_capacity(row_fields.len());
+            for field in row_fields {
+                let Ok(text) = std::str::from_utf8(field) else {
+                    return false;
+                };
+                let limit = EARLY_PREVIEW_CELL_BYTES.min(*budget);
+                let cell = clip_label(text, limit);
+                *budget = budget.saturating_sub(cell.len());
+                clipped.push(cell);
+            }
+            out.push(clipped);
+            true
+        };
+        if !format.has_header {
+            let _ = push_sample_fields(&parsed, &mut sample_rows, &mut sample_budget);
+        }
+        let extra_wanted = EARLY_PREVIEW_SAMPLE_ROWS.saturating_sub(sample_rows.len());
+        if extra_wanted > 0
+            && sample_budget > 0
+            && let Ok(mut scanner) = RecordScanner::new(delimiter, encoding)
+        {
+            let mut sample_buf = bytes;
+            let mut sample_ends: Vec<u64> = Vec::with_capacity(extra_wanted);
+            let mut scan_ok = true;
+            if end < sample_buf.len() {
+                scan_ok = scanner
+                    .scan_chunk(&sample_buf[end..], end as u64, |rec_end| {
+                        if sample_ends.len() < extra_wanted {
+                            sample_ends.push(rec_end);
+                        }
+                    })
+                    .is_ok();
+            }
+            let file_size = stamp.file_size();
+            let scan_limit = EARLY_PREVIEW_SCAN_LIMIT.max(sample_buf.len());
+            if scan_ok && sample_ends.len() < extra_wanted && sample_buf.len() < scan_limit {
+                let mut chunk =
+                    vec![0_u8; encoding.chunk_size(crate::DEFAULT_READ_CHUNK.min(scan_limit))];
+                while sample_ends.len() < extra_wanted
+                    && sample_buf.len() < scan_limit
+                    && (sample_buf.len() as u64) < file_size
+                {
+                    if state.is_cancelled() {
+                        break;
+                    }
+                    let mut allowed = (scan_limit - sample_buf.len()).min(chunk.len());
+                    if encoding.is_utf16() {
+                        allowed &= !1;
+                    }
+                    if allowed == 0 {
+                        break;
+                    }
+                    match encoding.read_chunk(&mut reader, &mut chunk[..allowed]) {
+                        Ok(0) => break,
+                        Ok(read) => {
+                            let start_off = sample_buf.len() as u64;
+                            sample_buf.extend_from_slice(&chunk[..read]);
+                            if scanner
+                                .scan_chunk(&chunk[..read], start_off, |rec_end| {
+                                    if sample_ends.len() < extra_wanted {
+                                        sample_ends.push(rec_end);
+                                    }
+                                })
+                                .is_err()
+                            {
+                                scan_ok = false;
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            scan_ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if scan_ok
+                && sample_ends.len() < extra_wanted
+                && (sample_buf.len() as u64) == file_size
+                && end < sample_buf.len()
+            {
+                let _ = scanner.finish(sample_buf.len() as u64, |rec_end| {
+                    if sample_ends.len() < extra_wanted {
+                        sample_ends.push(rec_end);
+                    }
+                });
+            }
+            let mut rec_start = end;
+            for (idx, &rec_end_u64) in sample_ends.iter().enumerate() {
+                if sample_budget == 0 || state.is_cancelled() {
+                    break;
+                }
+                let rec_end = rec_end_u64 as usize;
+                if rec_end <= rec_start || rec_end > sample_buf.len() {
+                    break;
+                }
+                let raw = &sample_buf[rec_start..rec_end];
+                rec_start = rec_end;
+                let Ok(decoded_row) = encoding.decode(raw, RECORD_LIMIT) else {
+                    break;
+                };
+                let physical_row = (idx + 1) as u64;
+                let effective_row = match working {
+                    Some(source) => {
+                        match source.record(
+                            &decoded_row,
+                            physical_row,
+                            JoinConfig::default(),
+                            state,
+                        ) {
+                            Ok(row) => row,
+                            Err(_) => break,
+                        }
+                    }
+                    None => Cow::Borrowed(decoded_row.as_ref()),
+                };
+                let Ok(row_fields) = fields(
+                    &effective_row,
+                    delimiter,
+                    false,
+                    path,
+                    physical_row,
+                    JoinConfig::default(),
+                ) else {
+                    break;
+                };
+                if !push_sample_fields(&row_fields, &mut sample_rows, &mut sample_budget) {
+                    break;
+                }
+            }
+        }
+
         Ok(JoinHeader {
             delimiter,
             encoding,
             has_header: format.has_header,
             columns,
+            sample_rows,
             source_version: JoinSourceVersion(stamp.clone()),
         })
     })();
@@ -385,6 +536,7 @@ fn discovered_header(input: &Inspected, config: JoinConfig) -> JoinHeader {
             .iter()
             .map(|s| clip_label(s, each))
             .collect(),
+        sample_rows: Vec::new(),
         source_version: JoinSourceVersion(input.stamp.clone()),
     }
 }
