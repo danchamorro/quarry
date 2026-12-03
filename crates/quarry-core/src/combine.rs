@@ -397,6 +397,7 @@ fn path_to_reversible_slash_string(path: &Path) -> String {
 fn compute_source_labels(
     canonical_paths: &[PathBuf],
     relative_root: Option<&Path>,
+    require_unique: bool,
 ) -> Result<(Vec<String>, bool), QuarryError> {
     let basenames: Vec<String> = canonical_paths
         .iter()
@@ -427,16 +428,18 @@ fn compute_source_labels(
             path_to_reversible_slash_string(rel)
         })
         .collect();
-    let mut seen_rel = HashSet::with_capacity(labels.len());
-    for (idx, label) in labels.iter().enumerate() {
-        if !seen_rel.insert(label.as_str()) {
-            return Err(input_error(
-                &canonical_paths[idx],
-                None,
-                format!(
-                    "Source file label '{label}' is ambiguous across distinct input paths. Rename the colliding file or disable the source file column."
-                ),
-            ));
+    if require_unique {
+        let mut seen_rel = HashSet::with_capacity(labels.len());
+        for (idx, label) in labels.iter().enumerate() {
+            if !seen_rel.insert(label.as_str()) {
+                return Err(input_error(
+                    &canonical_paths[idx],
+                    None,
+                    format!(
+                        "Source file label '{label}' is ambiguous across distinct input paths. Rename the colliding file or disable the source file column."
+                    ),
+                ));
+            }
         }
     }
     Ok((labels, true))
@@ -718,8 +721,11 @@ pub fn check_combine_files_with_encoding(
         state.total.store(total_bytes_all, Ordering::Release);
 
         let canonical_list: Vec<PathBuf> = prepared.iter().map(|p| p.canonical.clone()).collect();
-        let (source_labels, source_uses_relative) =
-            compute_source_labels(&canonical_list, options.relative_root.as_deref())?;
+        let (source_labels, source_uses_relative) = compute_source_labels(
+            &canonical_list,
+            options.relative_root.as_deref(),
+            source_column_name.is_some(),
+        )?;
 
         // Validate that `_source_file` column name & values can be encoded in `common_encoding`.
         if let Some(ref col_name) = source_column_name {
@@ -2485,5 +2491,30 @@ mod tests {
             .unwrap();
         let written = fs::read_to_string(&out).unwrap();
         assert!(written.starts_with(&format!("id,{big_name}\n")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ambiguous_non_utf8_source_labels_only_rejected_when_source_column_enabled() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = PathBuf::from("/tmp/combine-non-utf8-labels");
+        let raw_path = dir.join(OsStr::from_bytes(b"\xff.csv"));
+        let literal_path = dir.join("%FF.csv");
+        let paths = vec![raw_path, literal_path];
+
+        // When source column is disabled, ambiguous display labels must not fail combination.
+        let (labels, used_rel) = compute_source_labels(&paths, Some(&dir), false).unwrap();
+        assert_eq!(labels, vec!["%FF.csv", "%FF.csv"]);
+        assert!(used_rel);
+
+        // When source column is enabled, ambiguous final labels are rejected explicitly.
+        let err = compute_source_labels(&paths, Some(&dir), true).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("is ambiguous across distinct input paths"),
+            "unexpected error: {err}"
+        );
     }
 }
