@@ -3528,20 +3528,31 @@ fn preview_row(
         0,
         config,
     )?;
-    let per_col = if parsed.len() <= 20 {
+    let slot_bytes = std::mem::size_of::<String>();
+    let max_slots = (limit / slot_bytes).min(parsed.len());
+    if max_slots == 0 {
+        return Ok(Vec::new());
+    }
+    let text_budget = limit.saturating_sub(max_slots * slot_bytes);
+    let per_col = if max_slots <= 20 {
         256
     } else {
-        (limit / parsed.len()).clamp(16, 256)
+        (text_budget / max_slots).clamp(16, 256)
     };
     let mut remaining = limit;
-    let mut output = Vec::with_capacity(parsed.len());
+    let mut output = Vec::with_capacity(max_slots);
     for field in parsed {
+        if remaining < slot_bytes {
+            break;
+        }
         let text = std::str::from_utf8(&field).expect("validated text");
         if text.is_empty() {
+            remaining -= slot_bytes;
             output.push(String::new());
             continue;
         }
-        let mut end = text.len().min(remaining.min(per_col));
+        let avail = remaining - slot_bytes;
+        let mut end = text.len().min(avail.min(per_col));
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -3550,7 +3561,7 @@ fn preview_row(
             break;
         }
         let value = text[..end].to_string();
-        remaining = remaining.saturating_sub(value.len());
+        remaining = avail.saturating_sub(value.len());
         output.push(value);
     }
     Ok(output)
@@ -5787,9 +5798,16 @@ mod tests {
         assert_eq!(full[24], "v25");
 
         // Tight byte budget stops pushing rather than replacing populated columns with "".
-        let tight = preview_row(record.as_bytes(), b',', 20, JoinConfig::default()).unwrap();
-        assert!(tight.len() < 25);
+        let tight = preview_row(record.as_bytes(), b',', 120, JoinConfig::default()).unwrap();
+        assert!(!tight.is_empty() && tight.len() < 25);
         assert!(tight.iter().all(|v| !v.is_empty()));
+
+        // Wide empty rows and zero-byte budgets must stay strictly bounded by `limit`.
+        let many_empty = vec![b','; 2000];
+        let zero_budget = preview_row(&many_empty, b',', 0, JoinConfig::default()).unwrap();
+        assert!(zero_budget.is_empty());
+        let capped_empty = preview_row(&many_empty, b',', 512, JoinConfig::default()).unwrap();
+        assert!(capped_empty.len() * std::mem::size_of::<String>() <= 512);
     }
     #[cfg(unix)]
     #[test]

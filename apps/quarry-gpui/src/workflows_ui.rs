@@ -1443,6 +1443,21 @@ impl JoinDialogState {
         if columns_changed {
             self.preview_col_page = 0;
             self.preview_table_scroll.set_offset(point(px(0.), px(0.)));
+        } else {
+            let included_cols = controller
+                .read(cx)
+                .join()
+                .output_columns
+                .iter()
+                .filter(|col| col.included)
+                .count();
+            let max_page = included_cols
+                .div_ceil(JOIN_PREVIEW_COL_PAGE_SIZE)
+                .saturating_sub(1);
+            if self.preview_col_page > max_page {
+                self.preview_col_page = max_page;
+                self.preview_table_scroll.set_offset(point(px(0.), px(0.)));
+            }
         }
     }
 }
@@ -1638,8 +1653,7 @@ fn render_join_preview_table(
                                         .disabled(page == 0)
                                         .on_click(move |_, _, cx| {
                                             state_prev.update(cx, |s, cx| {
-                                                s.preview_col_page =
-                                                    s.preview_col_page.saturating_sub(1);
+                                                s.preview_col_page = page.saturating_sub(1);
                                                 s.preview_table_scroll
                                                     .set_offset(point(px(0.), px(0.)));
                                                 cx.notify();
@@ -1654,8 +1668,7 @@ fn render_join_preview_table(
                                         .disabled(page + 1 >= page_count)
                                         .on_click(move |_, _, cx| {
                                             state_next.update(cx, |s, cx| {
-                                                s.preview_col_page =
-                                                    (s.preview_col_page + 1).min(page_count - 1);
+                                                s.preview_col_page = (page + 1).min(page_count - 1);
                                                 s.preview_table_scroll
                                                     .set_offset(point(px(0.), px(0.)));
                                                 cx.notify();
