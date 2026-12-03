@@ -19,3 +19,4 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [dev-dependencies]
 gpui-kit = { version = "=0.10.0", features = ["test-support"] }
 tempfile = "3.27.0"
+zstd-safe = { version = "8.4.0", default-features = false, features = ["std"] }

@@ -194,9 +194,83 @@ bundle declares `org.gnu.gnu-zip-archive` with the Viewer role.
 
 ## Deferred
 
-- Zstandard (`.zst`) and other formats.
+- Other compressed formats (`bzip2`, `xz`, `zip`) and multi-file archives (`tar`).
 - Writing compressed output.
 - Combine Files and Join Files over compressed inputs.
+
+## Amendment (2026-12-02): Zstandard (`.csv.zst`) read-only support
+
+Quarry extends this ADR to open Zstandard-compressed delimited files (`.csv.zst`,
+`.zst`, `.zstd`) read-only using the same bounded bootstrap, single-pass private
+temporary copy, single-pass structural indexing, source-version recheck, raw
+inspection (`CompressedRawDecompressJob`), and uncompressed-only write contract
+established above for gzip.
+
+### RFC 8878 §3.1 integrity and framing contract
+
+- **Optional content checksums:** Unlike gzip's mandatory CRC-32 trailer, RFC 8878
+  Zstandard frames carry an optional 32-bit xxHash64 content checksum
+  (`Content_Checksum_Flag`). Quarry accepts valid checksum-free frames by default,
+  verifies every content checksum that is present, and verifies every declared
+  `Frame_Content_Size`. Quarry tracks frame-level checksum coverage (`All`, `Some`,
+  `None`), surfaces `"Integrity: structural only (no checksum)"` in the desktop
+  status bar and CLI summaries when no frame carries a checksum (and partial
+  coverage when mixed), and provides both the `--require-checksum` CLI flag and
+  the persisted **Require Zstandard (.zst) content checksums when opening**
+  setting in **File → Temporary Storage…** to fail closed on checksum-free frames.
+- **Strict framing:** `ZstdFrames<R>` parses every 4-byte magic and RFC 8878
+  §3.1.1.1 frame header explicitly before passing bytes to the decoder. It supports
+  concatenated Zstandard data frames and bounded skippable frames
+  (`0x184D2A50..=0x184D2A5F`, leading, interleaved, or trailing, capped at `16 MiB`
+  total payload per stream with periodic cancellation checks). It rejects
+  skippable-only / zero-data-frame streams, truncated headers/bodies/checksums,
+  trailing garbage or zero padding after the final frame, legacy Zstandard
+  v0.1–v0.7 frames (`0xFD2FB521..=0xFD2FB527`), frames with the reserved header
+  bit set, and frames requiring an external dictionary (`Dictionary_ID != 0`).
+- **Pre-allocation window bound:** Before allocating decoder buffers for any frame,
+  `ZstdFrames<R>` computes the declared `windowSize` from `Window_Descriptor` (or
+  `Frame_Content_Size` when `Single_Segment_Flag = 1`) and rejects any frame above
+  `128 MiB` (`windowLog = 27`, enforced both in the header validator and via
+  `DParameter::WindowLogMax(27)`). This bound operates independently of
+  `max_decompressed_bytes`, the `256 MiB` scratch free-space reserve, and the
+  `16 MiB` bootstrap compressed-input budget.
+- **Archive and write-path guards:** `.tar.zst`, `.tar.zstd`, and `.tzst` are
+  rejected by filename and any Zstandard stream whose decompressed prefix matches a
+  512-byte POSIX/GNU `ustar` tar header is rejected during bootstrap. Every Quarry
+  writer refuses `.zst`, `.zstd`, and `.tzst` destination names alongside `.gz` and
+  `.tgz`.
+- **Desktop packaging:** The macOS app bundle declares `com.facebook.zstd-archive`
+  in `UTImportedTypeDeclarations` (`.zst`, `.zstd`, `application/zstd`) and registers
+  it under `CFBundleDocumentTypes` with role `Viewer` and `LSHandlerRank = Alternate`.
+  Linux desktop integration intentionally avoids claiming generic `application/gzip`
+  or `application/zstd` MIME types in `dev.quarry.gpui.desktop` so unrelated archives
+  are not associated with Quarry (scoped compressed-delimited MIME globs remain
+  tracked separately).
+
+### Decoder crate evaluation (`zstd-safe` vs `ruzstd`)
+
+We evaluated pure-Rust `ruzstd 0.9.1` against statically compiled `zstd-safe 8.4.0`
+(`default-features = false, features = ["std"]`, `zstd-sys 2.2.0+zstd.1.6.0`):
+
+- **`ruzstd 0.9.1` (rejected):** Inspection of `ruzstd`'s `DecodeBuffer::read()`
+  and `FrameDecoder` revealed two resource-limit and latency disqualifiers:
+  1. `DecodeBuffer::read()` gates draining on `can_drain_to_window_size()`, so
+     streaming decompression cannot yield byte 0 until a full window (`8 MiB` at
+     default level 3, or `128 MiB` at `--long=27`) has been decoded—breaking
+     bounded bootstrap latency and blowing tight `max_decompressed_bytes` limits
+     when `Frame_Content_Size` is absent.
+  2. `DecodeBuffer::reset(window_size)` eagerly reserves the full `window_size`
+     upfront even for tiny streams declaring a large window.
+  3. Throughput is ~5–8× slower than `libzstd`, and checksum / `Frame_Content_Size`
+     verification is not automatically enforced inside `decode_blocks`.
+- **`zstd-safe 8.4.0` + `zstd-sys 2.2.0+zstd.1.6.0` (selected):** Compiles bundled
+  Meta `libzstd 1.6.0` statically (`legacy`, `zdict_builder`, and `pkg-config`
+  disabled), adding zero dynamic shared-library dependencies, zero new build-tool
+  crates, and zero HTTP/TLS crates. `DCtx::decompress_stream` yields the first
+  decoded block (`<= 128 KiB`) immediately regardless of `windowLog`, enforces
+  `DParameter::WindowLogMax(27)` before allocating buffers, natively verifies
+  xxHash64 content checksums and `Frame_Content_Size`, and satisfies Quarry's
+  permissive license allowlist (`BSD-3-Clause` / `BSD-2-Clause`).
 
 ## Consequences and validation
 

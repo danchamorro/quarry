@@ -92,14 +92,34 @@ def generate(output_dir: Path, seed: int, include_oversize: bool) -> dict:
         )
     )
 
-    zst_stub = bytes([0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x00, 0x01, 0x00, 0x00])
+    zst_payload = b'id,value\n1,"ok"\n2,done\n'
+    # Deterministic RFC 8878 single-segment raw-block Zstandard frame with
+    # Frame_Content_Size = 23 and xxHash64 content checksum (76 ae 79 ac).
+    zst_block_hdr = ((len(zst_payload) << 3) | 1).to_bytes(3, "little")
+    zst_bytes = (
+        bytes([0x28, 0xB5, 0x2F, 0xFD, 0x24, len(zst_payload)])
+        + zst_block_hdr
+        + zst_payload
+        + bytes([0x76, 0xAE, 0x79, 0xAC])
+    )
     entries.append(
         write_fixture(
             output_dir,
-            "unsupported-zstd.csv.zst",
-            zst_stub,
+            "valid-zstd.csv.zst",
+            zst_bytes,
+            "accept",
+            "Valid deterministic RFC 8878 Zstandard-compressed CSV with content checksum.",
+        )
+    )
+
+    xz_stub = bytes([0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00])
+    entries.append(
+        write_fixture(
+            output_dir,
+            "unsupported-xz.csv.xz",
+            xz_stub,
             "reject(CompressedFile)",
-            "Zstd magic header; explicitly rejected until Phase 7 .csv.zst support lands.",
+            "XZ magic header; explicitly rejected as an unsupported compressed format.",
         )
     )
 

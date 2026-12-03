@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use quarry_core::{
-    CompressedBootstrap, CompressionFormat, Encoding, IndexConfig, OpenOptions, QuarryError,
-    Session, detect_compression,
+    ChecksumCoverage, CompressedBootstrap, CompressionFormat, Encoding, IndexConfig, OpenOptions,
+    QuarryError, Session, detect_compression,
 };
 use quarry_delimited::ParseErrorKind;
 
@@ -81,7 +81,7 @@ fn generated_torture_corpus_matches_manifest_and_core_expectations() {
 
     let manifest_text = std::fs::read_to_string(dir.path().join("manifest.json")).unwrap();
     let entries = parse_manifest_entries(&manifest_text);
-    assert_eq!(entries.len(), 11, "expected 11 torture corpus fixtures");
+    assert_eq!(entries.len(), 12, "expected 12 torture corpus fixtures");
 
     for (file, expect) in entries {
         let path = dir.path().join(&file);
@@ -140,7 +140,22 @@ fn generated_torture_corpus_matches_manifest_and_core_expectations() {
                     vec![b"1".to_vec(), b"ok".to_vec()]
                 );
             }
-            ("unsupported-zstd.csv.zst", "reject(CompressedFile)") => {
+            ("valid-zstd.csv.zst", "accept") => {
+                assert_eq!(
+                    detect_compression(&path).unwrap(),
+                    Some(CompressionFormat::Zstd)
+                );
+                let bootstrap =
+                    CompressedBootstrap::open(&path, OpenOptions::default(), None, None).unwrap();
+                assert_eq!(bootstrap.format(), CompressionFormat::Zstd);
+                assert_eq!(bootstrap.checksum_coverage(), Some(ChecksumCoverage::All));
+                assert_eq!(bootstrap.first_rows.len(), 3);
+                assert_eq!(
+                    bootstrap.first_rows[1].fields,
+                    vec![b"1".to_vec(), b"ok".to_vec()]
+                );
+            }
+            ("unsupported-xz.csv.xz", "reject(CompressedFile)") => {
                 assert!(matches!(
                     detect_compression(&path),
                     Err(QuarryError::CompressedFile { .. })

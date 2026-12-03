@@ -10325,3 +10325,211 @@ fn join_preview_redesign_shows_early_preview_match_rates_zero_match_explanations
         .unwrap();
     }
 }
+
+fn encode_test_zstd(data: &[u8], checksum: bool) -> Vec<u8> {
+    use zstd_safe::{CCtx, CParameter, InBuffer, OutBuffer, zstd_sys::ZSTD_EndDirective};
+
+    let mut cctx = CCtx::create();
+    cctx.set_parameter(CParameter::ChecksumFlag(checksum))
+        .unwrap();
+    cctx.set_pledged_src_size(Some(data.len() as u64)).unwrap();
+    let mut out = Vec::new();
+    let mut chunk = vec![0_u8; 64 * 1024];
+    let mut in_buf = InBuffer::around(data);
+    loop {
+        let mut out_buf = OutBuffer::around(chunk.as_mut_slice());
+        let remaining = cctx
+            .compress_stream2(&mut out_buf, &mut in_buf, ZSTD_EndDirective::ZSTD_e_end)
+            .unwrap();
+        let written = out_buf.pos();
+        out.extend_from_slice(&chunk[..written]);
+        if remaining == 0 && in_buf.pos == data.len() {
+            break;
+        }
+    }
+    out
+}
+
+#[gpui_kit::test]
+fn zstd_compressed_lifecycle_checksum_notice_and_storage_preference(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let pref_file = dir.path().join("prefs/storage-preferences");
+
+    let csv = b"id,city,temp\n1,Quito,18.5\n2,Lima,22.0\n3,Bogota,15.2\n";
+    let zst_nock = dir.path().join("weather_nock.csv.zst");
+    let zst_nock_2 = dir.path().join("weather_nock_2.csv.zst");
+    let zst_ck = dir.path().join("weather_ck.csv.zst");
+    std::fs::write(&zst_nock, encode_test_zstd(csv, false)).unwrap();
+    std::fs::write(&zst_nock_2, encode_test_zstd(csv, false)).unwrap();
+    std::fs::write(&zst_ck, encode_test_zstd(csv, true)).unwrap();
+
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::apply_light_theme(cx);
+        bind_shortcuts(cx);
+        install_menus(cx);
+        let prefs = quarry_workbench::StoragePreferences::load_from(Some(pref_file.clone()), true);
+        WorkbenchController::reset_for_test_with_prefs(
+            cx,
+            WorkbenchSchedulerConfig {
+                working_directory: scratch.path().to_path_buf(),
+                custom_working_directory: true,
+                index_cache_enabled: false,
+                defer_gzip_decompression: true,
+                ..WorkbenchSchedulerConfig::default()
+            },
+            prefs,
+        )
+    });
+    let (handle, view) = open_test_window(cx, &controller);
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+
+    // 1. Open checksum-free .csv.zst by default: shows Zstandard read-only label and
+    //    "Integrity: structural only (no checksum)", then decompresses cleanly.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![zst_nock.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.find("gzip-start-decompress").visible());
+        window.click("gzip-start-decompress", cx);
+    })
+    .unwrap();
+
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|i| {
+            i.is_compressed && !i.compressed_pending && !i.compressed_preview && i.index_done
+        })
+    });
+
+    cx.update(|cx| {
+        let q = view.read(cx);
+        let snap = q.snapshot(cx).unwrap();
+        let label = snap.compressed_label.as_deref().unwrap_or("");
+        assert!(label.contains("Zstandard (read-only)"), "{label}");
+        assert!(
+            label.contains("Integrity: structural only (no checksum)"),
+            "{label}"
+        );
+        assert!(!q.command_enabled(quarry_workbench::CommandId::Save, cx));
+        assert!(q.command_enabled(quarry_workbench::CommandId::SaveAs, cx));
+        assert_eq!(
+            quarry_workbench::compressed::uncompressed_name(&zst_nock),
+            dir.path().join("weather_nock.csv")
+        );
+    });
+
+    // Reject .csv.zst Save As destination, and succeed to uncompressed .csv.
+    let bad_dest = dir.path().join("copy.csv.zst");
+    let good_dest = dir.path().join("copy.csv");
+    let bad_save = cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.start_save_active(win_id, None, Some(bad_dest.clone()), None, cx)
+        })
+    });
+    assert!(
+        bad_save.is_err(),
+        "expected .csv.zst Save As to be rejected"
+    );
+
+    cx.update(|cx| {
+        controller
+            .update(cx, |c, cx| {
+                c.start_save_active(win_id, None, Some(good_dest.clone()), None, cx)
+            })
+            .unwrap();
+    });
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|i| !i.saving) && good_dest.exists()
+    });
+    assert_eq!(std::fs::read(&good_dest).unwrap(), csv);
+
+    // 2. Open Temporary Storage & Index Cache dialog, toggle Require Zstandard checksums on,
+    //    and confirm persistence + rejection of checksum-free .csv.zst while checksummed opens.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.temporary_storage_action(&crate::menus::TemporaryStorage, window, cx)
+        });
+        window.render_frame(cx);
+        assert!(
+            window
+                .find("storage-require-zstd-checksum-toggle")
+                .visible()
+        );
+        window.click("storage-require-zstd-checksum-toggle", cx);
+        window.render_frame(cx);
+        window.click("storage-close", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        assert!(controller.read(cx).require_zstd_checksum());
+    });
+    let reloaded = quarry_workbench::StoragePreferences::load_from(Some(pref_file), true);
+    assert_eq!(reloaded.require_zstd_checksum, Some(true));
+    assert!(reloaded.require_zstd_checksum());
+
+    // Opening a fresh checksum-free .csv.zst must now fail with a checksum error.
+    cx.update(|cx| {
+        let outcome = controller.update(cx, |c, cx| {
+            c.open_paths(
+                win_id,
+                vec![zst_nock_2.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                cx,
+            )
+        });
+        let err = outcome.expect_err("expected checksum-free .zst to be rejected");
+        assert!(err.text.contains("content checksum"), "{err:?}");
+    });
+
+    // Opening checksummed .csv.zst still succeeds and has no structural-only warning.
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![zst_ck.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        window.click("gzip-start-decompress", cx);
+    })
+    .unwrap();
+
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|i| {
+            i.is_compressed && !i.compressed_pending && !i.compressed_preview && i.index_done
+        })
+    });
+
+    cx.update(|cx| {
+        let snap = view.read(cx).snapshot(cx).unwrap();
+        let label = snap.compressed_label.as_deref().unwrap_or("");
+        assert!(label.contains("Zstandard (read-only)"), "{label}");
+        assert!(
+            !label.contains("structural only"),
+            "checksummed zst should not show structural-only notice: {label}"
+        );
+    });
+}

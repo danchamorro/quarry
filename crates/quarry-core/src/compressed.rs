@@ -1,11 +1,16 @@
-//! Bounded, read-only access to gzip-compressed delimited files.
+//! Bounded, read-only access to gzip- and Zstandard-compressed delimited files.
 //!
 //! A compressed source is never parsed as delimited text. A bounded bootstrap
 //! decompresses only the bytes needed for the first rows. A background job then
 //! streams the whole source once into an owner-only private file while building
-//! the structural index, so no second indexing pass is needed. Every gzip member
-//! is verified (header, deflate stream, CRC-32 and ISIZE) and data after the last
-//! member is rejected instead of being silently ignored.
+//! the structural index, so no second indexing pass is needed.
+//!
+//! Every gzip member is verified (header, deflate stream, CRC-32 and ISIZE), and
+//! every Zstandard frame is strictly parsed per RFC 8878 §3.1 (magic, header
+//! flags, pre-allocation window bound, no external dictionary, content checksum
+//! when present, declared `Frame_Content_Size`, and bounded skippable frames).
+//! Trailing data after the last valid frame/member is rejected instead of being
+//! silently ignored.
 
 use std::fmt;
 use std::fs::File;
@@ -17,6 +22,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use flate2::{Crc, Decompress, FlushDecompress, Status};
+use zstd_safe::{DCtx, DParameter, InBuffer, OutBuffer, ResetDirective};
 
 use crate::encoding::{EncodedScanner, RecordScanner};
 use crate::export::{open_unchanged_source, source_matches_stamp};
@@ -60,41 +66,121 @@ const MAX_GZIP_HEADER_TEXT: usize = 64 * 1024;
 const HEADER_CANCEL_CHECK_BYTES: usize = 4 * 1024;
 const TRAILING_DATA: &str = "Unexpected data follows the end of the gzip stream; the file is corrupt or not entirely gzip data.";
 
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+const ZSTD_SKIPPABLE_SUFFIX: [u8; 3] = [0x2a, 0x4d, 0x18];
+/// Legacy Zstandard v0.1 wrote its magic big-endian (`0xFD2FB51E` BE -> `FD 2F B5 1E` on wire).
+const ZSTD_V01_LEGACY_MAGIC: [u8; 4] = [0xfd, 0x2f, 0xb5, 0x1e];
+/// Legacy Zstandard v0.2–v0.7 wrote little-endian `0xFD2FB522..=0xFD2FB527`.
+const ZSTD_LEGACY_SUFFIX: [u8; 3] = [0xb5, 0x2f, 0xfd];
+/// Maximum Zstandard decompression window exponent (`2^27 = 128 MiB`), enforced
+/// from the parsed RFC 8878 frame header before allocating decoder buffers.
+pub const MAX_ZSTD_WINDOW_LOG: u32 = 27;
+/// Maximum Zstandard decompression window in bytes (`128 MiB`).
+pub const MAX_ZSTD_WINDOW_BYTES: u64 = 1_u64 << MAX_ZSTD_WINDOW_LOG;
+/// Total skippable frame payload bytes allowed across a single Zstandard stream.
+const MAX_ZSTD_SKIPPABLE_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum number of skippable frames allowed across a single Zstandard stream,
+/// bounding 8-byte header overhead from zero-payload skippable frame floods.
+const MAX_ZSTD_SKIPPABLE_FRAMES: u64 = 1_024;
+const ZSTD_TRAILING_DATA: &str = "Unexpected data follows the end of the Zstandard stream; the file is corrupt or not entirely Zstandard data.";
+const ZSTD_LEGACY_ERROR: &str = "Legacy Zstandard frames (v0.1–v0.7) are not supported. Recompress this file with a current Zstandard encoder.";
+
+/// Content-checksum coverage observed across the decoded frames of a compressed stream.
+///
+/// Gzip members always carry a mandatory CRC-32 trailer (`All`). RFC 8878
+/// Zstandard frames carry an optional 32-bit xxHash64 content checksum per frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChecksumCoverage {
+    /// Every decoded frame carried a content checksum that verified cleanly.
+    All,
+    /// Some decoded frames carried a verified content checksum and others did not.
+    Some,
+    /// No decoded frame carried a content checksum (structural framing only).
+    None,
+}
+
+impl ChecksumCoverage {
+    /// Short user-facing integrity note shown when checksum coverage is absent or partial.
+    pub fn status_note(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Some => Some("Integrity: partial checksum coverage"),
+            Self::None => Some("Integrity: structural only (no checksum)"),
+        }
+    }
+
+    /// Human-readable integrity description for CLI summaries.
+    pub fn cli_summary(self) -> &'static str {
+        match self {
+            Self::All => "verified (checksum)",
+            Self::Some => "partial checksum coverage (some frames lack checksums)",
+            Self::None => "structural only (no checksum)",
+        }
+    }
+}
+
 /// Compressed source formats that Quarry can open read-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompressionFormat {
     Gzip,
+    Zstd,
 }
 
 impl CompressionFormat {
     pub fn label(self) -> &'static str {
         match self {
             Self::Gzip => "gzip",
+            Self::Zstd => "Zstandard",
         }
     }
 
     pub fn extension(self) -> &'static str {
         match self {
             Self::Gzip => "gz",
+            Self::Zstd => "zst",
         }
     }
 
-    /// Suggest an uncompressed sibling: `sales.csv.gz` becomes `sales.csv`, and a
-    /// bare `data.gz` becomes `data.csv`. A name without the compressed extension
-    /// gains `-uncompressed`, so the suggestion never names the source itself.
+    /// Suggest an uncompressed sibling: `sales.csv.gz` or `sales.csv.zst` becomes
+    /// `sales.csv`, and a bare `data.gz` or `data.zst` becomes `data.csv`. Nested
+    /// compressed suffixes such as `sales.csv.zst.zstd` are stripped until the
+    /// suggestion is no longer a compressed destination. A name without a
+    /// compressed extension gains `-uncompressed`, so the suggestion never names
+    /// the source itself.
     pub fn suggested_uncompressed_path(self, path: &Path) -> PathBuf {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let suffix = format!(".{}", self.extension());
-        let stripped = (name.len() > suffix.len()
-            && name.is_char_boundary(name.len() - suffix.len())
-            && name[name.len() - suffix.len()..].eq_ignore_ascii_case(&suffix))
-        .then(|| name[..name.len() - suffix.len()].to_owned());
+        let outer_suffixes: &[&str] = match self {
+            Self::Gzip => &[".gz"],
+            Self::Zstd => &[".zstd", ".zst"],
+        };
+        let strip_one = |value: &str, suffixes: &[&str]| -> Option<String> {
+            suffixes.iter().find_map(|suffix| {
+                (value.len() > suffix.len()
+                    && value.is_char_boundary(value.len() - suffix.len())
+                    && value[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix))
+                .then(|| value[..value.len() - suffix.len()].to_owned())
+            })
+        };
+        let mut stripped = strip_one(&name, outer_suffixes);
+        if let Some(ref mut stem) = stripped {
+            const ALL_COMPRESSED_SUFFIXES: &[&str] = &[".zstd", ".zst", ".tzst", ".tgz", ".gz"];
+            while is_compressed_destination(Path::new(stem.as_str())) {
+                match strip_one(stem, ALL_COMPRESSED_SUFFIXES) {
+                    Some(next) => *stem = next,
+                    None => {
+                        *stem = "data".to_owned();
+                        break;
+                    }
+                }
+            }
+        }
         let file_name = match stripped {
             Some(stem) if Path::new(&stem).extension().is_some() => stem,
-            Some(stem) => format!("{stem}.csv"),
+            Some(stem) if !stem.is_empty() => format!("{stem}.csv"),
+            Some(_) => "data.csv".to_owned(),
             None => {
                 let base = Path::new(&name);
                 let stem = base
@@ -105,6 +191,7 @@ impl CompressionFormat {
                 let extension = base
                     .extension()
                     .map(|extension| extension.to_string_lossy().into_owned())
+                    .filter(|ext| !is_compressed_destination(Path::new(&format!("a.{ext}"))))
                     .unwrap_or_else(|| "csv".to_owned());
                 format!("{stem}-uncompressed.{extension}")
             }
@@ -130,7 +217,7 @@ fn unsupported_format(path: &Path, format: &str) -> QuarryError {
     compressed_error(
         path,
         format!(
-            "{format} files are not supported. Quarry currently opens gzip (.gz) compressed files; decompress this file or recompress it with gzip first."
+            "{format} files are not supported. Quarry currently opens gzip (.gz) and Zstandard (.zst) compressed files; decompress this file or recompress it with gzip or Zstandard first."
         ),
     )
 }
@@ -138,8 +225,23 @@ fn unsupported_format(path: &Path, format: &str) -> QuarryError {
 fn tar_archive(path: &Path) -> QuarryError {
     compressed_error(
         path,
-        "This is a tar archive. Quarry opens a single gzip-compressed (.gz) delimited file, not archives; extract the file first.",
+        "This is a tar archive. Quarry opens a single gzip (.gz) or Zstandard (.zst) compressed delimited file, not archives; extract the file first.",
     )
+}
+
+fn is_zstd_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(&ZSTD_MAGIC)
+}
+
+fn is_zstd_skippable_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= 4 && (0x50..=0x5f).contains(&bytes[0]) && bytes[1..4] == ZSTD_SKIPPABLE_SUFFIX
+}
+
+fn is_zstd_legacy_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(&ZSTD_V01_LEGACY_MAGIC)
+        || (bytes.len() >= 4
+            && (0x22..=0x27).contains(&bytes[0])
+            && bytes[1..4] == ZSTD_LEGACY_SUFFIX)
 }
 
 fn lowercase_name(path: &Path) -> String {
@@ -178,7 +280,11 @@ pub(crate) fn compression_of(
 
 fn classify(path: &Path, prefix: &[u8]) -> Result<Option<CompressionFormat>, QuarryError> {
     let name = lowercase_name(path);
-    let tar_name = name.ends_with(".tar.gz") || name.ends_with(".tgz");
+    let tar_name = name.ends_with(".tar.gz")
+        || name.ends_with(".tgz")
+        || name.ends_with(".tar.zst")
+        || name.ends_with(".tar.zstd")
+        || name.ends_with(".tzst");
     if prefix.starts_with(&GZIP_MAGIC) {
         if tar_name {
             return Err(tar_archive(path));
@@ -197,14 +303,23 @@ fn classify(path: &Path, prefix: &[u8]) -> Result<Option<CompressionFormat>, Qua
             )),
         };
     }
+    if is_zstd_magic(prefix) || is_zstd_skippable_magic(prefix) {
+        if tar_name {
+            return Err(tar_archive(path));
+        }
+        return Ok(Some(CompressionFormat::Zstd));
+    }
+    if is_zstd_legacy_magic(prefix) {
+        if tar_name {
+            return Err(tar_archive(path));
+        }
+        return Err(compressed_error(path, ZSTD_LEGACY_ERROR));
+    }
     if prefix.starts_with(b"PK\x03\x04")
         || prefix.starts_with(b"PK\x05\x06")
         || prefix.starts_with(b"PK\x07\x08")
     {
         return Err(unsupported_format(path, "ZIP (.zip)"));
-    }
-    if prefix.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        return Err(unsupported_format(path, "Zstandard (.zst)"));
     }
     if prefix.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0x00]) {
         return Err(unsupported_format(path, "XZ (.xz)"));
@@ -228,7 +343,17 @@ fn classify(path: &Path, prefix: &[u8]) -> Result<Option<CompressionFormat>, Qua
         ));
     }
     if name.ends_with(".zst") || name.ends_with(".zstd") {
-        return Err(unsupported_format(path, "Zstandard (.zst)"));
+        let ext = if name.ends_with(".zstd") {
+            ".zstd"
+        } else {
+            ".zst"
+        };
+        return Err(compressed_error(
+            path,
+            format!(
+                "This file is named {ext} but does not start with a Zstandard signature. It may be corrupt or renamed."
+            ),
+        ));
     }
     if name.ends_with(".zip") {
         return Err(unsupported_format(path, "ZIP (.zip)"));
@@ -279,19 +404,23 @@ fn input_problem(
     }
 }
 
-/// True when a destination name would claim compressed output (`.gz` or `.tgz`,
-/// in any letter case).
+/// True when a destination name would claim compressed output (`.gz`, `.tgz`,
+/// `.zst`, `.zstd`, or `.tzst`, in any letter case).
 pub fn is_compressed_destination(path: &Path) -> bool {
     let name = lowercase_name(path);
-    name.ends_with(".gz") || name.ends_with(".tgz")
+    name.ends_with(".gz")
+        || name.ends_with(".tgz")
+        || name.ends_with(".zst")
+        || name.ends_with(".zstd")
+        || name.ends_with(".tzst")
 }
 
 /// Every Quarry writer produces uncompressed delimited text, so no output may be
-/// named as if it were gzip. Apps and the CLI use this rule to pre-check names.
+/// named as if it were compressed. Apps and the CLI use this rule to pre-check names.
 pub fn reject_compressed_destination(path: &Path) -> Result<(), QuarryError> {
     if is_compressed_destination(path) {
         return Err(QuarryError::InvalidOption(
-            "Quarry writes uncompressed delimited files; choose a filename without .gz or .tgz",
+            "Quarry writes uncompressed delimited files; choose a filename without .gz, .tgz, .zst, .zstd, or .tzst",
         ));
     }
     Ok(())
@@ -342,43 +471,43 @@ fn tar_octal(field: &[u8]) -> Option<u64> {
     (digits > 0).then_some(value)
 }
 
-/// Marks a gzip integrity failure apart from ordinary I/O errors.
+/// Marks a compressed-format integrity failure apart from ordinary I/O errors.
 #[derive(Debug)]
-struct CorruptGzip(String);
+struct CorruptCompressed(String);
 
-impl fmt::Display for CorruptGzip {
+impl fmt::Display for CorruptCompressed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl std::error::Error for CorruptGzip {}
+impl std::error::Error for CorruptCompressed {}
 
 fn corrupt(reason: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, CorruptGzip(reason.into()))
+    io::Error::new(io::ErrorKind::InvalidData, CorruptCompressed(reason.into()))
 }
 
 /// Marks a read that stopped because its job was cancelled.
 #[derive(Debug)]
-struct GzipCancelled;
+struct DecompressCancelled;
 
-impl fmt::Display for GzipCancelled {
+impl fmt::Display for DecompressCancelled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("gzip decompression was cancelled")
+        f.write_str("decompression was cancelled")
     }
 }
 
-impl std::error::Error for GzipCancelled {}
+impl std::error::Error for DecompressCancelled {}
 
 /// Not `Interrupted`: `read_exact` and `read_full` would retry that kind forever.
 fn cancelled() -> io::Error {
-    io::Error::other(GzipCancelled)
+    io::Error::other(DecompressCancelled)
 }
 
 fn is_cancelled(error: &io::Error) -> bool {
     error
         .get_ref()
-        .is_some_and(|inner| inner.is::<GzipCancelled>())
+        .is_some_and(|inner| inner.is::<DecompressCancelled>())
 }
 
 /// Marks a read that stopped because the bootstrap's compressed-input budget ran out.
@@ -403,7 +532,7 @@ fn is_budget_spent(error: &io::Error) -> bool {
 fn decode_error(path: &Path, error: io::Error) -> QuarryError {
     match error
         .get_ref()
-        .and_then(|inner| inner.downcast_ref::<CorruptGzip>())
+        .and_then(|inner| inner.downcast_ref::<CorruptCompressed>())
     {
         Some(reason) => compressed_error(path, reason.0.clone()),
         None => error.into(),
@@ -411,18 +540,22 @@ fn decode_error(path: &Path, error: io::Error) -> QuarryError {
 }
 
 /// Counts compressed bytes as they leave the file, for progress reporting. With a
-/// limit, it reads no further than that many bytes in total.
+/// limit, it reads no further than that many bytes in total (plus any validated
+/// Zstandard skippable-frame wire bytes credited separately under the skippable cap).
 struct CountingReader<R> {
     inner: R,
     count: Arc<AtomicU64>,
     limit: Option<u64>,
+    skippable_allowance: Arc<AtomicU64>,
 }
 
 impl<R: Read> Read for CountingReader<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let buffer = match self.limit {
             Some(limit) => {
-                let remaining = limit.saturating_sub(self.count.load(Ordering::Relaxed));
+                let effective_limit =
+                    limit.saturating_add(self.skippable_allowance.load(Ordering::Relaxed));
+                let remaining = effective_limit.saturating_sub(self.count.load(Ordering::Relaxed));
                 if remaining == 0 && !buffer.is_empty() {
                     return Err(io::Error::other(BudgetSpent));
                 }
@@ -440,21 +573,82 @@ impl<R: Read> Read for CountingReader<R> {
 
 type SourceReader = BufReader<CountingReader<File>>;
 
+enum CompressedStream<R> {
+    Gzip(GzipMembers<R>),
+    Zstd(ZstdFrames<R>),
+}
+
+impl<R: BufRead> CompressedStream<R> {
+    fn input_ref(&self) -> &R {
+        match self {
+            Self::Gzip(reader) => &reader.input,
+            Self::Zstd(reader) => &reader.input,
+        }
+    }
+
+    fn input_mut(&mut self) -> &mut R {
+        match self {
+            Self::Gzip(reader) => &mut reader.input,
+            Self::Zstd(reader) => &mut reader.input,
+        }
+    }
+
+    fn checksum_coverage(&self) -> ChecksumCoverage {
+        match self {
+            Self::Gzip(_) => ChecksumCoverage::All,
+            Self::Zstd(reader) => reader.checksum_coverage(),
+        }
+    }
+
+    fn saw_unchecksummed_frame(&self) -> bool {
+        match self {
+            Self::Gzip(_) => false,
+            Self::Zstd(reader) => reader.saw_unchecksummed_frame(),
+        }
+    }
+}
+
+impl<R: BufRead> Read for CompressedStream<R> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Gzip(reader) => reader.read(output),
+            Self::Zstd(reader) => reader.read(output),
+        }
+    }
+}
+
 fn source_reader(
+    path: &Path,
+    format: CompressionFormat,
     file: File,
     count: Arc<AtomicU64>,
     cancel: Option<Arc<AtomicBool>>,
-) -> GzipMembers<SourceReader> {
-    let mut reader = GzipMembers::new(BufReader::with_capacity(
+    require_checksum: bool,
+) -> Result<CompressedStream<SourceReader>, QuarryError> {
+    let skippable_allowance = Arc::new(AtomicU64::new(0));
+    let buffered = BufReader::with_capacity(
         COMPRESSED_READ_BUFFER,
         CountingReader {
             inner: file,
             count,
             limit: None,
+            skippable_allowance: Arc::clone(&skippable_allowance),
         },
-    ));
-    reader.cancel = cancel;
-    reader
+    );
+    match format {
+        CompressionFormat::Gzip => {
+            let mut reader = GzipMembers::new(buffered);
+            reader.cancel = cancel;
+            Ok(CompressedStream::Gzip(reader))
+        }
+        CompressionFormat::Zstd => {
+            let mut reader = ZstdFrames::try_new(buffered, require_checksum)
+                .map_err(|error| decode_error(path, error))?;
+            reader.cancel = cancel;
+            reader.skippable_allowance = Some(skippable_allowance);
+            Ok(CompressedStream::Zstd(reader))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -702,6 +896,534 @@ impl<R: BufRead> Read for GzipMembers<R> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZstdState {
+    FrameHeader,
+    Body {
+        expected_fcs: Option<u64>,
+        frame_bytes: u64,
+        has_checksum: bool,
+    },
+    End,
+}
+
+/// A strict RFC 8878 §3.1 reader over one or more concatenated Zstandard data
+/// frames and bounded skippable frames (`0x184D2A50..=0x184D2A5F`).
+///
+/// Every data frame header is parsed and validated before bytes reach `libzstd`
+/// so oversized windows (`> 128 MiB`), external dictionary IDs (`!= 0`), reserved
+/// header bits, legacy v0.1–v0.7 frames, and missing required content checksums
+/// are rejected before allocating decoder window buffers. Content checksums and
+/// declared `Frame_Content_Size` values are verified for every frame, skippable-only
+/// or empty-output streams and trailing garbage are rejected, and cancellation is
+/// checked before every frame step and while skipping skippable payloads.
+pub(crate) struct ZstdFrames<R> {
+    input: R,
+    dctx: DCtx<'static>,
+    /// Magic (4) + FHD (1) + Window_Descriptor (0..1) + Dict_ID (0..4) + FCS (0..8) <= 18.
+    header_buf: [u8; 18],
+    header_len: usize,
+    header_pos: usize,
+    data_frames: u64,
+    total_output_bytes: u64,
+    skippable_frames: u64,
+    skippable_bytes: u64,
+    /// Counts are incremented only after a frame finishes (`res == 0`) and its
+    /// trailer (including any xxHash64 content checksum and FCS) verifies cleanly.
+    frames_with_checksum: u64,
+    frames_without_checksum: u64,
+    /// True as soon as any frame header without a content checksum is observed,
+    /// even during a bounded preview before the frame completes.
+    saw_unchecksummed_frame: bool,
+    require_checksum: bool,
+    state: ZstdState,
+    cancel: Option<Arc<AtomicBool>>,
+    /// Credits validated skippable-frame wire bytes (header + payload, strictly
+    /// capped by `MAX_ZSTD_SKIPPABLE_BYTES` and `MAX_ZSTD_SKIPPABLE_FRAMES`)
+    /// so leading skippable frames within the cap do not starve bootstrap preview.
+    skippable_allowance: Option<Arc<AtomicU64>>,
+}
+
+impl<R: BufRead> ZstdFrames<R> {
+    pub(crate) fn try_new(input: R, require_checksum: bool) -> io::Result<Self> {
+        let mut dctx = DCtx::try_create().ok_or_else(|| {
+            io::Error::other("could not allocate Zstandard decompression context")
+        })?;
+        dctx.set_parameter(DParameter::WindowLogMax(MAX_ZSTD_WINDOW_LOG))
+            .map_err(|code| corrupt(zstd_error_message(code)))?;
+        Ok(Self {
+            input,
+            dctx,
+            header_buf: [0; 18],
+            header_len: 0,
+            header_pos: 0,
+            data_frames: 0,
+            total_output_bytes: 0,
+            skippable_frames: 0,
+            skippable_bytes: 0,
+            frames_with_checksum: 0,
+            frames_without_checksum: 0,
+            saw_unchecksummed_frame: false,
+            require_checksum,
+            state: ZstdState::FrameHeader,
+            cancel: None,
+            skippable_allowance: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn data_frames(&self) -> u64 {
+        self.data_frames
+    }
+
+    pub(crate) fn checksum_coverage(&self) -> ChecksumCoverage {
+        match (self.frames_with_checksum, self.frames_without_checksum) {
+            (0, _) => ChecksumCoverage::None,
+            (_, 0) => ChecksumCoverage::All,
+            _ => ChecksumCoverage::Some,
+        }
+    }
+
+    pub(crate) fn saw_unchecksummed_frame(&self) -> bool {
+        self.saw_unchecksummed_frame || self.frames_without_checksum > 0
+    }
+
+    fn finish_frame(
+        &mut self,
+        expected_fcs: Option<u64>,
+        frame_bytes: u64,
+        has_checksum: bool,
+    ) -> io::Result<()> {
+        if let Some(expected) = expected_fcs
+            && frame_bytes != expected
+        {
+            return Err(corrupt(
+                "The Zstandard frame content size does not match the decompressed data; the file is corrupt.",
+            ));
+        }
+        self.data_frames += 1;
+        if has_checksum {
+            self.frames_with_checksum += 1;
+        } else {
+            self.frames_without_checksum += 1;
+        }
+        self.state = ZstdState::FrameHeader;
+        Ok(())
+    }
+
+    fn check_cancelled(&self) -> io::Result<()> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::Acquire))
+        {
+            return Err(cancelled());
+        }
+        Ok(())
+    }
+
+    fn read_next_frame_header(&mut self) -> io::Result<bool> {
+        loop {
+            self.check_cancelled()?;
+            if self.input.fill_buf()?.is_empty() {
+                if self.data_frames == 0 {
+                    return Err(corrupt(if self.skippable_frames > 0 {
+                        "The Zstandard stream contains no data frames (only skippable frames)."
+                    } else {
+                        "The Zstandard signature is missing; the file is not valid Zstandard data."
+                    }));
+                }
+                if self.total_output_bytes == 0 {
+                    return Err(corrupt(
+                        "The Zstandard stream decompresses to empty output (0 bytes).",
+                    ));
+                }
+                self.state = ZstdState::End;
+                return Ok(false);
+            }
+
+            let mut magic = [0_u8; 4];
+            self.input.read_exact(&mut magic).map_err(|error| {
+                if error.kind() == io::ErrorKind::UnexpectedEof {
+                    corrupt(if self.data_frames > 0 || self.skippable_frames > 0 {
+                        ZSTD_TRAILING_DATA
+                    } else {
+                        "The Zstandard header is truncated; the file is incomplete or corrupt."
+                    })
+                } else {
+                    error
+                }
+            })?;
+
+            if is_zstd_skippable_magic(&magic) {
+                if self.skippable_frames >= MAX_ZSTD_SKIPPABLE_FRAMES {
+                    return Err(corrupt(format!(
+                        "Zstandard skippable frame count exceeds Quarry's {MAX_ZSTD_SKIPPABLE_FRAMES}-frame limit."
+                    )));
+                }
+                let mut size_bytes = [0_u8; 4];
+                read_zstd_header_bytes(
+                    &mut self.input,
+                    &mut size_bytes,
+                    "A Zstandard skippable frame header is truncated; the file is incomplete or corrupt.",
+                )?;
+                let frame_size = u64::from(u32::from_le_bytes(size_bytes));
+                let next_total = self.skippable_bytes.saturating_add(frame_size);
+                if next_total > MAX_ZSTD_SKIPPABLE_BYTES {
+                    return Err(corrupt(format!(
+                        "Zstandard skippable frames exceed Quarry's {MAX_ZSTD_SKIPPABLE_BYTES}-byte limit."
+                    )));
+                }
+                if let Some(allowance) = &self.skippable_allowance {
+                    allowance.fetch_add(frame_size.saturating_add(8), Ordering::Relaxed);
+                }
+                let mut remaining = frame_size;
+                let mut discard = [0_u8; HEADER_CANCEL_CHECK_BYTES];
+                while remaining > 0 {
+                    self.check_cancelled()?;
+                    let step = usize::try_from(remaining.min(discard.len() as u64))
+                        .unwrap_or(discard.len());
+                    read_zstd_header_bytes(
+                        &mut self.input,
+                        &mut discard[..step],
+                        "A Zstandard skippable frame is truncated; the file is incomplete or corrupt.",
+                    )?;
+                    remaining -= step as u64;
+                }
+                self.skippable_bytes = next_total;
+                self.skippable_frames += 1;
+                continue;
+            }
+
+            if is_zstd_legacy_magic(&magic) {
+                return Err(corrupt(ZSTD_LEGACY_ERROR));
+            }
+
+            if magic != ZSTD_MAGIC {
+                return Err(corrupt(
+                    if self.data_frames == 0 && self.skippable_frames == 0 {
+                        "The Zstandard signature is missing; the file is not valid Zstandard data."
+                    } else {
+                        ZSTD_TRAILING_DATA
+                    },
+                ));
+            }
+
+            let mut fhd_byte = [0_u8; 1];
+            read_zstd_header_bytes(
+                &mut self.input,
+                &mut fhd_byte,
+                "A Zstandard frame header is truncated; the file is incomplete or corrupt.",
+            )?;
+            let fhd = fhd_byte[0];
+            if fhd & 0x08 != 0 {
+                return Err(corrupt(
+                    "A Zstandard frame header sets a reserved bit; the file is corrupt or unsupported.",
+                ));
+            }
+
+            self.header_buf[0..4].copy_from_slice(&magic);
+            self.header_buf[4] = fhd;
+            let mut pos = 5_usize;
+
+            let dict_id_flag = fhd & 0x03;
+            let has_checksum = (fhd & 0x04) != 0;
+            let single_segment = (fhd & 0x20) != 0;
+            let fcs_flag = fhd >> 6;
+
+            if !single_segment {
+                let mut wd_byte = [0_u8; 1];
+                read_zstd_header_bytes(
+                    &mut self.input,
+                    &mut wd_byte,
+                    "A Zstandard frame header is truncated; the file is incomplete or corrupt.",
+                )?;
+                let wd = wd_byte[0];
+                self.header_buf[pos] = wd;
+                pos += 1;
+                let window_log = u32::from(wd >> 3) + 10;
+                let mantissa = u64::from(wd & 0x07);
+                let window_base = 1_u64 << window_log;
+                let window_size = window_base + (window_base >> 3) * mantissa;
+                if window_size > MAX_ZSTD_WINDOW_BYTES {
+                    return Err(corrupt(format!(
+                        "This Zstandard frame declares a {} decompression window, which exceeds Quarry's 128 MiB limit.",
+                        format_zstd_window(window_size)
+                    )));
+                }
+            }
+
+            let dict_id_len: usize = match dict_id_flag {
+                0 => 0,
+                1 => 1,
+                2 => 2,
+                3 => 4,
+                _ => unreachable!(),
+            };
+            if dict_id_len > 0 {
+                read_zstd_header_bytes(
+                    &mut self.input,
+                    &mut self.header_buf[pos..pos + dict_id_len],
+                    "A Zstandard frame header is truncated; the file is incomplete or corrupt.",
+                )?;
+                let dict_id = match dict_id_len {
+                    1 => u32::from(self.header_buf[pos]),
+                    2 => u32::from(u16::from_le_bytes([
+                        self.header_buf[pos],
+                        self.header_buf[pos + 1],
+                    ])),
+                    4 => u32::from_le_bytes([
+                        self.header_buf[pos],
+                        self.header_buf[pos + 1],
+                        self.header_buf[pos + 2],
+                        self.header_buf[pos + 3],
+                    ]),
+                    _ => unreachable!(),
+                };
+                pos += dict_id_len;
+                if dict_id != 0 {
+                    return Err(corrupt(format!(
+                        "This Zstandard file requires an external dictionary (ID {dict_id}), which Quarry does not support."
+                    )));
+                }
+            }
+
+            let fcs_len: usize = match (fcs_flag, single_segment) {
+                (0, false) => 0,
+                (0, true) => 1,
+                (1, _) => 2,
+                (2, _) => 4,
+                (3, _) => 8,
+                _ => unreachable!(),
+            };
+            let expected_fcs = if fcs_len > 0 {
+                read_zstd_header_bytes(
+                    &mut self.input,
+                    &mut self.header_buf[pos..pos + fcs_len],
+                    "A Zstandard frame header is truncated; the file is incomplete or corrupt.",
+                )?;
+                let value = match fcs_len {
+                    1 => u64::from(self.header_buf[pos]),
+                    2 => {
+                        u64::from(u16::from_le_bytes([
+                            self.header_buf[pos],
+                            self.header_buf[pos + 1],
+                        ])) + 256
+                    }
+                    4 => u64::from(u32::from_le_bytes([
+                        self.header_buf[pos],
+                        self.header_buf[pos + 1],
+                        self.header_buf[pos + 2],
+                        self.header_buf[pos + 3],
+                    ])),
+                    8 => u64::from_le_bytes([
+                        self.header_buf[pos],
+                        self.header_buf[pos + 1],
+                        self.header_buf[pos + 2],
+                        self.header_buf[pos + 3],
+                        self.header_buf[pos + 4],
+                        self.header_buf[pos + 5],
+                        self.header_buf[pos + 6],
+                        self.header_buf[pos + 7],
+                    ]),
+                    _ => unreachable!(),
+                };
+                pos += fcs_len;
+                Some(value)
+            } else {
+                None
+            };
+
+            if single_segment
+                && let Some(window_size) = expected_fcs
+                && window_size > MAX_ZSTD_WINDOW_BYTES
+            {
+                return Err(corrupt(format!(
+                    "This single-segment Zstandard frame declares a {} decompression window, which exceeds Quarry's 128 MiB limit.",
+                    format_zstd_window(window_size)
+                )));
+            }
+
+            if self.require_checksum && !has_checksum {
+                return Err(corrupt(
+                    "This Zstandard file has a frame without a content checksum, and checksum verification is required.",
+                ));
+            }
+
+            if !has_checksum {
+                self.saw_unchecksummed_frame = true;
+            }
+
+            self.dctx
+                .reset(ResetDirective::SessionOnly)
+                .map_err(|code| corrupt(zstd_error_message(code)))?;
+            self.header_len = pos;
+            self.header_pos = 0;
+            self.state = ZstdState::Body {
+                expected_fcs,
+                frame_bytes: 0,
+                has_checksum,
+            };
+            return Ok(true);
+        }
+    }
+}
+
+fn read_zstd_header_bytes(
+    input: &mut impl Read,
+    buffer: &mut [u8],
+    eof_message: &str,
+) -> io::Result<()> {
+    input.read_exact(buffer).map_err(|error| {
+        if error.kind() == io::ErrorKind::UnexpectedEof {
+            corrupt(eof_message)
+        } else {
+            error
+        }
+    })
+}
+
+fn format_zstd_window(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    if bytes.is_multiple_of(MIB) {
+        format!("{} MiB", bytes / MIB)
+    } else {
+        format!("{:.1} MiB ({bytes} bytes)", bytes as f64 / MIB as f64)
+    }
+}
+
+fn zstd_error_message(code: usize) -> String {
+    let name = zstd_safe::get_error_name(code);
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("checksum") {
+        "The Zstandard content checksum does not match the decompressed data; the file is corrupt."
+            .to_owned()
+    } else if lower.contains("restored data doesn't match")
+        || lower.contains("src size is incorrect")
+        || lower.contains("content size")
+    {
+        "The Zstandard frame content size does not match the decompressed data; the file is corrupt."
+            .to_owned()
+    } else if lower.contains("window") {
+        "This Zstandard frame requires a decompression window larger than Quarry's 128 MiB limit."
+            .to_owned()
+    } else if lower.contains("dictionary") {
+        "This Zstandard file requires an external dictionary, which Quarry does not support."
+            .to_owned()
+    } else {
+        format!("The Zstandard data is corrupt ({name}).")
+    }
+}
+
+impl<R: BufRead> Read for ZstdFrames<R> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.state != ZstdState::End {
+                self.check_cancelled()?;
+            }
+            match self.state {
+                ZstdState::End => return Ok(0),
+                ZstdState::FrameHeader => {
+                    if !self.read_next_frame_header()? {
+                        return Ok(0);
+                    }
+                }
+                ZstdState::Body {
+                    expected_fcs,
+                    mut frame_bytes,
+                    has_checksum,
+                } => {
+                    if self.header_pos < self.header_len {
+                        let mut in_buf =
+                            InBuffer::around(&self.header_buf[self.header_pos..self.header_len]);
+                        let mut out_buf = OutBuffer::around(output);
+                        let res = self
+                            .dctx
+                            .decompress_stream(&mut out_buf, &mut in_buf)
+                            .map_err(|code| corrupt(zstd_error_message(code)))?;
+                        let consumed = in_buf.pos;
+                        let produced = out_buf.pos();
+                        self.header_pos += consumed;
+                        frame_bytes = frame_bytes.saturating_add(produced as u64);
+                        self.total_output_bytes =
+                            self.total_output_bytes.saturating_add(produced as u64);
+                        if res == 0 {
+                            self.finish_frame(expected_fcs, frame_bytes, has_checksum)?;
+                            if produced > 0 {
+                                return Ok(produced);
+                            }
+                            continue;
+                        }
+                        self.state = ZstdState::Body {
+                            expected_fcs,
+                            frame_bytes,
+                            has_checksum,
+                        };
+                        if produced > 0 {
+                            return Ok(produced);
+                        }
+                        if consumed == 0 {
+                            return Err(corrupt(
+                                "The compressed data is corrupt (the Zstandard frame header cannot progress).",
+                            ));
+                        }
+                        continue;
+                    }
+
+                    let input = self.input.fill_buf()?;
+                    let at_eof = input.is_empty();
+                    let mut in_buf = InBuffer::around(input);
+                    let mut out_buf = OutBuffer::around(output);
+                    let res = self
+                        .dctx
+                        .decompress_stream(&mut out_buf, &mut in_buf)
+                        .map_err(|code| corrupt(zstd_error_message(code)))?;
+                    let consumed = in_buf.pos;
+                    let produced = out_buf.pos();
+                    self.input.consume(consumed);
+                    frame_bytes = frame_bytes.saturating_add(produced as u64);
+                    self.total_output_bytes =
+                        self.total_output_bytes.saturating_add(produced as u64);
+                    if res == 0 {
+                        self.finish_frame(expected_fcs, frame_bytes, has_checksum)?;
+                        if produced > 0 {
+                            return Ok(produced);
+                        }
+                        continue;
+                    }
+                    self.state = ZstdState::Body {
+                        expected_fcs,
+                        frame_bytes,
+                        has_checksum,
+                    };
+                    if produced > 0 {
+                        return Ok(produced);
+                    }
+                    if at_eof {
+                        return Err(corrupt(
+                            "The Zstandard stream is truncated: the compressed data ends early.",
+                        ));
+                    }
+                    if consumed == 0 {
+                        return Err(corrupt(
+                            "The compressed data is corrupt (the Zstandard stream cannot progress).",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Fill a buffer completely unless the stream ends first.
 fn read_full(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0;
@@ -721,7 +1443,7 @@ fn read_full(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
 /// which tells a stream that ends exactly at the limit from a longer one.
 struct BootstrapStream<'a> {
     path: &'a Path,
-    decoder: GzipMembers<SourceReader>,
+    decoder: CompressedStream<SourceReader>,
     bytes: Vec<u8>,
     position: usize,
     /// The bootstrap limit plus the lookahead byte.
@@ -749,7 +1471,7 @@ impl BootstrapStream<'_> {
             let start = self.bytes.len();
             let step = (wanted - start).min(crate::DEFAULT_READ_CHUNK);
             self.bytes.resize(start + step, 0);
-            self.decoder.input.get_mut().limit =
+            self.decoder.input_mut().get_mut().limit =
                 Some((start as u64).saturating_add(self.compressed_budget));
             let mut read = 0;
             while read < step {
@@ -839,6 +1561,12 @@ impl Seek for BootstrapStream<'_> {
 pub struct CompressedBootstrap {
     path: PathBuf,
     format: CompressionFormat,
+    /// Whole-stream checksum coverage, populated only when bootstrap reached EOF
+    /// and verified every frame trailer.
+    checksum_coverage: Option<ChecksumCoverage>,
+    /// True if any previewed frame header omitted a content checksum.
+    saw_unchecksummed_frame: bool,
+    require_checksum: bool,
     source_stamp: SourceStamp,
     encoding: Encoding,
     compressed_bytes_read: u64,
@@ -852,32 +1580,70 @@ pub struct CompressedBootstrap {
 impl CompressedBootstrap {
     /// Decompress at most `options.bootstrap_limit` bytes in memory, detect the
     /// text format and materialize the first rows. When the whole stream ends
-    /// within that bound, its complete gzip integrity is verified before success.
-    /// The compressed input read here is bounded too; past that budget, the rest
-    /// of the stream is left for the cancellable background pass.
+    /// within that bound, its complete compressed integrity is verified before
+    /// success. The compressed input read here is bounded too; past that budget,
+    /// the rest of the stream is left for the cancellable background pass.
     pub fn open(
         path: impl AsRef<Path>,
         options: OpenOptions,
         requested_encoding: Option<Encoding>,
         max_decompressed_bytes: Option<u64>,
     ) -> Result<Self, QuarryError> {
-        Self::open_with_budget(
+        Self::open_with_checksum_requirement(
+            path,
+            options,
+            requested_encoding,
+            max_decompressed_bytes,
+            false,
+        )
+    }
+
+    /// Like [`Self::open`], optionally rejecting frames that omit a content
+    /// checksum (relevant to Zstandard frames under RFC 8878 §3.1).
+    pub fn open_with_checksum_requirement(
+        path: impl AsRef<Path>,
+        options: OpenOptions,
+        requested_encoding: Option<Encoding>,
+        max_decompressed_bytes: Option<u64>,
+        require_checksum: bool,
+    ) -> Result<Self, QuarryError> {
+        Self::open_with_budget_and_checksum(
             path,
             options,
             requested_encoding,
             max_decompressed_bytes,
             DEFAULT_BOOTSTRAP_COMPRESSED_BUDGET,
+            require_checksum,
         )
     }
 
     /// Like [`Self::open`], reading at most `compressed_budget` compressed bytes
     /// beyond the decompressed bytes produced.
+    #[cfg(test)]
     pub(crate) fn open_with_budget(
         path: impl AsRef<Path>,
         options: OpenOptions,
         requested_encoding: Option<Encoding>,
         max_decompressed_bytes: Option<u64>,
         compressed_budget: u64,
+    ) -> Result<Self, QuarryError> {
+        Self::open_with_budget_and_checksum(
+            path,
+            options,
+            requested_encoding,
+            max_decompressed_bytes,
+            compressed_budget,
+            false,
+        )
+    }
+
+    fn open_with_budget_and_checksum(
+        path: impl AsRef<Path>,
+        options: OpenOptions,
+        requested_encoding: Option<Encoding>,
+        max_decompressed_bytes: Option<u64>,
+        compressed_budget: u64,
+        require_checksum: bool,
     ) -> Result<Self, QuarryError> {
         crate::validate_open_options(&options)?;
         if max_decompressed_bytes == Some(0) {
@@ -899,7 +1665,14 @@ impl CompressedBootstrap {
         let counter = Arc::new(AtomicU64::new(0));
         let mut stream = BootstrapStream {
             path: &path,
-            decoder: source_reader(file, Arc::clone(&counter), None),
+            decoder: source_reader(
+                &path,
+                format,
+                file,
+                Arc::clone(&counter),
+                None,
+                require_checksum,
+            )?,
             bytes: Vec::new(),
             position: 0,
             capacity: options.bootstrap_limit.saturating_add(1),
@@ -925,15 +1698,24 @@ impl CompressedBootstrap {
                     .unwrap_or_else(|| QuarryError::from(error)));
             }
         }
-        if !source_matches_stamp(&stream.decoder.input.get_ref().inner, &path, &source_stamp)? {
+        if !source_matches_stamp(
+            &stream.decoder.input_ref().get_ref().inner,
+            &path,
+            &source_stamp,
+        )? {
             return Err(QuarryError::SourceChanged);
         }
+        let checksum_coverage = stream.eof.then(|| stream.decoder.checksum_coverage());
+        let saw_unchecksummed_frame = stream.decoder.saw_unchecksummed_frame();
         Ok(Self {
             decompressed_size: stream.eof.then_some(stream.bytes.len() as u64),
             compressed_bytes_read: counter.load(Ordering::Relaxed),
             open_options: options,
             path,
             format,
+            checksum_coverage,
+            saw_unchecksummed_frame,
+            require_checksum,
             source_stamp,
             encoding,
             dialect,
@@ -952,6 +1734,17 @@ impl CompressedBootstrap {
 
     pub fn format(&self) -> CompressionFormat {
         self.format
+    }
+
+    /// Verified whole-stream content-checksum coverage when bootstrap reached EOF;
+    /// `None` when the file extends beyond the bounded bootstrap preview.
+    pub fn checksum_coverage(&self) -> Option<ChecksumCoverage> {
+        self.checksum_coverage
+    }
+
+    /// True if any frame header read during bootstrap omitted a content checksum.
+    pub fn saw_unchecksummed_frame(&self) -> bool {
+        self.saw_unchecksummed_frame
     }
 
     pub fn compressed_size(&self) -> u64 {
@@ -1002,6 +1795,8 @@ impl CompressedBootstrap {
             completed_record_count: Arc::new(Mutex::new(None)),
             compressed: Some(Arc::new(CompressedBacking {
                 format: self.format,
+                checksum_coverage: self.checksum_coverage,
+                saw_unchecksummed_frame: self.saw_unchecksummed_frame,
                 source_path: self.path.clone(),
                 source_stamp: self.source_stamp.clone(),
                 workspace: None,
@@ -1164,6 +1959,9 @@ pub struct CompressedOpenConfig {
     pub min_free_space_reserve_bytes: u64,
     /// How many decompressed bytes may be written between free-space checks.
     pub space_check_interval_bytes: u64,
+    /// Reject compressed frames that omit a content checksum (e.g., checksum-free
+    /// Zstandard frames). Defaults to `false` per RFC 8878 §3.1.
+    pub require_checksum: bool,
     pub index_config: IndexConfig,
     /// Free space that tests report instead of the volume's, before the copy
     /// writes anything; the copy's own writes then use it up.
@@ -1178,6 +1976,7 @@ impl CompressedOpenConfig {
             max_decompressed_bytes: None,
             min_free_space_reserve_bytes: DEFAULT_FREE_SPACE_RESERVE,
             space_check_interval_bytes: DEFAULT_SPACE_CHECK_INTERVAL,
+            require_checksum: false,
             index_config: IndexConfig::default(),
             #[cfg(test)]
             available_space_override: None,
@@ -1218,6 +2017,8 @@ pub enum CompressedOpenOutcome {
 /// Owns the private decompressed copy for as long as any session uses it.
 pub(crate) struct CompressedBacking {
     format: CompressionFormat,
+    checksum_coverage: Option<ChecksumCoverage>,
+    saw_unchecksummed_frame: bool,
     source_path: PathBuf,
     source_stamp: SourceStamp,
     workspace: Option<SpillWorkspace>,
@@ -1230,6 +2031,8 @@ impl fmt::Debug for CompressedBacking {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CompressedBacking")
             .field("format", &self.format)
+            .field("checksum_coverage", &self.checksum_coverage)
+            .field("saw_unchecksummed_frame", &self.saw_unchecksummed_frame)
             .field("source_path", &self.source_path)
             .finish_non_exhaustive()
     }
@@ -1238,6 +2041,14 @@ impl fmt::Debug for CompressedBacking {
 impl CompressedBacking {
     pub(crate) fn format(&self) -> CompressionFormat {
         self.format
+    }
+
+    pub(crate) fn checksum_coverage(&self) -> Option<ChecksumCoverage> {
+        self.checksum_coverage
+    }
+
+    pub(crate) fn saw_unchecksummed_frame(&self) -> bool {
+        self.saw_unchecksummed_frame
     }
 
     pub(crate) fn source_path(&self) -> &Path {
@@ -1410,7 +2221,7 @@ struct CopyWorker {
     source_path: PathBuf,
     source_stamp: SourceStamp,
     source_check: File,
-    decoder: GzipMembers<SourceReader>,
+    decoder: CompressedStream<SourceReader>,
     workspace: SpillWorkspace,
     file: SpillFile,
     output: File,
@@ -1456,11 +2267,22 @@ impl CopyWorker {
         let output = writer
             .into_inner()
             .map_err(|error| storage_error(&workspace.path, error.into_error()))?;
-        let decoder = source_reader(
+        let decoder = match source_reader(
+            &source_path,
+            format,
             source,
             Arc::clone(&shared.compressed_bytes_read),
             Some(Arc::clone(&shared.cancelled)),
-        );
+            config.require_checksum,
+        ) {
+            Ok(decoder) => decoder,
+            Err(error) => {
+                drop(output);
+                drop(file);
+                release_workspace(workspace, &cleanup);
+                return Err(error);
+            }
+        };
         Ok(Self {
             source_path,
             source_stamp,
@@ -1525,6 +2347,8 @@ impl CopyWorker {
             }
             Ok(Some(backing_stamp))
         })();
+        let checksum_coverage = decoder.checksum_coverage();
+        let saw_unchecksummed_frame = decoder.saw_unchecksummed_frame();
         drop(output);
         drop(decoder);
         let stamp = match written {
@@ -1545,6 +2369,8 @@ impl CopyWorker {
             stamp,
             backing: CompressedBacking {
                 format,
+                checksum_coverage: Some(checksum_coverage),
+                saw_unchecksummed_frame,
                 source_path,
                 source_stamp,
                 workspace: Some(workspace),
@@ -1577,11 +2403,12 @@ pub struct CompressedDecompressJob {
 impl CompressedDecompressJob {
     pub fn start(
         bootstrap: &CompressedBootstrap,
-        config: CompressedOpenConfig,
+        mut config: CompressedOpenConfig,
         cleanup: WorkingCopyCleanup,
     ) -> Result<Self, QuarryError> {
         let index = StructuralIndex::new(config.index_config)?;
         validate_copy_config(&config)?;
+        config.require_checksum |= bootstrap.require_checksum;
         let source = open_unchanged_source(&bootstrap.path, &bootstrap.source_stamp)?;
         let shared = SharedState::new(index, bootstrap.compressed_size(), &bootstrap.path);
         // A verified size needs that much room up front. Otherwise only the reserve is
@@ -1714,6 +2541,12 @@ impl DecompressedCopy {
 
     pub fn format(&self) -> CompressionFormat {
         self.backing.format()
+    }
+
+    pub fn checksum_coverage(&self) -> ChecksumCoverage {
+        self.backing
+            .checksum_coverage()
+            .expect("completed decompressed copy always records whole-stream checksum coverage")
     }
 
     pub fn compressed_size(&self) -> u64 {
@@ -1900,7 +2733,7 @@ fn run_worker(worker: Worker, shared: &SharedState) -> Result<CompressedOpenOutc
 /// Returns the decompressed length, or None when cancelled. With `scan`, the
 /// structural index is built in the same pass.
 fn decompress(
-    decoder: &mut GzipMembers<SourceReader>,
+    decoder: &mut CompressedStream<SourceReader>,
     output: &mut File,
     source_path: &Path,
     workspace_path: &Path,
@@ -1918,6 +2751,9 @@ fn decompress(
         None => config.index_config.chunk_bytes,
     };
     let mut chunk = vec![0; chunk_bytes];
+    let mut tar_probe = [0_u8; TAR_PROBE_BYTES];
+    let mut tar_probe_len = 0_usize;
+    let mut tar_checked = false;
     let mut written = 0_u64;
     // Free space is checked before the first write, once per interval, and whenever
     // the next chunk exceeds the headroom above the reserve that the last check
@@ -1935,6 +2771,18 @@ fn decompress(
         };
         if read == 0 {
             break;
+        }
+        if !tar_checked {
+            let need = TAR_PROBE_BYTES - tar_probe_len;
+            let take = read.min(need);
+            tar_probe[tar_probe_len..tar_probe_len + take].copy_from_slice(&chunk[..take]);
+            tar_probe_len += take;
+            if tar_probe_len == TAR_PROBE_BYTES {
+                tar_checked = true;
+                if looks_like_tar(&tar_probe) {
+                    return Err(tar_archive(source_path));
+                }
+            }
         }
         let total = written.saturating_add(read as u64);
         if let Some(limit) = config.max_decompressed_bytes
@@ -2031,6 +2879,21 @@ impl Session {
 
     pub fn compression(&self) -> Option<CompressionFormat> {
         self.compressed.as_ref().map(|backing| backing.format())
+    }
+
+    /// Verified whole-stream content-checksum coverage for a compressed document
+    /// (`None` for ordinary files or unverified preview sessions).
+    pub fn compressed_checksum_coverage(&self) -> Option<ChecksumCoverage> {
+        self.compressed
+            .as_ref()
+            .and_then(|backing| backing.checksum_coverage())
+    }
+
+    /// True if any previewed or decoded frame of a compressed document lacked a content checksum.
+    pub fn compressed_has_unchecksummed_frame(&self) -> bool {
+        self.compressed
+            .as_ref()
+            .is_some_and(|backing| backing.saw_unchecksummed_frame())
     }
 
     /// The compressed file the user opened; `path()` names the private copy.

@@ -561,7 +561,9 @@ pub struct WorkbenchSchedulerConfig {
     pub working_directory: PathBuf,
     pub custom_working_directory: bool,
     pub index_cache_enabled: bool,
-    /// When true, opening a `.gz` file pauses in `Phase::Pending` after loading bootstrap preview
+    /// When true, Zstandard (`.zst`) frames without an RFC 8878 content checksum are rejected.
+    pub require_zstd_checksum: bool,
+    /// When true, opening a compressed file pauses in `Phase::Pending` after loading bootstrap preview
     /// rows so the user can choose between decompressing the full file or staying in preview.
     pub defer_gzip_decompression: bool,
     /// Optional test hook simulating available scratch bytes (None uses OS `check_storage`).
@@ -577,6 +579,7 @@ impl Default for WorkbenchSchedulerConfig {
             working_directory: quarry_core::default_temp_dir(),
             custom_working_directory: false,
             index_cache_enabled: true,
+            require_zstd_checksum: false,
             defer_gzip_decompression: false,
             simulated_scratch_available_bytes: None,
         }
@@ -2464,8 +2467,13 @@ impl WorkbenchScheduler {
             }
         } else {
             (
-                Document::prepare_checked(&path, options, encoding)
-                    .map_err(open_failure_to_scheduler_error)?,
+                Document::prepare_checked_with_checksum(
+                    &path,
+                    options,
+                    encoding,
+                    self.config.require_zstd_checksum,
+                )
+                .map_err(open_failure_to_scheduler_error)?,
                 false,
             )
         };
@@ -2989,8 +2997,13 @@ impl WorkbenchScheduler {
                     Err(error) => return Err(AppMessage::core_error(error)),
                 }
             } else {
-                Document::prepare_with_encoding(&logical_path, options, encoding)
-                    .map_err(AppMessage::error)?
+                Document::prepare_with_encoding_and_checksum(
+                    &logical_path,
+                    options,
+                    encoding,
+                    self.config.require_zstd_checksum,
+                )
+                .map_err(AppMessage::error)?
             };
             replacement.working_directory = self.config.working_directory.clone();
             replacement.custom_working_directory = self.config.custom_working_directory;
@@ -3934,6 +3947,15 @@ impl WorkbenchScheduler {
         }
     }
 
+    pub fn require_zstd_checksum(&self) -> bool {
+        self.config.require_zstd_checksum
+    }
+
+    /// Applies the persistent Zstandard content-checksum toggle to future compressed opens.
+    pub fn set_require_zstd_checksum(&mut self, require: bool) {
+        self.config.require_zstd_checksum = require;
+    }
+
     pub fn working_cleanup(&self) -> WorkingCopyCleanup {
         self.working_cleanup.clone()
     }
@@ -4821,8 +4843,13 @@ fn hydrate_from_stub(
     fd_budget: &FdBudgetLedger,
     write_slot_available: bool,
 ) -> Result<(Document, Option<FdLease>, Option<FdLease>), SchedulerError> {
-    let mut doc = Document::prepare_checked(&stub.logical_path, stub.open_options, stub.encoding)
-        .map_err(open_failure_to_scheduler_error)?;
+    let mut doc = Document::prepare_checked_with_checksum(
+        &stub.logical_path,
+        stub.open_options,
+        stub.encoding,
+        config.require_zstd_checksum,
+    )
+    .map_err(open_failure_to_scheduler_error)?;
     doc.working_directory = config.working_directory.clone();
     doc.custom_working_directory = config.custom_working_directory;
     doc.index_cache_enabled = config.index_cache_enabled;
@@ -4924,7 +4951,12 @@ fn wake_dormant_document(
                         },
                     )
                 } else {
-                    Document::prepare_with_encoding(path, open_options, encoding)
+                    Document::prepare_with_encoding_and_checksum(
+                        path,
+                        open_options,
+                        encoding,
+                        config.require_zstd_checksum,
+                    )
                 }
             };
             if !source_unchanged {
@@ -4996,7 +5028,12 @@ fn wake_dormant_document(
                     Err(err) => Err(err.to_string()),
                 }
             } else {
-                Document::prepare_with_encoding(&dormant.logical_path, open_options, encoding)
+                Document::prepare_with_encoding_and_checksum(
+                    &dormant.logical_path,
+                    open_options,
+                    encoding,
+                    config.require_zstd_checksum,
+                )
             };
             let mut doc = match opened {
                 Ok(doc) => doc,

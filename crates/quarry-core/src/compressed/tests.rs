@@ -104,7 +104,7 @@ fn is_corrupt(result: io::Result<Vec<u8>>) -> bool {
         Ok(_) => false,
         Err(error) => error
             .get_ref()
-            .and_then(|inner| inner.downcast_ref::<CorruptGzip>())
+            .and_then(|inner| inner.downcast_ref::<CorruptCompressed>())
             .is_some(),
     }
 }
@@ -199,18 +199,45 @@ fn numbered_rows(count: usize) -> Vec<u8> {
 // ---- Detection ---------------------------------------------------------------
 
 #[test]
-fn detects_gzip_and_names_every_unsupported_format() {
+fn detects_gzip_zstd_and_names_every_unsupported_format() {
     let dir = tempfile::tempdir().unwrap();
     let gz = write(dir.path(), "sales.csv.gz", &gzip(b"a,b\n1,2\n"));
     assert_eq!(
         detect_compression(&gz).unwrap(),
         Some(CompressionFormat::Gzip)
     );
-    // Content, not the name, identifies gzip.
+    // Content, not the name, identifies gzip and Zstandard.
     let disguised = write(dir.path(), "sales.csv", &gzip(b"a,b\n"));
     assert_eq!(
         detect_compression(&disguised).unwrap(),
         Some(CompressionFormat::Gzip)
+    );
+    let zst = write(
+        dir.path(),
+        "sales.csv.zst",
+        &zstd_frame(b"a,b\n1,2\n", true),
+    );
+    assert_eq!(
+        detect_compression(&zst).unwrap(),
+        Some(CompressionFormat::Zstd)
+    );
+    let disguised_zst = write(dir.path(), "sales_z.dat", &zstd_frame(b"a,b\n", false));
+    assert_eq!(
+        detect_compression(&disguised_zst).unwrap(),
+        Some(CompressionFormat::Zstd)
+    );
+    let skippable_zst = write(
+        dir.path(),
+        "skippable.csv.zst",
+        &[
+            &skippable_frame(0x184D_2A50, b"meta")[..],
+            &zstd_frame(b"a,b\n", true),
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        detect_compression(&skippable_zst).unwrap(),
+        Some(CompressionFormat::Zstd)
     );
     let csv = write(dir.path(), "plain.csv", b"a,b\n1,2\n");
     assert_eq!(detect_compression(&csv).unwrap(), None);
@@ -220,16 +247,13 @@ fn detects_gzip_and_names_every_unsupported_format() {
     let bzh = write(dir.path(), "bzh.csv", b"BZh9,value\n1,2\n");
     assert_eq!(detect_compression(&bzh).unwrap(), None);
 
-    let cases: [(&str, &[u8], &str); 12] = [
+    let cases: [(&str, &[u8], &str); 9] = [
         ("a.zip", b"PK\x03\x04rest-of-zip", "ZIP"),
         ("a.csv", b"PK\x05\x06\0\0\0\0", "ZIP"),
-        ("a.zst", b"\x28\xb5\x2f\xfd\0\0", "Zstandard"),
-        ("a.dat", b"\x28\xb5\x2f\xfd\0\0", "Zstandard"),
         ("a.bz2", b"BZh91AY&SYrest", "bzip2"),
         ("a.csv", b"BZh91AY&SYrest", "bzip2"),
         ("a.xz", b"\xfd7zXZ\0rest", "XZ"),
         ("a.csv", b"\xfd7zXZ\0rest", "XZ"),
-        ("plain.zst", b"a,b\n", "Zstandard"),
         ("plain.zip", b"a,b\n", "ZIP"),
         ("plain.bz2", b"a,b\n", "bzip2"),
         ("plain.xz", b"a,b\n", "XZ"),
@@ -240,25 +264,78 @@ fn detects_gzip_and_names_every_unsupported_format() {
         let reason = reason(&error);
         assert!(reason.contains(label), "{name}: {reason}");
         assert!(reason.contains("gzip (.gz)"), "{name}: {reason}");
+        assert!(reason.contains("Zstandard (.zst)"), "{name}: {reason}");
         fs::remove_file(path).unwrap();
     }
 }
 
 #[test]
-fn rejects_tar_archives_bad_methods_and_misnamed_gzip() {
+fn rejects_tar_archives_bad_methods_and_misnamed_compressed_files() {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["bundle.tar.gz", "BUNDLE.TGZ"] {
-        let path = write(dir.path(), name, &gzip(b"a,b\n"));
-        assert!(reason(&detect_compression(&path).unwrap_err()).contains("tar archive"));
+    for name in [
+        "bundle.tar.gz",
+        "BUNDLE.TGZ",
+        "bundle.tar.zst",
+        "bundle.tar.zstd",
+        "BUNDLE.TZST",
+    ] {
+        let payload = if name.to_ascii_lowercase().contains("gz") {
+            gzip(b"a,b\n")
+        } else {
+            zstd_frame(b"a,b\n", true)
+        };
+        let path = write(dir.path(), name, &payload);
+        assert!(
+            reason(&detect_compression(&path).unwrap_err()).contains("tar archive"),
+            "{name}"
+        );
     }
-    let tar_text = write(dir.path(), "named.tgz", b"a,b\n");
-    assert!(reason(&detect_compression(&tar_text).unwrap_err()).contains("tar archive"));
+    for name in ["named.tgz", "named.tzst", "named.tar.zst"] {
+        let tar_text = write(dir.path(), name, b"a,b\n");
+        assert!(
+            reason(&detect_compression(&tar_text).unwrap_err()).contains("tar archive"),
+            "{name}"
+        );
+    }
     let method = write(dir.path(), "odd.gz", &[0x1f, 0x8b, 0x07, 0, 0, 0]);
     assert!(reason(&detect_compression(&method).unwrap_err()).contains("method 7"));
     let short = write(dir.path(), "short.gz", &[0x1f, 0x8b]);
     assert!(reason(&detect_compression(&short).unwrap_err()).contains("truncated"));
     let renamed = write(dir.path(), "notes.CSV.GZ", b"a,b\n1,2\n");
     assert!(reason(&detect_compression(&renamed).unwrap_err()).contains("gzip signature"));
+    let renamed_zst = write(dir.path(), "notes.CSV.ZST", b"a,b\n1,2\n");
+    assert!(reason(&detect_compression(&renamed_zst).unwrap_err()).contains("Zstandard signature"));
+    let renamed_zstd = write(dir.path(), "notes.csv.zstd", b"a,b\n1,2\n");
+    assert!(
+        reason(&detect_compression(&renamed_zstd).unwrap_err()).contains("Zstandard signature")
+    );
+    // Legacy Zstandard v0.1 (big-endian magic FD 2F B5 1E) and v0.2–v0.7 (22..=27 B5 2F FD),
+    // both with .zst extension and with a neutral filename.
+    let legacy_magics: [[u8; 4]; 7] = [
+        [0xfd, 0x2f, 0xb5, 0x1e],
+        [0x22, 0xb5, 0x2f, 0xfd],
+        [0x23, 0xb5, 0x2f, 0xfd],
+        [0x24, 0xb5, 0x2f, 0xfd],
+        [0x25, 0xb5, 0x2f, 0xfd],
+        [0x26, 0xb5, 0x2f, 0xfd],
+        [0x27, 0xb5, 0x2f, 0xfd],
+    ];
+    for (idx, magic) in legacy_magics.iter().enumerate() {
+        let mut bytes = magic.to_vec();
+        bytes.extend_from_slice(&[0, 0]);
+        for ext in ["zst", "dat"] {
+            let legacy = write(
+                dir.path(),
+                &format!("legacy_v0{}_{ext}.{ext}", idx + 1),
+                &bytes,
+            );
+            assert!(
+                reason(&detect_compression(&legacy).unwrap_err()).contains("Legacy Zstandard"),
+                "legacy v0.{} ({ext})",
+                idx + 1
+            );
+        }
+    }
 }
 
 #[test]
@@ -274,6 +351,18 @@ fn suggests_an_uncompressed_name_that_never_names_the_source() {
     assert_eq!(suggest("archive"), dir.join("archive-uncompressed.csv"));
     assert_eq!(gzip.label(), "gzip");
     assert_eq!(gzip.extension(), "gz");
+
+    let zstd = CompressionFormat::Zstd;
+    let suggest_z = |name: &str| zstd.suggested_uncompressed_path(&dir.join(name));
+    assert_eq!(suggest_z("sales.csv.zst"), dir.join("sales.csv"));
+    assert_eq!(suggest_z("data.tsv.zstd"), dir.join("data.tsv"));
+    assert_eq!(suggest_z("Report.CSV.ZST"), dir.join("Report.CSV"));
+    assert_eq!(suggest_z("Report.CSV.ZSTD"), dir.join("Report.CSV"));
+    assert_eq!(suggest_z("data.zst"), dir.join("data.csv"));
+    assert_eq!(suggest_z("data.zstd"), dir.join("data.csv"));
+    assert_eq!(suggest_z("data.csv"), dir.join("data-uncompressed.csv"));
+    assert_eq!(zstd.label(), "Zstandard");
+    assert_eq!(zstd.extension(), "zst");
 }
 
 #[test]
@@ -1596,7 +1685,7 @@ fn oversized_header_text_fails_fast_in_bootstrap_and_decompression() {
         let error = reader.read(&mut [0_u8; 64]).unwrap_err();
         let reason_text = error
             .get_ref()
-            .and_then(|inner| inner.downcast_ref::<CorruptGzip>())
+            .and_then(|inner| inner.downcast_ref::<CorruptCompressed>())
             .map(|corrupt| corrupt.0.clone());
         assert_eq!(reason_text.as_deref(), Some(expected.as_str()));
         let consumed = oversized.len() - reader.input.get_ref().len();
@@ -1796,18 +1885,37 @@ fn a_stream_that_ends_exactly_at_the_bootstrap_limit_opens() {
 fn every_writer_rejects_compressed_destination_names() {
     let dir = tempfile::tempdir().unwrap();
     let temp = tempfile::tempdir().unwrap();
-    for name in ["out.csv.gz", "OUT.TGZ", "out.tgz", "Out.Csv.Gz"] {
+    for name in [
+        "out.csv.gz",
+        "OUT.TGZ",
+        "out.tgz",
+        "Out.Csv.Gz",
+        "out.csv.zst",
+        "OUT.ZSTD",
+        "out.zstd",
+        "out.tzst",
+        "OUT.TZST",
+    ] {
         assert!(is_compressed_destination(Path::new(name)), "{name}");
         assert!(
             matches!(
                 reject_compressed_destination(Path::new(name)),
                 Err(QuarryError::InvalidOption(message))
-                    if message.contains("without .gz or .tgz")
+                    if message.contains(".gz") && message.contains(".zst") && message.contains(".tzst")
             ),
             "{name}"
         );
     }
-    for name in ["out.csv", "out.gzip", "gz", "out.gz.csv", "out.tgz.tsv"] {
+    for name in [
+        "out.csv",
+        "out.gzip",
+        "gz",
+        "zst",
+        "out.gz.csv",
+        "out.zst.csv",
+        "out.tgz.tsv",
+        "out.tzst.tsv",
+    ] {
         assert!(!is_compressed_destination(Path::new(name)), "{name}");
         assert!(
             reject_compressed_destination(Path::new(name)).is_ok(),
@@ -1837,7 +1945,13 @@ fn every_writer_rejects_compressed_destination_names() {
     .unwrap()
     .wait()
     .unwrap();
-    for name in ["combined.csv.gz", "combined.TGZ"] {
+    for name in [
+        "combined.csv.gz",
+        "combined.TGZ",
+        "combined.csv.zst",
+        "combined.ZSTD",
+        "combined.tzst",
+    ] {
         let destination = dir.path().join(name);
 
         let plan = check_combine_files(
@@ -2476,4 +2590,733 @@ fn compressed_open_refreshes_frozen_header_band_after_truncated_bootstrap() {
     );
     drop(session);
     assert!(entries(temp.path()).is_empty());
+}
+
+// ---- Zstandard helpers & strict RFC 8878 §3.1 tests --------------------------
+
+fn zstd_frame(data: &[u8], checksum: bool) -> Vec<u8> {
+    zstd_frame_custom(data, checksum, true, None)
+}
+
+fn zstd_frame_custom(
+    data: &[u8],
+    checksum: bool,
+    include_fcs: bool,
+    window_log: Option<u32>,
+) -> Vec<u8> {
+    use zstd_safe::{CCtx, CParameter, InBuffer, OutBuffer, zstd_sys::ZSTD_EndDirective};
+
+    let mut cctx = CCtx::create();
+    cctx.set_parameter(CParameter::ChecksumFlag(checksum))
+        .unwrap();
+    cctx.set_parameter(CParameter::ContentSizeFlag(include_fcs))
+        .unwrap();
+    if let Some(wlog) = window_log {
+        cctx.set_parameter(CParameter::WindowLog(wlog)).unwrap();
+    }
+    if include_fcs {
+        cctx.set_pledged_src_size(Some(data.len() as u64)).unwrap();
+    }
+    let mut out = Vec::new();
+    let mut chunk = vec![0_u8; 64 * 1024];
+    if !include_fcs && window_log.is_some() && !data.is_empty() {
+        // Stream without an end-of-stream hint on the first call so libzstd
+        // emits the requested Window_Descriptor instead of shrinking it to data.len().
+        let split = (data.len() / 2).max(1);
+        let mut first = InBuffer::around(&data[..split]);
+        while first.pos < first.src.len() {
+            let mut out_buf = OutBuffer::around(chunk.as_mut_slice());
+            cctx.compress_stream2(&mut out_buf, &mut first, ZSTD_EndDirective::ZSTD_e_continue)
+                .unwrap();
+            let written = out_buf.pos();
+            out.extend_from_slice(&chunk[..written]);
+        }
+        let mut rest = InBuffer::around(&data[split..]);
+        loop {
+            let mut out_buf = OutBuffer::around(chunk.as_mut_slice());
+            let remaining = cctx
+                .compress_stream2(&mut out_buf, &mut rest, ZSTD_EndDirective::ZSTD_e_end)
+                .unwrap();
+            let written = out_buf.pos();
+            out.extend_from_slice(&chunk[..written]);
+            if remaining == 0 && rest.pos == rest.src.len() {
+                break;
+            }
+        }
+        return out;
+    }
+    let mut in_buf = InBuffer::around(data);
+    loop {
+        let mut out_buf = OutBuffer::around(chunk.as_mut_slice());
+        let remaining = cctx
+            .compress_stream2(&mut out_buf, &mut in_buf, ZSTD_EndDirective::ZSTD_e_end)
+            .unwrap();
+        let written = out_buf.pos();
+        out.extend_from_slice(&chunk[..written]);
+        if remaining == 0 && in_buf.pos == data.len() {
+            break;
+        }
+    }
+    out
+}
+
+fn skippable_frame(magic: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + payload.len());
+    out.extend_from_slice(&magic.to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+fn decode_zstd(
+    bytes: &[u8],
+    require_checksum: bool,
+) -> io::Result<(Vec<u8>, ChecksumCoverage, u64)> {
+    let mut reader = ZstdFrames::try_new(BufReader::new(bytes), require_checksum)?;
+    let mut output = Vec::new();
+    reader.read_to_end(&mut output)?;
+    Ok((output, reader.checksum_coverage(), reader.data_frames()))
+}
+
+#[test]
+fn zstd_reads_single_multi_frame_and_checksum_coverage() {
+    let data = b"name,value\n\"multi\nline\",2\n";
+    let (decoded, coverage, frames) = decode_zstd(&zstd_frame(data, true), false).unwrap();
+    assert_eq!(decoded, data);
+    assert_eq!(coverage, ChecksumCoverage::All);
+    assert_eq!(frames, 1);
+
+    // Checksum-free frame accepted by default, rejected when require_checksum = true.
+    let no_ck = zstd_frame(data, false);
+    let (decoded, coverage, frames) = decode_zstd(&no_ck, false).unwrap();
+    assert_eq!(decoded, data);
+    assert_eq!(coverage, ChecksumCoverage::None);
+    assert_eq!(
+        coverage.status_note(),
+        Some("Integrity: structural only (no checksum)")
+    );
+    assert_eq!(frames, 1);
+    let err = decode_zstd(&no_ck, true).unwrap_err();
+    assert!(
+        err.to_string().contains("content checksum"),
+        "expected checksum error, got: {err}"
+    );
+
+    // Empty-output Zstandard streams (zero total bytes) are rejected per ADR 0012 / RFC 8878 contract,
+    // while an individual empty frame concatenated with a non-empty frame remains valid.
+    let err = decode_zstd(&zstd_frame(b"", true), true).unwrap_err();
+    assert!(err.to_string().contains("empty output"), "{err}");
+    let mut empty_then_data = zstd_frame(b"", true);
+    empty_then_data.extend(zstd_frame(b"a,b\n1,2\n", true));
+    let (decoded, coverage, frames) = decode_zstd(&empty_then_data, true).unwrap();
+    assert_eq!(decoded, b"a,b\n1,2\n");
+    assert_eq!(coverage, ChecksumCoverage::All);
+    assert_eq!(frames, 2);
+
+    // Concatenated multi-frame with mixed checksum coverage -> ChecksumCoverage::Some.
+    let mut mixed = zstd_frame(b"first,", true);
+    mixed.extend(zstd_frame(b"second\n", false));
+    mixed.extend(zstd_frame(b"1,2\n", true));
+    let (decoded, coverage, frames) = decode_zstd(&mixed, false).unwrap();
+    assert_eq!(decoded, b"first,second\n1,2\n");
+    assert_eq!(coverage, ChecksumCoverage::Some);
+    assert_eq!(frames, 3);
+    let err = decode_zstd(&mixed, true).unwrap_err();
+    assert!(err.to_string().contains("content checksum"), "{err}");
+
+    // Streaming 1-byte reads drain multi-frame output cleanly.
+    let mut reader = ZstdFrames::try_new(BufReader::new(mixed.as_slice()), false).unwrap();
+    let mut out = Vec::new();
+    let mut one = [0_u8; 1];
+    loop {
+        let n = reader.read(&mut one).unwrap();
+        if n == 0 {
+            break;
+        }
+        out.push(one[0]);
+    }
+    assert_eq!(out, b"first,second\n1,2\n");
+}
+
+#[test]
+fn zstd_handles_skippable_frames_and_rejects_skippable_only_or_oversized() {
+    // Leading, interleaved, and trailing skippable frames across magic range 0x184D2A50..=5F.
+    let mut stream = skippable_frame(0x184D_2A50, b"leading-meta");
+    stream.extend(zstd_frame(b"a,b\n", true));
+    stream.extend(skippable_frame(0x184D_2A57, b"middle-meta"));
+    stream.extend(zstd_frame(b"1,2\n", true));
+    stream.extend(skippable_frame(0x184D_2A5F, b"seek-table"));
+    let (decoded, coverage, frames) = decode_zstd(&stream, true).unwrap();
+    assert_eq!(decoded, b"a,b\n1,2\n");
+    assert_eq!(coverage, ChecksumCoverage::All);
+    assert_eq!(frames, 2);
+
+    // Skippable-only stream (0 data frames) is rejected.
+    let only_skip = skippable_frame(0x184D_2A50, b"only-metadata");
+    let err = decode_zstd(&only_skip, false).unwrap_err();
+    assert!(err.to_string().contains("no data frames"), "{err}");
+
+    // Truncated skippable payload is rejected.
+    let mut trunc_skip = 0x184D_2A51_u32.to_le_bytes().to_vec();
+    trunc_skip.extend_from_slice(&100_u32.to_le_bytes());
+    trunc_skip.extend_from_slice(b"short");
+    let err = decode_zstd(&trunc_skip, false).unwrap_err();
+    assert!(err.to_string().contains("truncated"), "{err}");
+
+    // Oversized skippable frame (> 16 MiB) is rejected before reading its payload.
+    let mut huge_skip = 0x184D_2A50_u32.to_le_bytes().to_vec();
+    huge_skip.extend_from_slice(&(17_u32 * 1024 * 1024).to_le_bytes());
+    let err = decode_zstd(&huge_skip, false).unwrap_err();
+    assert!(err.to_string().contains("limit"), "{err}");
+
+    // Trailing garbage after a trailing skippable frame is rejected.
+    let mut trailing = stream.clone();
+    trailing.extend_from_slice(b"junk");
+    let err = decode_zstd(&trailing, false).unwrap_err();
+    assert!(err.to_string().contains("Unexpected data"), "{err}");
+}
+
+#[test]
+fn zstd_rejects_corrupt_headers_legacy_dict_oversized_windows_and_trailing_data() {
+    // 1. Legacy v0.1 (FD 2F B5 1E) and v0.7 magic after a skippable or modern frame.
+    let mut legacy_v01 = zstd_frame(b"a,b\n", true);
+    legacy_v01.extend_from_slice(&[0xfd, 0x2f, 0xb5, 0x1e, 0, 0, 0, 0]);
+    let err = decode_zstd(&legacy_v01, false).unwrap_err();
+    assert!(err.to_string().contains("Legacy Zstandard"), "{err}");
+    let mut legacy = skippable_frame(0x184D_2A50, b"ok");
+    legacy.extend_from_slice(&[0x27, 0xb5, 0x2f, 0xfd, 0, 0, 0, 0]);
+    let err = decode_zstd(&legacy, false).unwrap_err();
+    assert!(err.to_string().contains("Legacy Zstandard"), "{err}");
+
+    // 2. Reserved header bit (0x08) set.
+    let reserved = [0x28, 0xb5, 0x2f, 0xfd, 0x08, 0x00];
+    let err = decode_zstd(&reserved, false).unwrap_err();
+    assert!(err.to_string().contains("reserved bit"), "{err}");
+
+    // 3. Dictionary_ID != 0 (1-byte, 2-byte, 4-byte) rejected before libzstd.
+    let dict1 = [0x28, 0xb5, 0x2f, 0xfd, 0x01, 0x00, 0x2a];
+    assert!(
+        decode_zstd(&dict1, false)
+            .unwrap_err()
+            .to_string()
+            .contains("dictionary")
+    );
+    let dict2 = [0x28, 0xb5, 0x2f, 0xfd, 0x02, 0x00, 0x01, 0x02];
+    assert!(
+        decode_zstd(&dict2, false)
+            .unwrap_err()
+            .to_string()
+            .contains("dictionary")
+    );
+    let dict4 = [0x28, 0xb5, 0x2f, 0xfd, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00];
+    assert!(
+        decode_zstd(&dict4, false)
+            .unwrap_err()
+            .to_string()
+            .contains("dictionary")
+    );
+
+    // 4. Oversized windowLog = 28 (256 MiB, wd = (28-10)<<3 = 144 = 0x90) rejected before allocation!
+    let wlog28 = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 18 << 3];
+    let err = decode_zstd(&wlog28, false).unwrap_err();
+    assert!(err.to_string().contains("128 MiB"), "{err}");
+
+    // 5. Oversized windowLog = 27 with mantissa = 1 (144 MiB) rejected before allocation!
+    let wlog27_m1 = [0x28, 0xb5, 0x2f, 0xfd, 0x00, (17 << 3) | 1];
+    let err = decode_zstd(&wlog27_m1, false).unwrap_err();
+    assert!(err.to_string().contains("128 MiB"), "{err}");
+
+    // 6. Single-segment frame with FCS = 128 MiB + 1 (fcs_flag = 2 -> 4-byte FCS, single_segment = 0x20) rejected!
+    let mut ss_over = vec![0x28, 0xb5, 0x2f, 0xfd, 0xa0];
+    ss_over.extend_from_slice(&((MAX_ZSTD_WINDOW_BYTES as u32) + 1).to_le_bytes());
+    let err = decode_zstd(&ss_over, false).unwrap_err();
+    assert!(err.to_string().contains("128 MiB"), "{err}");
+
+    // 7. Corrupted content checksum rejected.
+    let mut bad_ck = zstd_frame(b"id,name\n1,alice\n", true);
+    let last = bad_ck.len() - 1;
+    bad_ck[last] ^= 0xff;
+    let err = decode_zstd(&bad_ck, false).unwrap_err();
+    assert!(err.to_string().contains("checksum"), "{err}");
+
+    // 8. Frame_Content_Size mismatch rejected: take a valid single-segment frame with 1-byte FCS and bump FCS.
+    let mut bad_fcs = zstd_frame(b"id,name\n1,alice\n", false);
+    // Single-segment 1-byte FCS lives at byte 5 for small frames (magic 0..4, fhd 4, fcs 5).
+    assert_ne!(bad_fcs[4] & 0x20, 0, "expected single-segment small frame");
+    bad_fcs[5] = bad_fcs[5].wrapping_add(1);
+    let err = decode_zstd(&bad_fcs, false).unwrap_err();
+    assert!(
+        err.to_string().contains("content size") || err.to_string().contains("corrupt"),
+        "{err}"
+    );
+
+    // 9. Truncated stream (chopped block/checksum).
+    let valid = zstd_frame(b"id,name\n1,alice\n", true);
+    let err = decode_zstd(&valid[..valid.len() - 2], false).unwrap_err();
+    assert!(err.to_string().contains("truncated"), "{err}");
+
+    // 10. Trailing garbage and zero-padding (1, 3, and 4 bytes) rejected.
+    for extra in [
+        &[0_u8][..],
+        &[0_u8, 0, 0][..],
+        &[0_u8, 0, 0, 0][..],
+        b"extra",
+    ] {
+        let mut with_tail = valid.clone();
+        with_tail.extend_from_slice(extra);
+        let err = decode_zstd(&with_tail, false).unwrap_err();
+        assert!(
+            err.to_string().contains("Unexpected data"),
+            "extra={extra:?}: {err}"
+        );
+    }
+}
+
+#[test]
+fn zstd_window_log_27_bootstraps_bounded_prefix_and_respects_max_decompressed_bytes() {
+    let source_dir = tempfile::tempdir().unwrap();
+    // Build a multi-block streaming (no-FCS) frame with an actual windowLog = 27 (128 MiB)
+    // header and varied payload so compressed output exceeds 256 KiB (substantial unread tail).
+    let mut csv = String::from("id,region,token\n");
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    for i in 0..14_000_u64 {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let a = state;
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let b = state;
+        csv.push_str(&format!("{i},north,{a:016x}{b:016x}\n"));
+    }
+    let bytes = zstd_frame_custom(csv.as_bytes(), true, false, Some(MAX_ZSTD_WINDOW_LOG));
+    assert!(
+        bytes.len() > 256 * 1024,
+        "expected multi-block compressed fixture > 256 KiB, got {} bytes",
+        bytes.len()
+    );
+    // Prove the frame actually declares a non-single-segment 128 MiB window (wd = 17 << 3 = 0x88).
+    assert_eq!(bytes[4] & 0x20, 0, "expected non-single-segment frame");
+    assert_eq!(
+        bytes[5],
+        ((MAX_ZSTD_WINDOW_LOG - 10) as u8) << 3,
+        "expected exact 128 MiB window descriptor (0x88), got 0x{:02x}",
+        bytes[5]
+    );
+    let path = write(source_dir.path(), "window27.csv.zst", &bytes);
+
+    // A tight compressed_budget (128 KiB) plus bootstrap_limit (64 KiB) is strictly
+    // smaller than the >256 KiB compressed stream, proving deterministically (with no
+    // wall-clock deadline) that bootstrap reads only a bounded prefix.
+    let bootstrap = CompressedBootstrap::open_with_budget(
+        &path,
+        OpenOptions {
+            bootstrap_limit: 64 * 1024,
+            sample_bytes: 64 * 1024,
+            ..OpenOptions::default()
+        },
+        None,
+        None,
+        128 * 1024,
+    )
+    .unwrap();
+    assert_eq!(bootstrap.format(), CompressionFormat::Zstd);
+    assert!(!bootstrap.reached_eof());
+    // Preview did not reach EOF, so whole-stream checksum coverage must NOT be reported yet.
+    assert_eq!(bootstrap.checksum_coverage(), None);
+    assert!(!bootstrap.saw_unchecksummed_frame());
+    assert!(!bootstrap.first_rows.is_empty());
+
+    // Corrupting the late 4-byte checksum trailer beyond bootstrap_limit must not cause
+    // bootstrap to claim verified checksums, and full decompression must reject it.
+    let mut late_bad = bytes.clone();
+    let last = late_bad.len() - 1;
+    late_bad[last] ^= 0xff;
+    let late_bad_path = write(source_dir.path(), "late_bad_ck.csv.zst", &late_bad);
+    let late_bootstrap = CompressedBootstrap::open(
+        &late_bad_path,
+        OpenOptions {
+            bootstrap_limit: 8 * 1024,
+            sample_bytes: 8 * 1024,
+            ..OpenOptions::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!late_bootstrap.reached_eof());
+    assert_eq!(late_bootstrap.checksum_coverage(), None);
+    let temp = tempfile::tempdir().unwrap();
+    let err = late_bootstrap
+        .start_decompression(config(temp.path()), WorkingCopyCleanup::default())
+        .unwrap()
+        .wait()
+        .unwrap_err();
+    assert!(reason(&err).contains("checksum"), "{err}");
+    assert!(entries(temp.path()).is_empty());
+
+    // Tight max_decompressed_bytes on a streaming no-FCS frame is strictly enforced during bootstrap!
+    let err = CompressedBootstrap::open(
+        &path,
+        OpenOptions {
+            bootstrap_limit: 256 * 1024,
+            sample_bytes: 256 * 1024,
+            ..OpenOptions::default()
+        },
+        None,
+        Some(16 * 1024),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            QuarryError::DecompressionLimitExceeded {
+                limit_bytes: 16384,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn zstd_full_open_reopen_tar_probe_raw_inspect_and_require_checksum() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+
+    // 1. Valid checksum-free .csv.zst opens by default, reports ChecksumCoverage::None, cleans up on drop.
+    let payload = b"id,city,temp\n1,Quito,18.5\n2,Lima,22.0\n3,Bogota,15.2\n";
+    let path = write(
+        source_dir.path(),
+        "weather.csv.zst",
+        &zstd_frame(payload, false),
+    );
+
+    let bootstrap = CompressedBootstrap::open(&path, OpenOptions::default(), None, None).unwrap();
+    assert_eq!(bootstrap.format(), CompressionFormat::Zstd);
+    assert_eq!(bootstrap.checksum_coverage(), Some(ChecksumCoverage::None));
+    assert!(bootstrap.saw_unchecksummed_frame());
+    assert!(bootstrap.reached_eof());
+    assert_eq!(bootstrap.decompressed_size(), Some(payload.len() as u64));
+    assert_eq!(
+        bootstrap.preview_session().compressed_checksum_coverage(),
+        Some(ChecksumCoverage::None)
+    );
+
+    // Rejected when require_checksum = true.
+    let err = CompressedBootstrap::open_with_checksum_requirement(
+        &path,
+        OpenOptions::default(),
+        None,
+        None,
+        true,
+    )
+    .unwrap_err();
+    assert!(reason(&err).contains("content checksum"), "{err}");
+
+    let job = bootstrap
+        .start_decompression(config(temp.path()), WorkingCopyCleanup::default())
+        .unwrap();
+    let CompressedOpenOutcome::Complete { session, index } = job.wait().unwrap() else {
+        panic!("unexpected cancellation");
+    };
+    assert_eq!(session.compression(), Some(CompressionFormat::Zstd));
+    assert_eq!(
+        session.compressed_checksum_coverage(),
+        Some(ChecksumCoverage::None)
+    );
+    assert_eq!(index.indexed_rows(), 4);
+    assert_eq!(session.first_rows[1].fields[1], b"Quito");
+
+    // Reopen compressed backing preserves format and checksum coverage.
+    let reopened = session
+        .reopen_compressed_backing(
+            OpenOptions {
+                header_mode: HeaderMode::NoHeader,
+                ..OpenOptions::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(reopened.compression(), Some(CompressionFormat::Zstd));
+    assert_eq!(
+        reopened.compressed_checksum_coverage(),
+        Some(ChecksumCoverage::None)
+    );
+    drop(reopened);
+    drop(session);
+    assert!(entries(temp.path()).is_empty());
+
+    // 2. Multi-frame .csv.zst where Frame 1 has checksum (> bootstrap_limit) and Frame 2 does NOT:
+    //    bootstrap passes with require_checksum = true on Frame 1, then background job MUST reject Frame 2!
+    let mut big_frame1 = String::from("id,name\n");
+    for i in 0..4_000 {
+        big_frame1.push_str(&format!("{i},row_{i:05}\n"));
+    }
+    let mut mixed_frames = zstd_frame(big_frame1.as_bytes(), true);
+    mixed_frames.extend(zstd_frame(b"9999,no_checksum_frame2\n", false));
+    let mixed_path = write(source_dir.path(), "mixed.csv.zst", &mixed_frames);
+    let bootstrap = CompressedBootstrap::open_with_checksum_requirement(
+        &mixed_path,
+        OpenOptions {
+            bootstrap_limit: 4 * 1024,
+            sample_bytes: 4 * 1024,
+            ..OpenOptions::default()
+        },
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    assert!(!bootstrap.reached_eof());
+    let err = bootstrap
+        .start_decompression(config(temp.path()), WorkingCopyCleanup::default())
+        .unwrap()
+        .wait()
+        .unwrap_err();
+    assert!(reason(&err).contains("content checksum"), "{err}");
+    assert!(entries(temp.path()).is_empty());
+
+    // Without require_checksum, the same mixed file completes with ChecksumCoverage::Some!
+    let bootstrap = CompressedBootstrap::open(
+        &mixed_path,
+        OpenOptions {
+            bootstrap_limit: 4 * 1024,
+            sample_bytes: 4 * 1024,
+            ..OpenOptions::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!bootstrap.reached_eof());
+    assert_eq!(bootstrap.checksum_coverage(), None);
+    let CompressedOpenOutcome::Complete { session, .. } = bootstrap
+        .start_decompression(config(temp.path()), WorkingCopyCleanup::default())
+        .unwrap()
+        .wait()
+        .unwrap()
+    else {
+        panic!("unexpected cancellation");
+    };
+    assert_eq!(
+        session.compressed_checksum_coverage(),
+        Some(ChecksumCoverage::Some)
+    );
+    drop(session);
+    assert!(entries(temp.path()).is_empty());
+
+    // 3. Disguised tar archive inside .csv.zst is rejected by 512-byte ustar probe in BOTH
+    //    bootstrap Open AND raw inspection (even when the 512-byte tar header spans two frames)!
+    let header = tar_header(b"inner.csv");
+    let mut split_tar = zstd_frame(&header[..200], true);
+    split_tar.extend(zstd_frame(&header[200..], true));
+    let tar_zst = write(source_dir.path(), "disguised.csv.zst", &split_tar);
+    let err = CompressedBootstrap::open(&tar_zst, OpenOptions::default(), None, None).unwrap_err();
+    assert!(reason(&err).contains("tar archive"), "{err}");
+    let raw_tar_err = CompressedRawDecompressJob::start(
+        &tar_zst,
+        config(temp.path()),
+        WorkingCopyCleanup::default(),
+    )
+    .unwrap()
+    .wait()
+    .unwrap_err();
+    assert!(
+        reason(&raw_tar_err).contains("tar archive"),
+        "{raw_tar_err}"
+    );
+    assert!(entries(temp.path()).is_empty());
+
+    // 4. Raw inspection of malformed CSV inside valid .csv.zst works and reports checksum coverage.
+    let raw_zst = write(
+        source_dir.path(),
+        "broken.csv.zst",
+        &zstd_frame(b"a,b\n\"unterminated\n", false),
+    );
+    let mut raw_cfg = config(temp.path());
+    raw_cfg.require_checksum = true;
+    let err = CompressedRawDecompressJob::start(&raw_zst, raw_cfg, WorkingCopyCleanup::default())
+        .unwrap()
+        .wait()
+        .unwrap_err();
+    assert!(reason(&err).contains("content checksum"), "{err}");
+    assert!(entries(temp.path()).is_empty());
+
+    let copy = CompressedRawDecompressJob::start(
+        &raw_zst,
+        config(temp.path()),
+        WorkingCopyCleanup::default(),
+    )
+    .unwrap()
+    .wait()
+    .unwrap()
+    .expect("not cancelled");
+    assert_eq!(copy.format(), CompressionFormat::Zstd);
+    assert_eq!(copy.checksum_coverage(), ChecksumCoverage::None);
+    assert_eq!(fs::read(copy.path()).unwrap(), b"a,b\n\"unterminated\n");
+    drop(copy);
+    assert!(entries(temp.path()).is_empty());
+}
+
+#[test]
+fn zstd_cancellation_stops_skippable_and_body_reads() {
+    struct TriggerCancelReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        trigger_at: usize,
+        cancel: Arc<AtomicBool>,
+    }
+
+    impl Read for TriggerCancelReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let remaining = &self.data[self.pos..];
+            let n = remaining.len().min(buf.len()).min(1024);
+            buf[..n].copy_from_slice(&remaining[..n]);
+            self.pos += n;
+            if self.pos >= self.trigger_at {
+                self.cancel.store(true, Ordering::Release);
+            }
+            Ok(n)
+        }
+    }
+
+    // 1. Mid-skippable-payload cancellation stops well before reading the full 64 KiB payload.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut data = skippable_frame(0x184D_2A50, &vec![0xab; 64 * 1024]);
+    data.extend(zstd_frame(b"a,b\n1,2\n", true));
+    let mut reader = ZstdFrames::try_new(
+        BufReader::with_capacity(
+            1024,
+            TriggerCancelReader {
+                data: &data,
+                pos: 0,
+                trigger_at: 2 * 1024,
+                cancel: Arc::clone(&cancel),
+            },
+        ),
+        false,
+    )
+    .unwrap()
+    .with_cancel(cancel);
+    let mut out = [0_u8; 64];
+    let err = reader.read(&mut out).unwrap_err();
+    assert!(is_cancelled(&err), "{err}");
+    assert!(
+        reader.input.get_ref().pos < 16 * 1024,
+        "skippable cancellation read too far: {} bytes",
+        reader.input.get_ref().pos
+    );
+
+    // 2. Mid-body cancellation stops after reading the first chunk instead of draining the whole frame.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut body = String::from("id,payload\n");
+    for i in 0..20_000 {
+        body.push_str(&format!("{i},row_payload_{i:06}_abcdef\n"));
+    }
+    let frame = zstd_frame(body.as_bytes(), true);
+    let mut reader = ZstdFrames::try_new(
+        BufReader::with_capacity(
+            1024,
+            TriggerCancelReader {
+                data: &frame,
+                pos: 0,
+                trigger_at: 2 * 1024,
+                cancel: Arc::clone(&cancel),
+            },
+        ),
+        false,
+    )
+    .unwrap()
+    .with_cancel(cancel);
+    let mut buf = [0_u8; 512];
+    let mut err = None;
+    for _ in 0..10_000 {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+    }
+    let err = err.expect("expected mid-body cancellation");
+    assert!(is_cancelled(&err), "{err}");
+    assert!(
+        reader.input.get_ref().pos < frame.len(),
+        "body cancellation drained entire frame ({} bytes)",
+        frame.len()
+    );
+}
+
+#[test]
+fn zstd_leading_max_skippable_frame_bootstraps_and_rejects_oversize_or_truncated() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let csv = b"id,city\n1,Quito\n2,Lima\n";
+    let data_frame = zstd_frame(csv, true);
+
+    // 1. A validated leading skippable frame at the full 16 MiB cap must NOT exhaust
+    //    the bootstrap compressed-input budget before the CSV preview rows are read.
+    let max_len = MAX_ZSTD_SKIPPABLE_BYTES as usize;
+    let mut at_cap = Vec::with_capacity(8 + max_len + data_frame.len());
+    at_cap.extend_from_slice(&[0x50, 0x2a, 0x4d, 0x18]);
+    at_cap.extend_from_slice(&(max_len as u32).to_le_bytes());
+    at_cap.resize(8 + max_len, 0xab);
+    at_cap.extend_from_slice(&data_frame);
+    let at_cap_path = write(source_dir.path(), "leading_16mib_skip.csv.zst", &at_cap);
+    let bootstrap =
+        CompressedBootstrap::open(&at_cap_path, OpenOptions::default(), None, None).unwrap();
+    assert_eq!(bootstrap.format(), CompressionFormat::Zstd);
+    assert_eq!(bootstrap.first_rows.len(), 3);
+    assert_eq!(
+        bootstrap.first_rows[1].fields,
+        vec![b"1".to_vec(), b"Quito".to_vec()]
+    );
+
+    // 2. One byte over the 16 MiB skippable cap is still rejected immediately.
+    let mut over_cap = Vec::with_capacity(16);
+    over_cap.extend_from_slice(&[0x50, 0x2a, 0x4d, 0x18]);
+    over_cap.extend_from_slice(&((max_len as u32) + 1).to_le_bytes());
+    let over_cap_path = write(source_dir.path(), "over_16mib_skip.csv.zst", &over_cap);
+    let err =
+        CompressedBootstrap::open(&over_cap_path, OpenOptions::default(), None, None).unwrap_err();
+    assert!(reason(&err).contains("skippable"), "{err}");
+
+    // 3. A truncated leading skippable frame within the cap is still rejected.
+    let mut trunc = Vec::with_capacity(64);
+    trunc.extend_from_slice(&[0x50, 0x2a, 0x4d, 0x18]);
+    trunc.extend_from_slice(&(max_len as u32).to_le_bytes());
+    trunc.extend_from_slice(&[0xcd; 32]);
+    let trunc_path = write(source_dir.path(), "trunc_16mib_skip.csv.zst", &trunc);
+    let err =
+        CompressedBootstrap::open(&trunc_path, OpenOptions::default(), None, None).unwrap_err();
+    assert!(reason(&err).contains("truncated"), "{err}");
+}
+
+#[test]
+fn suggested_uncompressed_path_strips_nested_compressed_suffixes() {
+    for (format, input, expected) in [
+        (CompressionFormat::Zstd, "sales.csv.zst", "sales.csv"),
+        (CompressionFormat::Zstd, "sales.csv.zstd", "sales.csv"),
+        (CompressionFormat::Zstd, "sales.csv.zst.zstd", "sales.csv"),
+        (CompressionFormat::Zstd, "sales.zst.zstd", "sales.csv"),
+        (CompressionFormat::Zstd, "sales.gz.zst", "sales.csv"),
+        (CompressionFormat::Gzip, "sales.csv.zst.gz", "sales.csv"),
+        (CompressionFormat::Zstd, ".zst.zstd", "data.csv"),
+        (
+            CompressionFormat::Zstd,
+            "sales.csv",
+            "sales-uncompressed.csv",
+        ),
+    ] {
+        let suggested = format.suggested_uncompressed_path(Path::new(input));
+        assert_eq!(suggested, PathBuf::from(expected), "input={input}");
+        assert!(
+            !is_compressed_destination(&suggested),
+            "suggested path for {input} must not be a compressed destination: {}",
+            suggested.display()
+        );
+    }
 }

@@ -1,4 +1,4 @@
-//! Read-only documents opened from gzip-compressed files.
+//! Read-only documents opened from gzip- or Zstandard-compressed files.
 //!
 //! The first rows come from a bounded in-memory bootstrap and show at once. One
 //! background pass then writes a private decompressed copy and indexes it; the
@@ -156,6 +156,12 @@ pub struct DecompressionStatus {
     pub cancel_enabled: bool,
 }
 
+/// True for supported compressed data (gzip or Zstandard). Unsupported or damaged
+/// compressed files take the ordinary open path, whose error names the problem.
+pub fn is_compressed(path: &Path) -> bool {
+    matches!(quarry_core::detect_compression(path), Ok(Some(_)))
+}
+
 /// True for gzip data. Unsupported or damaged compressed files take the ordinary open
 /// path, whose error names the problem.
 pub fn is_gzip(path: &Path) -> bool {
@@ -173,23 +179,27 @@ pub fn compressed_source(path: &Path) -> bool {
     )
 }
 
-fn has_gzip_extension(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| {
-        extension.eq_ignore_ascii_case(CompressionFormat::Gzip.extension())
-    })
+fn compressed_extension_format(path: &Path) -> Option<CompressionFormat> {
+    let extension = path.extension()?;
+    if extension.eq_ignore_ascii_case(CompressionFormat::Gzip.extension()) {
+        Some(CompressionFormat::Gzip)
+    } else if extension.eq_ignore_ascii_case("zst") || extension.eq_ignore_ascii_case("zstd") {
+        Some(CompressionFormat::Zstd)
+    } else {
+        None
+    }
 }
 
-/// `sales.csv.gz` becomes `sales.csv`; other names are unchanged.
+/// `sales.csv.gz` or `sales.csv.zst` becomes `sales.csv`; other names are unchanged.
 pub fn uncompressed_name(path: &Path) -> PathBuf {
-    if has_gzip_extension(path) {
-        CompressionFormat::Gzip.suggested_uncompressed_path(path)
+    if let Some(format) = compressed_extension_format(path) {
+        format.suggested_uncompressed_path(path)
     } else {
         path.to_path_buf()
     }
 }
 
-pub const COMPRESSED_DESTINATION: &str =
-    "Quarry writes uncompressed delimited files. Choose a file name without .gz or .tgz.";
+pub const COMPRESSED_DESTINATION: &str = "Quarry writes uncompressed delimited files. Choose a file name without .gz, .tgz, .zst, .zstd, or .tzst.";
 
 /// Quarry never writes gzip, so an output name must not claim it. This is the core
 /// rule every writer enforces, checked early for a clear message.
@@ -234,14 +244,19 @@ impl Document {
         path: &Path,
         options: OpenOptions,
         encoding: Option<Encoding>,
+        require_checksum: bool,
     ) -> Result<Self, OpenFailure> {
-        let bootstrap =
-            CompressedBootstrap::open(path, options, encoding, None).map_err(|error| {
-                OpenFailure {
-                    inspectable: text_failure(&error),
-                    message: error.to_string(),
-                }
-            })?;
+        let bootstrap = CompressedBootstrap::open_with_checksum_requirement(
+            path,
+            options,
+            encoding,
+            None,
+            require_checksum,
+        )
+        .map_err(|error| OpenFailure {
+            inspectable: text_failure(&error),
+            message: error.to_string(),
+        })?;
         let mut document = Self::from_session(bootstrap.preview_session(), path);
         document.compressed = Some(CompressedDocument {
             format: bootstrap.format(),
@@ -318,11 +333,13 @@ impl Document {
             .is_some_and(|compressed| matches!(compressed.phase, Phase::Complete))
     }
 
-    /// Footer text such as `Gzip (read-only) · 12.0 MB → 48.3 MB`.
+    /// Footer text such as `Gzip (read-only) · 12.0 MB → 48.3 MB` or
+    /// `Zstandard (read-only) · 12.0 MB → 48.3 MB · Integrity: structural only (no checksum)`.
     pub fn compressed_label(&self) -> Option<String> {
         let compressed = self.compressed.as_ref()?;
         let name = match compressed.format {
             CompressionFormat::Gzip => "Gzip",
+            CompressionFormat::Zstd => "Zstandard",
         };
         let expanded = match &compressed.phase {
             Phase::Complete => format_bytes(self.session.file_size),
@@ -333,10 +350,25 @@ impl Document {
             ),
             Phase::Preview => "preview only".into(),
         };
-        Some(format!(
-            "{name} (read-only) · {} → {expanded}",
-            format_bytes(compressed.compressed_size)
-        ))
+        let integrity = self
+            .session
+            .compressed_checksum_coverage()
+            .and_then(quarry_core::ChecksumCoverage::status_note)
+            .or_else(|| {
+                self.session
+                    .compressed_has_unchecksummed_frame()
+                    .then_some("Integrity: verification pending (previewed frame has no checksum)")
+            });
+        Some(match integrity {
+            Some(note) => format!(
+                "{name} (read-only) · {} → {expanded} · {note}",
+                format_bytes(compressed.compressed_size)
+            ),
+            None => format!(
+                "{name} (read-only) · {} → {expanded}",
+                format_bytes(compressed.compressed_size)
+            ),
+        })
     }
 
     pub fn compressed_index_status(&self) -> Option<&'static str> {
@@ -659,5 +691,95 @@ impl Document {
             );
         }
         message
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw_zstd_frame_without_checksum(payload: &[u8]) -> Vec<u8> {
+        assert!((256..=65_791).contains(&payload.len()));
+        let mut frame = Vec::with_capacity(10 + payload.len());
+        // Magic + FHD (FCS_Field_Size=1 -> 2-byte FCS, Single_Segment=1, Content_Checksum=0)
+        frame.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0x60]);
+        let fcs = (payload.len() - 256) as u16;
+        frame.extend_from_slice(&fcs.to_le_bytes());
+        // Last_Block=1, Block_Type=0 (Raw), Block_Size=payload.len()
+        let block_hdr = ((payload.len() as u32) << 3) | 1;
+        frame.extend_from_slice(&block_hdr.to_le_bytes()[..3]);
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    #[test]
+    fn uncompressed_name_never_suggests_compressed_destination() {
+        for (input, expected) in [
+            ("sales.csv.zstd", "sales.csv"),
+            ("sales.csv.zst.zstd", "sales.csv"),
+            ("sales.zst.zstd", "sales.csv"),
+            ("sales.csv.gz", "sales.csv"),
+            ("sales.csv.zst.gz", "sales.csv"),
+        ] {
+            let suggested = uncompressed_name(Path::new(input));
+            assert_eq!(suggested, PathBuf::from(expected), "input={input}");
+            assert!(!quarry_core::is_compressed_destination(&suggested));
+        }
+    }
+
+    #[test]
+    fn incomplete_zstd_preview_uses_pending_integrity_label_not_structural_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut frame1_csv = String::from("id,value\n");
+        for i in 0..800 {
+            frame1_csv.push_str(&format!("{i},row_{i:04}\n"));
+        }
+        // Frame 1 (> 4 KiB bootstrap limit) has NO checksum; Frame 2 HAS a verified checksum.
+        let mut stream = raw_zstd_frame_without_checksum(frame1_csv.as_bytes());
+        // Deterministic RFC 8878 checksummed frame for `b"id,value\n1,\"ok\"\n2,done\n"`.
+        let frame2_payload = b"id,value\n1,\"ok\"\n2,done\n";
+        let frame2_hdr = ((frame2_payload.len() as u32) << 3) | 1;
+        stream.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0x24, frame2_payload.len() as u8]);
+        stream.extend_from_slice(&frame2_hdr.to_le_bytes()[..3]);
+        stream.extend_from_slice(frame2_payload);
+        stream.extend_from_slice(&[0x76, 0xae, 0x79, 0xac]);
+
+        let path = dir.path().join("mixed.csv.zst");
+        std::fs::write(&path, &stream).unwrap();
+
+        let mut doc = Document::prepare_compressed(
+            &path,
+            OpenOptions {
+                bootstrap_limit: 4 * 1024,
+                sample_bytes: 4 * 1024,
+                ..OpenOptions::default()
+            },
+            None,
+            false,
+        )
+        .map_err(|err| err.message)
+        .unwrap();
+
+        // While preview has not reached EOF, the footer must NOT make a whole-stream
+        // "structural only (no checksum)" claim because later frames may carry checksums.
+        let pending_label = doc.compressed_label().unwrap();
+        assert!(
+            pending_label
+                .contains("Integrity: verification pending (previewed frame has no checksum)"),
+            "{pending_label}"
+        );
+        assert!(
+            !pending_label.contains("Integrity: structural only (no checksum)"),
+            "{pending_label}"
+        );
+
+        // Staying in preview keeps the preview-scoped pending label.
+        assert!(doc.stay_in_compressed_preview().unwrap());
+        let preview_label = doc.compressed_label().unwrap();
+        assert!(
+            preview_label
+                .contains("Integrity: verification pending (previewed frame has no checksum)"),
+            "{preview_label}"
+        );
     }
 }

@@ -490,7 +490,19 @@ impl Document {
         options: OpenOptions,
         encoding: Option<Encoding>,
     ) -> Result<Self, String> {
-        Self::prepare_checked(path, options, encoding).map_err(|failure| failure.message)
+        Self::prepare_checked_with_checksum(path, options, encoding, false)
+            .map_err(|failure| failure.message)
+    }
+
+    /// Like `prepare_with_encoding`, enforcing `require_checksum` for compressed inputs.
+    pub fn prepare_with_encoding_and_checksum(
+        path: &Path,
+        options: OpenOptions,
+        encoding: Option<Encoding>,
+        require_checksum: bool,
+    ) -> Result<Self, String> {
+        Self::prepare_checked_with_checksum(path, options, encoding, require_checksum)
+            .map_err(|failure| failure.message)
     }
 
     /// Like `prepare_with_encoding`, and also says whether Inspect File can examine a failure.
@@ -499,12 +511,22 @@ impl Document {
         options: OpenOptions,
         encoding: Option<Encoding>,
     ) -> Result<Self, compressed::OpenFailure> {
+        Self::prepare_checked_with_checksum(path, options, encoding, false)
+    }
+
+    /// Like `prepare_checked`, enforcing `require_checksum` for compressed inputs.
+    pub fn prepare_checked_with_checksum(
+        path: &Path,
+        options: OpenOptions,
+        encoding: Option<Encoding>,
+        require_checksum: bool,
+    ) -> Result<Self, compressed::OpenFailure> {
         let options = OpenOptions {
             rows: BOOTSTRAP_ROWS + 2 * OVERSCAN_ROWS + 1,
             ..options
         };
-        if compressed::is_gzip(path) {
-            return Self::prepare_compressed(path, options, encoding);
+        if compressed::is_compressed(path) {
+            return Self::prepare_compressed(path, options, encoding, require_checksum);
         }
         let session = Session::open_with_encoding(path, options, encoding).map_err(|error| {
             let inspectable = !matches!(error, QuarryError::CompressedFile { .. })
@@ -2433,7 +2455,7 @@ impl Document {
 
     pub fn live_watch_unavailable_reason(&self) -> Option<&'static str> {
         if self.is_compressed() {
-            return Some("Live Watch Mode is unavailable for compressed (.gz) files.");
+            return Some("Live Watch Mode is unavailable for compressed (.gz/.zst) files.");
         }
         if self.is_section() {
             return Some(

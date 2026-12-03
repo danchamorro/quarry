@@ -78,7 +78,7 @@ Follow [Download & Install](../README.md#download--install) for a prebuilt macOS
 
 ### 2. Open a file
 
-Quarry supports comma, tab, pipe, and semicolon-delimited files. It also opens gzip-compressed (`.gz`) files read-only; see [Open compressed files](#open-compressed-files). Open a file in any of these ways:
+Quarry supports comma, tab, pipe, and semicolon-delimited files. It also opens gzip (`.gz`) and Zstandard (`.zst`) compressed files read-only; see [Open compressed files](#open-compressed-files). Open a file in any of these ways:
 
 - Choose **File → Open…** (`Command+O` on macOS, `Ctrl+O` on Linux), or click **Open file…** on the welcome screen (which also offers **Open Section…**, **Combine Files…**, and **Join Files…**).
 - Drag and drop one or more files onto any Quarry window.
@@ -169,7 +169,7 @@ Whole-file schema operations—header edits, column insert/delete/move/split/com
 
 Point Quarry at an actively appended CSV or TSV file (such as an ETL export or log stream) and watch new rows appear without losing your scroll position:
 
-- **Start or stop Live Watch:** Click **Watch** in the toolbar (which changes to **Watching**), choose **Data → Live Watch**, run **Toggle Live Watch** from the Command Palette, or press **`Command+Shift+L`** (macOS) / **`Ctrl+Shift+L`** (Linux). Live Watch is opt-in and available on clean, uncompressed whole files once initial indexing finishes (compressed `.gz` files, dirty tabs, and bounded sections cannot enter Live Watch).
+- **Start or stop Live Watch:** Click **Watch** in the toolbar (which changes to **Watching**), choose **Data → Live Watch**, run **Toggle Live Watch** from the Command Palette, or press **`Command+Shift+L`** (macOS) / **`Ctrl+Shift+L`** (Linux). Live Watch is opt-in and available on clean, uncompressed whole files once initial indexing finishes (compressed `.gz`/`.zst` files, dirty tabs, and bounded sections cannot enter Live Watch).
 - **Read-only while watching:** Editing, Undo/Redo, format changes, Save, Save As, **Split File…**, and structural transforms stay disabled until you click **Stop Watch** (or press `Command+Shift+L` / `Ctrl+Shift+L`). Stopping Live Watch cleanly returns the tab to normal editable mode, reconciles the final EOF state, and refreshes any enabled sidecar index cache once.
 - **Tail-follow and scroll preservation:** Live Watch starts following the tail automatically. Scroll up at any time to inspect earlier rows—tail-follow pauses automatically while Quarry keeps reading new rows in the background with zero scroll jump. Click **Follow Tail** in the watch banner (or scroll back to the bottom) to resume following live output.
 - **Incremental filters and provisional tail:** Any active filter evaluates only newly appended rows instead of rescanning the file. An unterminated trailing line stays provisional (capped at the 64 MiB record limit) until its newline arrives, safely carrying partial UTF-8 sequences, odd UTF-16 bytes, surrogate pairs, quoted fields, and split `CRLF` endings across writes.
@@ -177,24 +177,24 @@ Point Quarry at an actively appended CSV or TSV file (such as an ETL export or l
 
 ### Open compressed files
 
-Quarry opens gzip-compressed delimited files, such as `sales.csv.gz`, read-only. Open them like any other file via **File → Open…**, **File → Open with Encoding**, drag-and-drop, Finder on macOS, or CLI arguments.
+Quarry opens gzip-compressed (`.gz`) and Zstandard-compressed (`.zst`, `.zstd`) delimited files, such as `sales.csv.gz` or `sales.csv.zst`, read-only. Open them like any other file via **File → Open…**, **File → Open with Encoding**, drag-and-drop, Finder on macOS, or CLI arguments.
 
 1. Quarry shows the first rows as a preview. When prompted, choose **Decompress Full File** to expand and index the data in private temporary storage, or **Preview Only** to keep just the initial rows.
 2. After full decompression, you can navigate the file, inspect cells, find values, filter rows, and export matches. Check free space on the scratch volume if decompression fails.
-3. To edit the data, choose **Save As…**. Quarry suggests the name without `.gz` (`sales.csv`) and writes an uncompressed copy, which then opens as an ordinary, editable document. **Save As UTF-8…** also converts the encoding.
+3. To edit the data, choose **Save As…**. Quarry suggests the name without `.gz`, `.zst`, or `.zstd` (`sales.csv`) and writes an uncompressed copy, which then opens as an ordinary, editable document. **Save As UTF-8…** also converts the encoding.
 
-A compressed document never changes. Save, cell and header editing, Replace, inserting or deleting rows and columns, column tools, sorting, duplicates, **Split File…**, Live Watch, Undo, and Discard Changes are unavailable. Quarry writes only uncompressed files, so it refuses output names that end in `.gz` or `.tgz`. **Combine Files…** and **Join Files…** need an uncompressed copy.
+A compressed document never changes. Save, cell and header editing, Replace, inserting or deleting rows and columns, column tools, sorting, duplicates, **Split File…**, Live Watch, Undo, and Discard Changes are unavailable. Quarry writes only uncompressed files, so it refuses output names that end in `.gz`, `.tgz`, `.zst`, `.zstd`, or `.tzst`. **Combine Files…** and **Join Files…** need an uncompressed copy.
 
-If a valid gzip file fails to open because its delimited text is malformed, the error banner offers **Inspect…**. Quarry decompresses the file, without reading it as rows, into a private temporary copy and reports where the text is malformed. Quarry removes the copy when you inspect another file, close the tab, or quit. When the malformed text comes after the first rows, the tab keeps those rows as a preview, and **Inspect…** or **File → Inspect File & Recovery…** inspects the whole file the same way.
+If a valid `.gz` or `.zst` file fails to open because its delimited text is malformed, the error banner offers **Inspect…**. Quarry decompresses the file, without reading it as rows, into a private temporary copy and reports where the text is malformed. Quarry removes the copy when you inspect another file, close the tab, or quit. When the malformed text comes after the first rows, the tab keeps those rows as a preview, and **Inspect…** or **File → Inspect File & Recovery…** inspects the whole file the same way.
 
 The temporary copy needs free space equal to the expanded size. It goes in the folder chosen in **File → Temporary Storage…**, and Quarry removes it when you close the tab or quit. Decompression counts toward the two simultaneous file operations. If you cancel, or the file is damaged or the disk fills, Quarry removes the copy and keeps only the first rows as a preview; choose **File → Reload from Disk** to try again. Changing the delimiter, header, or encoding reuses the finished copy instead of decompressing again.
 
-Quarry checks every gzip member’s checksum and length, and rejects truncated, damaged, or trailing data. It does not open Zstandard (`.zst`), bzip2, XZ, ZIP, or tar archives (`.tar.gz`, `.tgz`). Decompress those first, or recompress the file with gzip.
+Quarry verifies every gzip member’s CRC-32 checksum and length, and strictly validates every Zstandard frame (RFC 8878 §3.1: concatenated data frames, bounded skippable frames, declared `Frame_Content_Size`, any present xxHash64 content checksum, and a `128 MiB` maximum decompression window). Truncated, damaged, legacy Zstandard (v0.1–v0.7), external-dictionary, or trailing data is rejected. Because Zstandard content checksums are optional in RFC 8878, Quarry accepts valid checksum-free `.zst` frames by default and displays **Integrity: structural only (no checksum)** in the status bar (and CLI summaries). Enable **Require Zstandard (.zst) content checksums when opening** in **File → Temporary Storage…** (or pass `--require-checksum` in the CLI) to reject checksum-free `.zst` frames. Quarry does not open bzip2, XZ, ZIP, or tar archives (`.tar.gz`, `.tgz`, `.tar.zst`, `.tzst`). Decompress or extract those first.
 
-In the CLI, `open`, `inspect`, `viewport`, `search`, `filter`, `export`, `suggest-date-format`, and `convert-utf8` read `.gz` files. `--temp-dir DIRECTORY` chooses the folder for the temporary copy, and `--max-decompressed-bytes` caps its size (for example `1GB`). `quarry open FILE.gz --no-wait` reads only the first rows and writes no temporary file. The CLI removes the temporary copy when the command ends, fails, or is interrupted with `Ctrl+C`.
+In the CLI, `open`, `inspect`, `viewport`, `search`, `filter`, `export`, `suggest-date-format`, and `convert-utf8` read `.gz` and `.zst` files. `--temp-dir DIRECTORY` chooses the folder for the temporary copy, `--max-decompressed-bytes` caps its size (for example `1GB`), and `--require-checksum` rejects checksum-free Zstandard frames. `quarry open FILE.zst --no-wait` reads only the first rows and writes no temporary file. The CLI removes the temporary copy when the command ends, fails, or is interrupted with `Ctrl+C`.
 
 ```sh
-quarry convert-utf8 sales.csv.gz --output sales.csv --max-decompressed-bytes 20GB
+quarry convert-utf8 sales.csv.zst --output sales.csv --max-decompressed-bytes 20GB --require-checksum
 ```
 
 ### Split a file into parts
@@ -215,7 +215,7 @@ Open a document (or a `Verified` section) and choose **File → Split File…** 
 - With a filter active, the split still includes all data rows in the document (hidden rows as well as visible rows).
 - Each split can produce up to **10,000 files**.
 - For a `Speculative` section, run **Data → Verify Section Boundary** before splitting so no part can start inside a multiline record.
-- **Split File…** is disabled while Live Watch is active, on compressed `.gz` files, or while another conflicting file operation or inline edit is open.
+- **Split File…** is disabled while Live Watch is active, on compressed `.gz`/`.zst` files, or while another conflicting file operation or inline edit is open.
 
 ### Combine files
 
@@ -761,17 +761,18 @@ Choose **File → Temporary Storage…** (or run **Temporary Storage…** from t
 - **Temporary folder:** View the current scratch folder, free disk space, and retained working file size. Click **Choose Folder…** to pick a persisted writable directory on a drive with enough free space, or **Reset to Default** to restore the platform default. *(On Linux, when `TMPDIR` is unset and `/tmp` is mounted on RAM-backed `tmpfs` or `ramfs`, Quarry defaults to private disk-backed `$XDG_CACHE_HOME/quarry/tmp` / `~/.cache/quarry/tmp`.)*
 - **Out-of-core memory budgets:** Background Sort and Duplicate scans use an adaptive `300 MB` engine memory budget (scaled down on lower-RAM machines) before spilling to temporary disk; **Join Files…** uses its own `512 MiB` default join budget (with separate run/group spill budgets). These are per-engine work budgets rather than a hard total process-RAM cap.
 - **Persistent sidecar index cache:** Check or uncheck **Enable persistent sidecar index cache for faster reopens**, or click **Clear Index Cache** to reclaim cached space immediately. The cache uses owner-only permissions (`0700`/`0600`) with a 256 MiB LRU cap and stores only structural row/byte offsets, file identity, and content hashes—never filenames, headers, or cell values—so large unchanged files reopen in milliseconds.
+- **Zstandard content checksums:** Check **Require Zstandard (.zst) content checksums when opening** to reject checksum-free `.zst` frames. When unchecked (the default), checksum-free frames open read-only and display **Integrity: structural only (no checksum)**.
 - **Adaptive word wrap auto-disable threshold:** Configure the file-size threshold in MB (default `300 MB`, `0` to never auto-disable, up to `100,000 MB`) and click **Apply**.
 
-Temporary data must stay private; if a chosen folder cannot enforce owner-private permissions, choose another folder or click **Reset to Default**. New working versions, sort runs, join partitions, `.gz` decompressed copies, and duplicate-search runs use the chosen folder. Changing the folder does not move existing working versions or Undo/Redo files (keep their drive connected). Quarry cleans up temporary files automatically on Save, Save As, Discard, tab close, or normal shutdown.
+Temporary data must stay private; if a chosen folder cannot enforce owner-private permissions, choose another folder or click **Reset to Default**. New working versions, sort runs, join partitions, `.gz`/`.zst` decompressed copies, and duplicate-search runs use the chosen folder. Changing the folder does not move existing working versions or Undo/Redo files (keep their drive connected). Quarry cleans up temporary files automatically on Save, Save As, Discard, tab close, or normal shutdown.
 
 **Save**, **Save As…**, and filtered exports always stage their output beside the destination volume so publication stays atomic. Cancelled or failed operations remove unpublished output and never publish a partial file.
 
-In the CLI, `--temp-dir DIRECTORY` sets the scratch folder for `sort-save-as`, `duplicates`, and `.gz` decompression, `--no-index-cache` and `--index-cache-dir DIRECTORY` control index caching on `open`/`viewport`/`search`, and `quarry clear-index-cache [--index-cache-dir DIRECTORY]` clears cached indexes.
+In the CLI, `--temp-dir DIRECTORY` sets the scratch folder for `sort-save-as`, `duplicates`, and `.gz`/`.zst` decompression, `--no-index-cache` and `--index-cache-dir DIRECTORY` control index caching on `open`/`viewport`/`search`, and `quarry clear-index-cache [--index-cache-dir DIRECTORY]` clears cached indexes.
 
 ### Inspecting file issues and creating recovery copies
 
-Choose **File → Inspect File & Recovery…** (or click **Inspect…** from an error banner). Inspect the current document—including unsaved cell and header edits—or click **Choose File…** to examine a saved file (including `.gz` files). Click **Inspect** to start the scan (or **Cancel Job** to stop early).
+Choose **File → Inspect File & Recovery…** (or click **Inspect…** from an error banner). Inspect the current document—including unsaved cell and header edits—or click **Choose File…** to examine a saved file (including `.gz` and `.zst` files). Click **Inspect** to start the scan (or **Cancel Job** to stop early).
 
 The report distinguishes record structure, text encoding, uneven row lengths, and resource limits. Uneven rows are supported and informational; valid quoted multiline values and empty fields are not errors. Each finding shows known record, data-row, column, and physical-line information; source byte offsets are zero-based and include an encoding BOM when present. Locations for unsaved values do not invent positions in the original file.
 
@@ -852,7 +853,7 @@ quarry duplicates orders.csv --all-fields --header first-row --output unique.csv
 | `quarry filter <FILE>` | Count and sample matching rows (`--where EXPR` or `--column N --operator contains\|equals\|not-equals\|regex\|gt\|gte\|lt\|lte\|between --value V [--upper-bound U] [--and ...]`, `--ignore-case`, `--delimiter`, `--header`, `--threads`) |
 | `quarry export <FILE> --output FILE` | Export matching rows to a new uncompressed file (same filter flags as `filter`) |
 | `quarry edit-save-as <FILE> --output FILE` | Apply one or more `--edit DATA_ROW COLUMN VALUE` cell edits into a new copy (`--threads`) |
-| `quarry convert-utf8 <FILE> --output FILE` | Convert a legacy or `.gz` input to UTF-8 with optional `--edit` overrides (`--encoding`, `--threads`) |
+| `quarry convert-utf8 <FILE> --output FILE` | Convert a legacy, `.gz`, or `.zst` input to UTF-8 with optional `--edit` overrides (`--encoding`, `--threads`, `--require-checksum`) |
 | `quarry replace-all-save-as <FILE> --output FILE` | Literal whole-file replacement (`--query LITERAL`, `--replacement LITERAL`, `--threads`) |
 | `quarry transform-save-as <FILE> --output FILE` | Split or combine columns (`--split COL SEP COUNT`, `--split-auto COL SEP`, or `--join COLS SEP`, optional `--output-header NAME`, `--threads`) |
 | `quarry sort-save-as <SRC> <DST>` | Multi-threaded external sort (`--column N --order asc\|desc` or `--mode shuffle\|reverse`, `--mode text\|natural\|number\|date\|characters\|words\|shuffle\|reverse`, `--ignore-case` for `text`/`natural` only, `--date-format ymd\|mdy\|dmy\|datetime\|rfc3339`, `--seed`, `--delimiter`, `--header`, `--temp-dir`, `--threads`, `--memory-budget`) |
@@ -869,7 +870,7 @@ quarry duplicates orders.csv --all-fields --header first-row --output unique.csv
 - `--encoding auto|utf8|utf16le|utf16be|windows1252|latin1` (hyphenated aliases such as `utf-8`, `utf-16le`, `windows-1252`, `iso-8859-1` are also accepted) works on all file-reading commands (`generate` excluded).
 - `--threads N` sets worker count on parallel commands (defaults to available CPU parallelism minus 1, clamped to `1`–`64` workers).
 - `--memory-budget SIZE` accepts byte counts or size suffixes (`512MB`, `512MiB`, `1.5GB`) on `sort-save-as` and `duplicates`.
-- `--temp-dir DIRECTORY` and `--max-decompressed-bytes SIZE` control temporary `.gz` decompression on `open`, `inspect`, `viewport`, `search`, `filter`, `export`, `suggest-date-format`, and `convert-utf8`. Outputs are always uncompressed and must not end in `.gz`.
+- `--temp-dir DIRECTORY`, `--max-decompressed-bytes SIZE`, and `--require-checksum` control temporary `.gz`/`.zst` decompression on `open`, `inspect`, `viewport`, `search`, `filter`, `export`, `suggest-date-format`, and `convert-utf8`. Outputs are always uncompressed and must not end in `.gz`, `.tgz`, `.zst`, `.zstd`, or `.tzst`.
 
 See [Filter expressions (Query Bar & CLI `--where`)](#filter-expressions-query-bar--cli---where) for quoting header names, matching text, and combining rules.
 
@@ -922,14 +923,14 @@ All customizable desktop shortcuts below can be remapped via [Customize keybindi
 |---|---|
 | The delimiter, header, or encoding is wrong | Open **Format**, choose the correct delimiter, header, header offset, and encoding, then click **Reopen**. Save or discard changes (and stop Live Watch) first. |
 | Find or Sort is unavailable | Wait for indexing to finish (or pause indexing to search up to the indexed prefix; resume via **Data → Pause / Resume Indexing** or **Resume** in the status bar for full-file Find, Sort, or **Export Filtered…**). Clear any active filter and stop Live Watch first. |
-| Cell editing is unavailable | Wait for the current operation to finish and stop Live Watch if active. Missing cells, cells over 1 MiB, compressed `.gz` files, and invalidly encoded cells cannot be edited inline. For legacy files, select the correct encoding in **Format**. |
+| Cell editing is unavailable | Wait for the current operation to finish and stop Live Watch if active. Missing cells, cells over 1 MiB, compressed `.gz`/`.zst` files, and invalidly encoded cells cannot be edited inline. For legacy files, select the correct encoding in **Format**. |
 | Undo or Redo is unavailable | Commit or cancel the inline editor and wait for conflicting operations to finish. Clear filters before structural Undo/Redo. There may be no retained history in that direction. |
 | Filtering is unavailable | Cancel or finish any active search, filter, export, save, or structural change. |
-| A column operation is unavailable | Clear the filter, finish the active operation, and verify the document is an editable whole file (not a `.gz` file, Live Watch tab, or bounded section) with the required columns selected. |
+| A column operation is unavailable | Clear the filter, finish the active operation, and verify the document is an editable whole file (not a `.gz`/`.zst` file, Live Watch tab, or bounded section) with the required columns selected. |
 | **Delete Selected Rows** is unavailable | Clear the filter, finish the active operation, select at least one numbered data row in the `#` gutter, then choose **Data → Delete Selected Rows**. |
 | **Find & Remove Duplicates…** is unavailable | Clear the filter and finish the active operation. Accept (**Remove Duplicates**) or **Cancel** an existing duplicate preview banner before editing. |
 | In-place **Save** or **Split File…** is disabled on a section | If the section is `Speculative`, choose **Data → Verify Section Boundary** (or click **Verify Boundary**) to prove record boundaries, or use **Save As…** to write the section to a new file. On a `Verified` section, if you reordered columns in **Columns**, click **Reset** in **Columns** before in-place **Save** (or use **Save As…**). |
-| **Live Watch** is unavailable | Wait for initial indexing to finish, save or discard unsaved edits, and ensure the tab is an uncompressed whole file (not `.gz` or a bounded section). |
+| **Live Watch** is unavailable | Wait for initial indexing to finish, save or discard unsaved edits, and ensure the tab is an uncompressed whole file (not `.gz`/`.zst` or a bounded section). |
 | A filter returns no rows | Check the original column number, value or numeric bounds, **Match case** for text rules, and same-column rule logic. Numeric rules skip blank, missing, and nonnumeric values. |
 | A numeric filter bound is rejected | Enter a nonblank dot decimal or scientific number without currency or grouping separators. **Between (inclusive)** needs two valid bounds in ascending order. |
 | Find is disabled | A filter is active. Open **Filters (N)…** and click **Clear filter** (or click **Clear** in the Query Bar). |

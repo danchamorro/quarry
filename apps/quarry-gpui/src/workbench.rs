@@ -446,6 +446,9 @@ impl WorkbenchController {
         if let Some(enabled) = storage_prefs.index_cache_enabled {
             config.index_cache_enabled = enabled;
         }
+        if let Some(require) = storage_prefs.require_zstd_checksum {
+            config.require_zstd_checksum = require;
+        }
         let custom_themes_dir = custom_themes_dir
             .or_else(|| theme_home.as_deref().and_then(custom_themes_dir_for_home));
         let keymap_path = keymap_path.or_else(|| {
@@ -480,6 +483,7 @@ impl WorkbenchController {
         let scheduler = WorkbenchScheduler::new(config);
         let working_dir = scheduler.working_directory().to_path_buf();
         let custom_dir = scheduler.custom_working_directory();
+        let require_zstd_checksum = scheduler.require_zstd_checksum();
         let cleanup = scheduler.working_cleanup();
         let slots = scheduler.decompression_slots().clone();
         let hud_targets = ResourceHudTargets {
@@ -528,12 +532,11 @@ impl WorkbenchController {
             split_dialog_owner: None,
             combine: Box::default(),
             join: Box::new(JoinWorkflow::new(working_dir.clone())),
-            inspect: Box::new(InspectWorkflow::new(
-                working_dir,
-                custom_dir,
-                cleanup,
-                slots,
-            )),
+            inspect: {
+                let mut inspect = InspectWorkflow::new(working_dir, custom_dir, cleanup, slots);
+                inspect.set_require_zstd_checksum(require_zstd_checksum);
+                Box::new(inspect)
+            },
             combine_dialog_owner: None,
             join_dialog_owner: None,
             inspect_dialog_owner: None,
@@ -2894,7 +2897,7 @@ impl WorkbenchController {
             || self
                 .scheduler
                 .tab_logical_path(id)
-                .is_some_and(|p| quarry_workbench::compressed::is_gzip(&p));
+                .is_some_and(|p| quarry_workbench::compressed::is_compressed(&p));
         if is_compressed && !self.write_slot_available() {
             return Err(quarry_workbench::compressed::WRITE_SLOTS_FULL.into());
         }
@@ -2939,7 +2942,7 @@ impl WorkbenchController {
                 || self
                     .scheduler
                     .tab_logical_path(id)
-                    .is_some_and(|p| quarry_workbench::compressed::is_gzip(&p));
+                    .is_some_and(|p| quarry_workbench::compressed::is_compressed(&p));
             (options, tab.encoding_mode, compressed)
         };
         if is_compressed && !self.write_slot_available() {
@@ -5989,6 +5992,10 @@ impl WorkbenchController {
         self.scheduler.index_cache_enabled()
     }
 
+    pub fn require_zstd_checksum(&self) -> bool {
+        self.scheduler.require_zstd_checksum()
+    }
+
     pub fn start_storage_inspection(&mut self, cx: &mut Context<Self>) {
         if self.storage_check_worker.is_some() {
             return;
@@ -6049,6 +6056,20 @@ impl WorkbenchController {
             .set_index_cache_enabled(enabled)
             .map_err(|e| e.to_string())?;
         self.scheduler.set_index_cache_enabled(enabled);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn set_require_zstd_checksum(
+        &mut self,
+        require: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.storage_prefs
+            .set_require_zstd_checksum(require)
+            .map_err(|e| e.to_string())?;
+        self.scheduler.set_require_zstd_checksum(require);
+        self.inspect.set_require_zstd_checksum(require);
         cx.notify();
         Ok(())
     }

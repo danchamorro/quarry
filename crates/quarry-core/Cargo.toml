@@ -11,6 +11,7 @@ memchr.workspace = true
 quarry-delimited = { path = "../quarry-delimited" }
 regex = "1.13.2"
 tempfile = "3.27.0"
+zstd-safe = { version = "8.4.0", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.4", features = ["fs", "process"] }
