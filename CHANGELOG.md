@@ -9,6 +9,17 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-12-03]
+
+### Added
+
+- Added read-only Zstandard (`.csv.zst`, `.tsv.zst`, `.zstd`) support in Quarry desktop and CLI with instant preview, full-file decompression into managed temporary storage, and **Save As…** export, while rejecting tar archives (`.tar.zst`, `.tzst`), legacy or dictionary frames, and oversized windows above 128 MiB. (#275)
+- Added status-bar integrity disclosure (`Integrity: structural only (no checksum)`) for checksum-free Zstandard files, an opt-in **Require Zstandard (.zst) content checksums when opening** toggle in **File → Temporary Storage…**, and `--require-checksum` across compressed-capable `quarry` CLI subcommands. (#275)
+
+### Changed
+
+- Registered Zstandard (`.zst`, `.zstd`) document handling as an alternate viewer in the macOS app bundle `Info.plist`, bundled statically linked `libzstd 1.6.0` with updated third-party license notices across macOS and Linux targets, and updated `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`, and ADR 0012. (#275)
+
 ## [2026-12-02]
 
 ### Added
