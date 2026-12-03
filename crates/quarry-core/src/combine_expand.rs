@@ -279,12 +279,13 @@ pub fn expand_combine_folder_cancellable(
         let opened_sub_fd = if depth == 0 {
             None
         } else {
-            match open_verified_dir_fd(&root_fd, &rel_components, expected_dir_id) {
+            match open_verified_dir_fd(&root_fd, &rel_components, expected_dir_id, &dir_path) {
                 Ok(fd) => Some(fd),
-                Err((reason, detail)) => {
+                Err(DirOpenError::Excluded(reason, detail)) => {
                     push_exclusion(dir_path, rel_prefix, reason, detail);
                     continue;
                 }
+                Err(DirOpenError::Fatal(error)) => return Err(error),
             }
         };
         #[cfg(unix)]
@@ -308,14 +309,21 @@ pub fn expand_combine_folder_cancellable(
             if depth > 0 {
                 let sym_now = match fs::symlink_metadata(&dir_path) {
                     Ok(m) => m,
-                    Err(error) => {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         push_exclusion(
                             dir_path,
                             rel_prefix,
                             CombineExclusionReason::NotRegularFile,
-                            format!("excluded: directory changed before traversal ({error})"),
+                            format!("excluded: directory removed before traversal ({error})"),
                         );
                         continue;
+                    }
+                    Err(error) => {
+                        return Err(QuarryError::CombineFile {
+                            path: dir_path,
+                            record: None,
+                            reason: format!("Could not read directory: {error}"),
+                        });
                     }
                 };
                 if sym_now.file_type().is_symlink() || !sym_now.is_dir() {
@@ -406,8 +414,7 @@ pub fn expand_combine_folder_cancellable(
             #[cfg(not(unix))]
             let entry_kind = classify_dir_entry_fallback(&entry_path);
 
-            let mut is_symlink = false;
-            match entry_kind {
+            let (is_symlink, _classified_file_id) = match entry_kind {
                 Err(error) => {
                     push_exclusion(
                         entry_path,
@@ -418,7 +425,6 @@ pub fn expand_combine_folder_cancellable(
                     continue;
                 }
                 Ok(EntryKind::Symlink) => {
-                    is_symlink = true;
                     #[cfg(unix)]
                     let target_kind = classify_symlink_target_unix(dir_fd, &raw_name);
                     #[cfg(not(unix))]
@@ -433,7 +439,7 @@ pub fn expand_combine_folder_cancellable(
                             );
                             continue;
                         }
-                        Ok(EntryKind::RegularFile) => {}
+                        Ok(EntryKind::RegularFile(id)) => (true, id),
                         Ok(_) => {
                             push_exclusion(
                                 entry_path,
@@ -497,7 +503,7 @@ pub fn expand_combine_folder_cancellable(
                     }
                     continue;
                 }
-                Ok(EntryKind::RegularFile) => {}
+                Ok(EntryKind::RegularFile(id)) => (false, id),
                 Ok(EntryKind::Other) => {
                     push_exclusion(
                         entry_path,
@@ -507,7 +513,7 @@ pub fn expand_combine_folder_cancellable(
                     );
                     continue;
                 }
-            }
+            };
 
             if is_cancelled() {
                 return Ok(None);
@@ -558,6 +564,22 @@ pub fn expand_combine_folder_cancellable(
                     });
                 }
             };
+            #[cfg(unix)]
+            if let Some(expected_dev_ino) = _classified_file_id {
+                use std::os::unix::fs::MetadataExt;
+                let opened_meta = file.metadata().map_err(|error| QuarryError::CombineFile {
+                    path: entry_path.clone(),
+                    record: None,
+                    reason: error.to_string(),
+                })?;
+                if (opened_meta.dev(), opened_meta.ino()) != expected_dev_ino {
+                    return Err(QuarryError::CombineFile {
+                        path: entry_path,
+                        record: None,
+                        reason: "Folder structure changed during expansion (a file was replaced while scanning). Retry folder expansion.".to_owned(),
+                    });
+                }
+            }
             #[cfg(unix)]
             let stamp = SourceStamp::from_file(&file)?;
             #[cfg(unix)]
@@ -832,8 +854,14 @@ type DirEntryItem = (PathBuf, OsString, String);
 enum EntryKind {
     Symlink,
     Directory(Option<DirId>),
-    RegularFile,
+    RegularFile(Option<DirId>),
     Other,
+}
+
+#[cfg(unix)]
+enum DirOpenError {
+    Excluded(CombineExclusionReason, String),
+    Fatal(QuarryError),
 }
 
 #[cfg(unix)]
@@ -866,7 +894,8 @@ fn open_verified_dir_fd(
     root_fd: &rustix::fd::OwnedFd,
     rel_components: &[OsString],
     expected_dir_id: Option<DirId>,
-) -> Result<rustix::fd::OwnedFd, (CombineExclusionReason, String)> {
+    dir_path: &Path,
+) -> Result<rustix::fd::OwnedFd, DirOpenError> {
     use rustix::fd::AsFd;
     use rustix::fs::{Mode, OFlags, fstat, openat};
     let mut current: Option<rustix::fd::OwnedFd> = None;
@@ -880,34 +909,42 @@ fn open_verified_dir_fd(
         ) {
             Ok(next) => current = Some(next),
             Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
-                return Err((
+                return Err(DirOpenError::Excluded(
                     CombineExclusionReason::SymlinkDirectory,
                     "excluded: directory replaced by symlink during traversal".to_owned(),
                 ));
             }
+            Err(rustix::io::Errno::NOENT) => {
+                return Err(DirOpenError::Excluded(
+                    CombineExclusionReason::NotRegularFile,
+                    "excluded: directory removed before traversal".to_owned(),
+                ));
+            }
             Err(err) => {
                 let io_err = std::io::Error::from(err);
-                return Err((
-                    CombineExclusionReason::NotRegularFile,
-                    format!("excluded: directory changed before traversal ({io_err})"),
-                ));
+                return Err(DirOpenError::Fatal(QuarryError::CombineFile {
+                    path: dir_path.to_path_buf(),
+                    record: None,
+                    reason: format!("Could not read directory: {io_err}"),
+                }));
             }
         }
     }
     let dir_fd = current.expect("depth > 0 has non-empty rel_components");
     let stat = fstat(&dir_fd).map_err(|err| {
         let io_err = std::io::Error::from(err);
-        (
-            CombineExclusionReason::NotRegularFile,
-            format!("excluded: directory changed before traversal ({io_err})"),
-        )
+        DirOpenError::Fatal(QuarryError::CombineFile {
+            path: dir_path.to_path_buf(),
+            record: None,
+            reason: format!("Could not inspect directory: {io_err}"),
+        })
     })?;
     #[allow(clippy::unnecessary_cast)]
     let actual_id = (stat.st_dev as u64, stat.st_ino as u64);
     if let Some(expected) = expected_dir_id
         && actual_id != expected
     {
-        return Err((
+        return Err(DirOpenError::Excluded(
             CombineExclusionReason::SymlinkDirectory,
             "excluded: directory identity changed during traversal".to_owned(),
         ));
@@ -976,7 +1013,11 @@ fn classify_dir_entry_unix(
             let id = (stat.st_dev as u64, stat.st_ino as u64);
             EntryKind::Directory(Some(id))
         }
-        FileType::RegularFile => EntryKind::RegularFile,
+        FileType::RegularFile => {
+            #[allow(clippy::unnecessary_cast)]
+            let id = (stat.st_dev as u64, stat.st_ino as u64);
+            EntryKind::RegularFile(Some(id))
+        }
         _ => EntryKind::Other,
     })
 }
@@ -991,7 +1032,11 @@ fn classify_symlink_target_unix(
         statat(dir_fd, raw_name.as_os_str(), AtFlags::empty()).map_err(std::io::Error::from)?;
     Ok(match FileType::from_raw_mode(stat.st_mode) {
         FileType::Directory => EntryKind::Directory(None),
-        FileType::RegularFile => EntryKind::RegularFile,
+        FileType::RegularFile => {
+            #[allow(clippy::unnecessary_cast)]
+            let id = (stat.st_dev as u64, stat.st_ino as u64);
+            EntryKind::RegularFile(Some(id))
+        }
         _ => EntryKind::Other,
     })
 }
@@ -1056,7 +1101,7 @@ fn resolve_verified_entry_path_unix(
         return Err(changed_err());
     }
     if !rel_components.is_empty() {
-        open_verified_dir_fd(&fresh_root, rel_components, expected_dir_id)
+        open_verified_dir_fd(&fresh_root, rel_components, expected_dir_id, entry_path)
             .map_err(|_| changed_err())?;
     }
     let canonical = entry_path
@@ -1094,7 +1139,7 @@ fn classify_dir_entry_fallback(entry_path: &Path) -> Result<EntryKind, std::io::
     } else if sym_meta.is_dir() {
         EntryKind::Directory(dir_identity(entry_path))
     } else if sym_meta.is_file() {
-        EntryKind::RegularFile
+        EntryKind::RegularFile(None)
     } else {
         EntryKind::Other
     })
@@ -1106,7 +1151,7 @@ fn classify_symlink_target_fallback(entry_path: &Path) -> Result<EntryKind, std:
     Ok(if target_meta.is_dir() {
         EntryKind::Directory(None)
     } else if target_meta.is_file() {
-        EntryKind::RegularFile
+        EntryKind::RegularFile(None)
     } else {
         EntryKind::Other
     })

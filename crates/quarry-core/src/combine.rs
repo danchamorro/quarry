@@ -765,6 +765,8 @@ pub fn check_combine_files_with_encoding(
         let mut total_rows = 0_u64;
         let mut raw_output_bytes = 0_u64;
         let mut leading_bom = false;
+        let mut retained_scan_drift_bytes = 0_usize;
+        let mut retained_scan_drift_files = 0_usize;
 
         let extra_source_col = usize::from(source_column_name.is_some());
         let max_data_columns = MAX_TRANSFORMATION_COLUMNS.saturating_sub(extra_source_col);
@@ -925,18 +927,36 @@ pub fn check_combine_files_with_encoding(
                                                 != field.as_ref()
                                         {
                                             file_norm_mappings_total += 1;
-                                            if file_norm_mappings.len() < MAX_DRIFT_COLUMNS_PER_FILE
+                                            if retained_scan_drift_files < MAX_COMBINE_DRIFT_ITEMS
+                                                && file_norm_mappings.len()
+                                                    < MAX_DRIFT_COLUMNS_PER_FILE
+                                                && retained_scan_drift_bytes
+                                                    < MAX_DRIFT_REPORT_TEXT_BYTES
                                             {
-                                                file_norm_mappings.push(NormalizedHeaderMapping {
-                                                    input_header: truncate_display_label(
-                                                        field,
-                                                        MAX_DRIFT_LABEL_BYTES,
-                                                    ),
-                                                    mapped_to: truncate_display_label(
-                                                        &union_headers[existing_idx],
-                                                        MAX_DRIFT_LABEL_BYTES,
-                                                    ),
-                                                });
+                                                let input_header = truncate_display_label(
+                                                    field,
+                                                    MAX_DRIFT_LABEL_BYTES,
+                                                );
+                                                let mapped_to = truncate_display_label(
+                                                    &union_headers[existing_idx],
+                                                    MAX_DRIFT_LABEL_BYTES,
+                                                );
+                                                let pair_bytes =
+                                                    input_header.len() + mapped_to.len();
+                                                if retained_scan_drift_bytes
+                                                    .saturating_add(pair_bytes)
+                                                    <= MAX_DRIFT_REPORT_TEXT_BYTES
+                                                {
+                                                    retained_scan_drift_bytes =
+                                                        retained_scan_drift_bytes
+                                                            .saturating_add(pair_bytes);
+                                                    file_norm_mappings.push(
+                                                        NormalizedHeaderMapping {
+                                                            input_header,
+                                                            mapped_to,
+                                                        },
+                                                    );
+                                                }
                                             }
                                         }
                                         existing_idx
@@ -966,12 +986,25 @@ pub fn check_combine_files_with_encoding(
                                         union_keys.insert(key, new_idx);
                                         if index > 0 {
                                             file_added_columns_total += 1;
-                                            if file_added_columns.len() < MAX_DRIFT_COLUMNS_PER_FILE
+                                            if retained_scan_drift_files < MAX_COMBINE_DRIFT_ITEMS
+                                                && file_added_columns.len()
+                                                    < MAX_DRIFT_COLUMNS_PER_FILE
+                                                && retained_scan_drift_bytes
+                                                    < MAX_DRIFT_REPORT_TEXT_BYTES
                                             {
-                                                file_added_columns.push(truncate_display_label(
+                                                let label = truncate_display_label(
                                                     field,
                                                     MAX_DRIFT_LABEL_BYTES,
-                                                ));
+                                                );
+                                                if retained_scan_drift_bytes
+                                                    .saturating_add(label.len())
+                                                    <= MAX_DRIFT_REPORT_TEXT_BYTES
+                                                {
+                                                    retained_scan_drift_bytes =
+                                                        retained_scan_drift_bytes
+                                                            .saturating_add(label.len());
+                                                    file_added_columns.push(label);
+                                                }
                                             }
                                         }
                                         new_idx
@@ -1080,6 +1113,9 @@ pub fn check_combine_files_with_encoding(
                     .ok_or(QuarryError::InvalidOption(
                         "combined row count exceeds the supported limit",
                     ))?;
+            if !file_added_columns.is_empty() || !file_norm_mappings.is_empty() {
+                retained_scan_drift_files += 1;
+            }
             file_stats.push(PerFileStats {
                 input,
                 added_columns: file_added_columns,
@@ -1131,9 +1167,12 @@ pub fn check_combine_files_with_encoding(
         }
 
         let source_file_column_bytes = source_column_name.as_ref().map(|s| s.as_bytes().to_vec());
-        // Charge `source_file_column` and retained `union_headers` display strings against the
-        // global drift-report text budget before retaining per-file entries.
-        let mut drift_text_bytes = source_column_name.as_ref().map_or(0, String::len);
+        // Charge bounded `source_file_column` and retained `union_headers` display strings
+        // against the global drift-report text budget while preserving the full name for output.
+        let drift_source_column_label = source_column_name
+            .as_deref()
+            .map(|s| truncate_display_label(s.as_bytes(), MAX_DRIFT_LABEL_BYTES));
+        let mut drift_text_bytes = drift_source_column_label.as_ref().map_or(0, String::len);
         let union_header_budget = MAX_DRIFT_REPORT_TEXT_BYTES / 2;
         let mut union_header_strings: Vec<String> = Vec::new();
         for header in &output_headers {
@@ -1312,7 +1351,7 @@ pub fn check_combine_files_with_encoding(
 
         let drift = CombineDriftReport {
             union_headers: union_header_strings,
-            source_file_column: source_column_name,
+            source_file_column: drift_source_column_label,
             source_file_uses_relative_paths: source_uses_relative,
             mixed_delimiters,
             reserialized: reserialize,
