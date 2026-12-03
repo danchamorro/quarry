@@ -609,6 +609,14 @@ pub struct JoinSideMatchSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JoinPreviewCell {
+    Value(String),
+    Empty,
+    /// Value could not be sampled within the preview byte budget (never mislabeled as empty).
+    Omitted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinAnalysisPreview {
     pub mode: JoinMode,
     pub output_rows: u64,
@@ -620,16 +628,17 @@ pub struct JoinAnalysisPreview {
     pub zero_match_explanation: Option<String>,
     pub sides: [JoinSideMatchSummary; 2],
     pub output_headers: Vec<String>,
-    pub sample_rows: Vec<Vec<String>>,
+    pub sample_rows: Vec<Vec<JoinPreviewCell>>,
     pub total_preview_rows: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinEarlyPreview {
     pub output_headers: Vec<String>,
-    pub sample_rows: Vec<Vec<String>>,
+    pub sample_rows: Vec<Vec<JoinPreviewCell>>,
     pub main_sample_count: usize,
     pub additional_sample_count: usize,
+    pub skipped_clipped_keys: bool,
 }
 
 const MAX_JOIN_PREVIEW_DISPLAY_ROWS: usize = 10;
@@ -1537,7 +1546,7 @@ impl JoinWorkflow {
                 match_rate: format_join_match_rate(a.matching_rows[1], a.input_rows[1]),
             },
         ];
-        let output_headers = if !a.output_headers.is_empty() {
+        let output_headers: Vec<String> = if !a.output_headers.is_empty() {
             a.output_headers
                 .iter()
                 .enumerate()
@@ -1554,11 +1563,20 @@ impl JoinWorkflow {
             (0..width).map(|ix| format!("Column {}", ix + 1)).collect()
         };
         let total_preview_rows = a.preview.len();
+        let header_len = output_headers.len();
         let sample_rows = a
             .preview
             .iter()
             .take(MAX_JOIN_PREVIEW_DISPLAY_ROWS)
-            .cloned()
+            .map(|row| {
+                (0..header_len)
+                    .map(|col_ix| match row.get(col_ix) {
+                        Some(val) if val.is_empty() => JoinPreviewCell::Empty,
+                        Some(val) => JoinPreviewCell::Value(val.clone()),
+                        None => JoinPreviewCell::Omitted,
+                    })
+                    .collect()
+            })
             .collect();
         Some(JoinAnalysisPreview {
             mode: self.mode,
@@ -1579,7 +1597,12 @@ impl JoinWorkflow {
     /// Pre-analysis early preview showing selected output columns and bounded sample rows
     /// derived from each input's initial rows only (never provisional match counts or rates).
     pub fn early_preview(&self) -> Option<JoinEarlyPreview> {
-        if self.plan.is_some() {
+        if self.plan.is_some()
+            || self.checking.is_some()
+            || self.writing.is_some()
+            || self.result.is_some()
+            || self.header_jobs.iter().any(Option::is_some)
+        {
             return None;
         }
         let main_hdr = self.headers[0].as_ref()?;
@@ -1601,25 +1624,39 @@ impl JoinWorkflow {
             })
             .collect();
 
-        let extract_key = |row: &[String], side: usize| -> Option<Vec<String>> {
+        #[derive(PartialEq, Eq)]
+        enum EarlyKey {
+            Exact(Vec<String>),
+            Empty,
+            Indeterminate,
+        }
+
+        let extract_key = |row: &[quarry_core::JoinSampleCell], side: usize| -> EarlyKey {
             if self.keys.is_empty() {
-                return None;
+                return EarlyKey::Empty;
             }
             let mut key = Vec::with_capacity(self.keys.len());
             for pair in &self.keys {
-                let value = row.get(pair[side]).map(String::as_str).unwrap_or("");
-                if value.is_empty() {
-                    return None;
-                }
-                if self.ignore_ascii_case {
-                    key.push(value.to_ascii_lowercase());
-                } else {
-                    key.push(value.to_owned());
+                match row.get(pair[side]) {
+                    None => return EarlyKey::Empty,
+                    Some(cell) => match cell.display.as_deref() {
+                        Some("") => return EarlyKey::Empty,
+                        Some(value) if cell.complete => {
+                            if self.ignore_ascii_case {
+                                key.push(value.to_ascii_lowercase());
+                            } else {
+                                key.push(value.to_owned());
+                            }
+                        }
+                        _ => return EarlyKey::Indeterminate,
+                    },
                 }
             }
-            Some(key)
+            EarlyKey::Exact(key)
         };
-        let project = |left: Option<&[String]>, right: Option<&[String]>| -> Vec<String> {
+        let project = |left: Option<&[quarry_core::JoinSampleCell]>,
+                       right: Option<&[quarry_core::JoinSampleCell]>|
+         -> Vec<JoinPreviewCell> {
             included
                 .iter()
                 .map(|col| {
@@ -1627,21 +1664,31 @@ impl JoinWorkflow {
                         JoinSource::Main => left,
                         JoinSource::Additional => right,
                     };
-                    row.and_then(|r| r.get(col.column))
-                        .cloned()
-                        .unwrap_or_default()
+                    let Some(row) = row else {
+                        return JoinPreviewCell::Empty;
+                    };
+                    match row.get(col.column) {
+                        None => JoinPreviewCell::Empty,
+                        Some(cell) => match cell.display.as_deref() {
+                            Some("") => JoinPreviewCell::Empty,
+                            Some(val) => JoinPreviewCell::Value(val.to_owned()),
+                            None => JoinPreviewCell::Omitted,
+                        },
+                    }
                 })
                 .collect()
         };
 
         let left_rows = &main_hdr.sample_rows;
         let right_rows = &add_hdr.sample_rows;
-        let left_keys: Vec<Option<Vec<String>>> =
-            left_rows.iter().map(|r| extract_key(r, 0)).collect();
-        let right_keys: Vec<Option<Vec<String>>> =
-            right_rows.iter().map(|r| extract_key(r, 1)).collect();
+        let left_keys: Vec<EarlyKey> = left_rows.iter().map(|r| extract_key(r, 0)).collect();
+        let right_keys: Vec<EarlyKey> = right_rows.iter().map(|r| extract_key(r, 1)).collect();
+        let skipped_clipped_keys = left_keys
+            .iter()
+            .chain(right_keys.iter())
+            .any(|k| matches!(k, EarlyKey::Indeterminate));
 
-        let mut sample_rows: Vec<Vec<String>> = Vec::new();
+        let mut sample_rows: Vec<Vec<JoinPreviewCell>> = Vec::new();
         let mut right_matched = vec![false; right_rows.len()];
 
         match self.mode {
@@ -1650,10 +1697,13 @@ impl JoinWorkflow {
                     if sample_rows.len() >= MAX_JOIN_EARLY_PREVIEW_ROWS {
                         break;
                     }
+                    if matches!(left_keys[li], EarlyKey::Indeterminate) {
+                        continue;
+                    }
                     let mut matched_any = false;
-                    if let Some(ref lk) = left_keys[li] {
+                    if let EarlyKey::Exact(ref lk) = left_keys[li] {
                         for (ri, rrow) in right_rows.iter().enumerate() {
-                            if right_keys[ri].as_ref() == Some(lk) {
+                            if matches!(&right_keys[ri], EarlyKey::Exact(rk) if rk == lk) {
                                 matched_any = true;
                                 right_matched[ri] = true;
                                 if sample_rows.len() < MAX_JOIN_EARLY_PREVIEW_ROWS {
@@ -1674,6 +1724,9 @@ impl JoinWorkflow {
                         if sample_rows.len() >= MAX_JOIN_EARLY_PREVIEW_ROWS {
                             break;
                         }
+                        if matches!(right_keys[ri], EarlyKey::Indeterminate) {
+                            continue;
+                        }
                         if !right_matched[ri] {
                             sample_rows.push(project(None, Some(rrow)));
                         }
@@ -1685,10 +1738,13 @@ impl JoinWorkflow {
                     if sample_rows.len() >= MAX_JOIN_EARLY_PREVIEW_ROWS {
                         break;
                     }
+                    if matches!(right_keys[ri], EarlyKey::Indeterminate) {
+                        continue;
+                    }
                     let mut matched_any = false;
-                    if let Some(ref rk) = right_keys[ri] {
+                    if let EarlyKey::Exact(ref rk) = right_keys[ri] {
                         for (li, lrow) in left_rows.iter().enumerate() {
-                            if left_keys[li].as_ref() == Some(rk) {
+                            if matches!(&left_keys[li], EarlyKey::Exact(lk) if lk == rk) {
                                 matched_any = true;
                                 if sample_rows.len() < MAX_JOIN_EARLY_PREVIEW_ROWS {
                                     sample_rows.push(project(Some(lrow), Some(rrow)));
@@ -1708,6 +1764,7 @@ impl JoinWorkflow {
             sample_rows,
             main_sample_count: left_rows.len(),
             additional_sample_count: right_rows.len(),
+            skipped_clipped_keys,
         })
     }
 
@@ -2990,8 +3047,26 @@ mod tests {
             vec!["id", "customer", "total", "id (Additional)", "status"]
         );
         assert_eq!(early.sample_rows.len(), 3);
-        assert_eq!(early.sample_rows[0], vec!["1", "Alice", "10", "1", "paid"]);
-        assert_eq!(early.sample_rows[2], vec!["3", "Cara", "30", "", ""]);
+        assert_eq!(
+            early.sample_rows[0],
+            vec![
+                JoinPreviewCell::Value("1".into()),
+                JoinPreviewCell::Value("Alice".into()),
+                JoinPreviewCell::Value("10".into()),
+                JoinPreviewCell::Value("1".into()),
+                JoinPreviewCell::Value("paid".into()),
+            ]
+        );
+        assert_eq!(
+            early.sample_rows[2],
+            vec![
+                JoinPreviewCell::Value("3".into()),
+                JoinPreviewCell::Value("Cara".into()),
+                JoinPreviewCell::Value("30".into()),
+                JoinPreviewCell::Empty,
+                JoinPreviewCell::Empty,
+            ]
+        );
 
         // Full analysis computes exact per-side match rates (2/3 = 66.7%, 2/2 = 100%).
         wf.start_analysis(true);
@@ -3004,6 +3079,22 @@ mod tests {
         assert_eq!(analysis.sides[1].match_rate.percentage, "100%");
         assert_eq!(analysis.output_rows, 3);
         assert_eq!(analysis.sample_rows.len(), 3);
+
+        // Writing and completing a file-to-file join must never bring back early_preview().
+        let out_path = dir.path().join("joined_out.csv");
+        wf.prepare_destination(out_path.clone(), |_| false).unwrap();
+        wf.start_write(true, |_| false).unwrap();
+        assert!(
+            wf.early_preview().is_none(),
+            "early preview must remain hidden while writing"
+        );
+        wait_join(&mut wf);
+        assert!(wf.result.is_some());
+        assert!(
+            wf.early_preview().is_none(),
+            "early preview must remain hidden after a completed file-to-file join"
+        );
+        assert!(out_path.exists());
 
         // Disjoint inputs produce zero-match summary and mode-specific explanation.
         wf.set_file_side(1, disjoint_path, true).unwrap();
@@ -3034,6 +3125,85 @@ mod tests {
                 .zero_match_explanation
                 .as_deref()
                 .is_some_and(|s| s.contains("empty"))
+        );
+    }
+
+    #[test]
+    fn join_early_preview_does_not_pair_clipped_keys_and_analysis_keeps_wide_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+
+        // Clipped keys with identical 128-byte prefix and differing suffixes must never produce
+        // a false Inner match in early preview.
+        let prefix = "p".repeat(128);
+        let left_long = dir.path().join("left_long.csv");
+        let right_long = dir.path().join("right_long.csv");
+        std::fs::write(&left_long, format!("id,sub,val\n{prefix}1,ok,L1\n")).unwrap();
+        std::fs::write(&right_long, format!("id,sub,note\n{prefix}2,ok,R2\n")).unwrap();
+
+        let mut wf = JoinWorkflow::new(scratch.path().to_path_buf());
+        wf.set_file_side(0, left_long, true).unwrap();
+        wf.set_file_side(1, right_long, true).unwrap();
+        wait_join(&mut wf);
+        wf.set_mode(JoinMode::Inner);
+
+        let early_single = wf.early_preview().expect("early preview single key");
+        assert!(early_single.skipped_clipped_keys);
+        assert!(
+            early_single.sample_rows.is_empty(),
+            "clipped keys must not falsely pair in single-key Inner early preview"
+        );
+
+        // Composite key where one component is clipped must also refuse to falsely pair.
+        wf.add_key_pair();
+        wf.set_key_column(1, 0, 1);
+        wf.set_key_column(1, 1, 1);
+        let early_composite = wf.early_preview().expect("early preview composite key");
+        assert!(early_composite.skipped_clipped_keys);
+        assert!(early_composite.sample_rows.is_empty());
+
+        // Full analysis must preserve populated column 21 alongside genuinely empty column 22.
+        let mut wide_hdr = vec!["id".to_owned()];
+        let mut wide_row = vec!["1".to_owned()];
+        for idx in 2..=25 {
+            wide_hdr.push(format!("c{idx}"));
+            if idx == 22 {
+                wide_row.push(String::new());
+            } else {
+                wide_row.push(format!("val{idx}"));
+            }
+        }
+        let wide_main = dir.path().join("wide_main.csv");
+        let wide_add = dir.path().join("wide_add.csv");
+        std::fs::write(
+            &wide_main,
+            format!("{}\n{}\n", wide_hdr.join(","), wide_row.join(",")),
+        )
+        .unwrap();
+        std::fs::write(&wide_add, "id,status\n1,matched\n").unwrap();
+
+        let mut wide_wf = JoinWorkflow::new(scratch.path().to_path_buf());
+        wide_wf.set_file_side(0, wide_main, true).unwrap();
+        wide_wf.set_file_side(1, wide_add, true).unwrap();
+        wait_join(&mut wide_wf);
+        wide_wf.start_analysis(true);
+        wait_join(&mut wide_wf);
+
+        let preview = wide_wf.analysis_preview().expect("wide analysis preview");
+        assert_eq!(preview.output_headers.len(), 27);
+        assert_eq!(preview.sample_rows.len(), 1);
+        assert_eq!(
+            preview.sample_rows[0][20],
+            JoinPreviewCell::Value("val21".into())
+        );
+        assert_eq!(preview.sample_rows[0][21], JoinPreviewCell::Empty);
+        assert_eq!(
+            preview.sample_rows[0][24],
+            JoinPreviewCell::Value("val25".into())
+        );
+        assert_eq!(
+            preview.sample_rows[0][26],
+            JoinPreviewCell::Value("matched".into())
         );
     }
 }

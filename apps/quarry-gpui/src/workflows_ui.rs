@@ -21,8 +21,8 @@ use gpui_kit::{prelude::*, *};
 use quarry_core::{CombineSchemaMode, Encoding, HeaderMatchMode, HeaderMode, JoinMode, JoinSource};
 use quarry_workbench::{
     ADAPTIVE_MEMORY_BUDGET_BYTES, DelimiterMode, JoinAnalysisPreview, JoinEarlyPreview,
-    JoinSideSource, MAX_CONFIGURABLE_AUTO_DISABLE_MB, ThemeAppearance, ThemePreference, WindowId,
-    format_bytes, format_decimal_mb,
+    JoinPreviewCell, JoinSideSource, MAX_CONFIGURABLE_AUTO_DISABLE_MB, ThemeAppearance,
+    ThemePreference, WindowId, format_bytes, format_decimal_mb,
 };
 
 use crate::menus::encoding_from_label;
@@ -1378,6 +1378,8 @@ struct JoinColumnPickers {
 
 struct JoinDialogState {
     sides: [JoinColumnPickers; 2],
+    preview_col_page: usize,
+    preview_table_scroll: ScrollHandle,
     _observer: Subscription,
 }
 
@@ -1389,6 +1391,7 @@ impl JoinDialogState {
         cx: &mut Context<Self>,
     ) {
         let keys = controller.read(cx).join().keys.clone();
+        let mut columns_changed = false;
         for (side, pickers) in self.sides.iter_mut().enumerate() {
             let columns = controller.read(cx).join().headers[side]
                 .as_ref()
@@ -1396,6 +1399,7 @@ impl JoinDialogState {
             if columns != pickers.columns {
                 pickers.columns = columns.to_vec();
                 pickers.rows.clear();
+                columns_changed = true;
             }
             pickers.rows.truncate(keys.len());
             for (row, pair) in keys.iter().enumerate() {
@@ -1436,10 +1440,14 @@ impl JoinDialogState {
                 pickers.rows.push((select, subscription));
             }
         }
+        if columns_changed {
+            self.preview_col_page = 0;
+            self.preview_table_scroll.set_offset(point(px(0.), px(0.)));
+        }
     }
 }
 
-const MAX_JOIN_PREVIEW_DISPLAY_COLS: usize = 64;
+const JOIN_PREVIEW_COL_PAGE_SIZE: usize = 64;
 
 fn format_join_ui_count(n: u64) -> String {
     let digits = n.to_string();
@@ -1460,26 +1468,36 @@ fn format_join_ui_count(n: u64) -> String {
 fn render_join_preview_table(
     scroll_id: &'static str,
     headers: &[String],
-    rows: &[Vec<String>],
+    rows: &[Vec<JoinPreviewCell>],
     empty_message: &str,
+    dialog_state: Entity<JoinDialogState>,
     cx: &App,
 ) -> impl IntoElement {
-    let visible_cols = headers.len().min(MAX_JOIN_PREVIEW_DISPLAY_COLS);
-    let extra_cols = headers.len().saturating_sub(visible_cols);
+    let total_cols = headers.len();
+    let page_count = total_cols.div_ceil(JOIN_PREVIEW_COL_PAGE_SIZE).max(1);
+    let page = dialog_state.read(cx).preview_col_page.min(page_count - 1);
+    let col_start = page * JOIN_PREVIEW_COL_PAGE_SIZE;
+    let col_end = (col_start + JOIN_PREVIEW_COL_PAGE_SIZE).min(total_cols);
+    let visible_cols = col_end.saturating_sub(col_start);
+
     let mut col_widths: Vec<f32> = Vec::with_capacity(visible_cols);
-    for (col_ix, header) in headers.iter().enumerate().take(visible_cols) {
+    for (col_ix, header) in headers
+        .iter()
+        .enumerate()
+        .skip(col_start)
+        .take(visible_cols)
+    {
         let mut max_chars = header.chars().count();
         for row in rows {
-            if let Some(cell) = row.get(col_ix) {
+            if let Some(JoinPreviewCell::Value(cell)) = row.get(col_ix) {
                 max_chars = max_chars.max(cell.chars().count().min(32));
             }
         }
         let width = ((max_chars as f32) * 7.5 + 24.0).clamp(96.0, 210.0);
         col_widths.push(width);
     }
-    let extra_width = if extra_cols > 0 { 116.0 } else { 0.0 };
-    let total_width: f32 = col_widths.iter().sum::<f32>() + extra_width;
-    let wide = total_width > 660.0;
+    let total_width: f32 = col_widths.iter().sum();
+    let wide = total_width > 660.0 || page_count > 1;
     let header_bg = cx.theme().secondary;
     let border_col = cx.theme().border;
     let row_border = cx.theme().table_row_border;
@@ -1494,10 +1512,14 @@ fn render_join_preview_table(
         .bg(header_bg)
         .border_b_1()
         .border_color(border_col)
-        .children((0..visible_cols).map(|col_ix| {
+        .children((0..visible_cols).map(|offset| {
+            let col_ix = col_start + offset;
             let title = headers[col_ix].clone();
             div()
-                .w(px(col_widths[col_ix]))
+                .id(("join-preview-hdr", col_ix))
+                .aria_label(title.clone())
+                .test_support()
+                .w(px(col_widths[offset]))
                 .flex_shrink_0()
                 .px_2()
                 .py_1()
@@ -1508,20 +1530,7 @@ fn render_join_preview_table(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg)
                 .child(title)
-        }))
-        .when(extra_cols > 0, |row| {
-            row.child(
-                div()
-                    .w(px(extra_width))
-                    .flex_shrink_0()
-                    .px_2()
-                    .py_1()
-                    .truncate()
-                    .text_size(px(11.))
-                    .text_color(muted)
-                    .child(format!("+{extra_cols} more")),
-            )
-        });
+        }));
 
     let body_rows: Vec<AnyElement> = if rows.is_empty() {
         vec![
@@ -1538,12 +1547,18 @@ fn render_join_preview_table(
             .enumerate()
             .map(|(row_ix, row)| {
                 let row_label = (0..visible_cols)
-                    .map(|col_ix| {
-                        let val = row.get(col_ix).map(String::as_str).unwrap_or("");
-                        if val.is_empty() {
-                            format!("{}: (empty)", headers[col_ix])
-                        } else {
-                            format!("{}: {val}", headers[col_ix])
+                    .map(|offset| {
+                        let col_ix = col_start + offset;
+                        match row.get(col_ix) {
+                            Some(JoinPreviewCell::Value(val)) => {
+                                format!("{}: {val}", headers[col_ix])
+                            }
+                            Some(JoinPreviewCell::Empty) => {
+                                format!("{}: (empty)", headers[col_ix])
+                            }
+                            Some(JoinPreviewCell::Omitted) | None => {
+                                format!("{}: (omitted in preview)", headers[col_ix])
+                            }
                         }
                     })
                     .collect::<Vec<_>>()
@@ -1552,16 +1567,21 @@ fn render_join_preview_table(
                     .id((scroll_id, row_ix + 1))
                     .role(Role::ListItem)
                     .aria_label(format!("Row {}: {row_label}", row_ix + 1))
+                    .test_support()
                     .flex()
                     .items_center()
                     .border_b_1()
                     .border_color(row_border)
                     .when(row_ix % 2 == 1, |el| el.bg(header_bg.opacity(0.35)))
-                    .children((0..visible_cols).map(|col_ix| {
-                        let val = row.get(col_ix).map(String::as_str).unwrap_or("");
-                        let is_empty = val.is_empty();
+                    .children((0..visible_cols).map(|offset| {
+                        let col_ix = col_start + offset;
+                        let (display_text, is_muted) = match row.get(col_ix) {
+                            Some(JoinPreviewCell::Value(val)) => (val.clone(), false),
+                            Some(JoinPreviewCell::Empty) => ("—".to_owned(), true),
+                            Some(JoinPreviewCell::Omitted) | None => ("…".to_owned(), true),
+                        };
                         div()
-                            .w(px(col_widths[col_ix]))
+                            .w(px(col_widths[offset]))
                             .flex_shrink_0()
                             .px_2()
                             .py_1()
@@ -1570,28 +1590,26 @@ fn render_join_preview_table(
                             .truncate()
                             .font_family(mono.clone())
                             .text_size(px(11.))
-                            .text_color(if is_empty { muted } else { fg })
-                            .child(if is_empty {
-                                "—".to_owned()
-                            } else {
-                                val.to_owned()
-                            })
+                            .text_color(if is_muted { muted } else { fg })
+                            .child(display_text)
                     }))
-                    .when(extra_cols > 0, |r| {
-                        r.child(
-                            div()
-                                .w(px(extra_width))
-                                .flex_shrink_0()
-                                .px_2()
-                                .py_1()
-                                .text_size(px(11.))
-                                .text_color(muted)
-                                .child("…"),
-                        )
-                    })
                     .into_any_element()
             })
             .collect()
+    };
+
+    let state_prev = dialog_state.clone();
+    let state_next = dialog_state.clone();
+    let table_scroll = dialog_state.read(cx).preview_table_scroll.clone();
+    let hint_text = if page_count > 1 {
+        format!(
+            "Columns {}–{} of {} · scroll horizontally or page columns",
+            col_start + 1,
+            col_end,
+            total_cols
+        )
+    } else {
+        format!("{total_cols} output columns · scroll horizontally to inspect all columns")
     };
 
     div()
@@ -1599,20 +1617,66 @@ fn render_join_preview_table(
         .flex_col()
         .gap_1()
         .when(wide, |el| {
-            el.child(div().text_size(px(11.)).text_color(muted).child(format!(
-                "{} output columns · scroll horizontally to inspect all columns",
-                headers.len()
-            )))
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(div().text_size(px(11.)).text_color(muted).child(hint_text))
+                    .when(page_count > 1, |bar| {
+                        bar.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("join-preview-cols-prev")
+                                        .label("‹ Prev cols")
+                                        .ghost()
+                                        .xsmall()
+                                        .disabled(page == 0)
+                                        .on_click(move |_, _, cx| {
+                                            state_prev.update(cx, |s, cx| {
+                                                s.preview_col_page =
+                                                    s.preview_col_page.saturating_sub(1);
+                                                s.preview_table_scroll
+                                                    .set_offset(point(px(0.), px(0.)));
+                                                cx.notify();
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Button::new("join-preview-cols-next")
+                                        .label("Next cols ›")
+                                        .ghost()
+                                        .xsmall()
+                                        .disabled(page + 1 >= page_count)
+                                        .on_click(move |_, _, cx| {
+                                            state_next.update(cx, |s, cx| {
+                                                s.preview_col_page =
+                                                    (s.preview_col_page + 1).min(page_count - 1);
+                                                s.preview_table_scroll
+                                                    .set_offset(point(px(0.), px(0.)));
+                                                cx.notify();
+                                            });
+                                        }),
+                                ),
+                        )
+                    }),
+            )
         })
         .child(
             div()
                 .id(scroll_id)
                 .role(Role::List)
                 .aria_label("Joined sample rows")
+                .test_support()
                 .w_full()
                 .min_w_0()
                 .max_h(px(176.))
                 .overflow_scroll()
+                .track_scroll(&table_scroll)
                 .border_1()
                 .border_color(border_col)
                 .rounded(px(4.))
@@ -1628,7 +1692,11 @@ fn render_join_preview_table(
         )
 }
 
-fn render_join_analysis_preview(preview: JoinAnalysisPreview, cx: &App) -> impl IntoElement {
+fn render_join_analysis_preview(
+    preview: JoinAnalysisPreview,
+    dialog_state: Entity<JoinDialogState>,
+    cx: &App,
+) -> impl IntoElement {
     let border_col = cx.theme().border;
     let warn_col = cx.theme().warning;
     let warn_fg = cx.theme().warning_foreground;
@@ -1666,6 +1734,7 @@ fn render_join_analysis_preview(preview: JoinAnalysisPreview, cx: &App) -> impl 
         .id("join-plan-summary")
         .role(Role::Region)
         .aria_label("Join match summary and preview")
+        .test_support()
         .flex()
         .flex_col()
         .gap_2()
@@ -1695,6 +1764,8 @@ fn render_join_analysis_preview(preview: JoinAnalysisPreview, cx: &App) -> impl 
                     row.child(
                         div()
                             .id("join-zero-match-badge")
+                            .aria_label("Zero matches")
+                            .test_support()
                             .px_2()
                             .py_0p5()
                             .rounded(px(4.))
@@ -1711,6 +1782,8 @@ fn render_join_analysis_preview(preview: JoinAnalysisPreview, cx: &App) -> impl 
                 div()
                     .id("join-zero-match-banner")
                     .role(Role::Alert)
+                    .aria_label(explanation.clone())
+                    .test_support()
                     .p_2()
                     .rounded(px(4.))
                     .border_1()
@@ -1766,10 +1839,12 @@ fn render_join_analysis_preview(preview: JoinAnalysisPreview, cx: &App) -> impl 
                                     format!(", {extra_line}")
                                 }
                             );
+                            let pct_label = side.match_rate.percentage.clone();
                             div()
                                 .id(("join-side-summary", side_ix))
                                 .role(Role::ListItem)
                                 .aria_label(a11y_label)
+                                .test_support()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
@@ -1802,6 +1877,8 @@ fn render_join_analysis_preview(preview: JoinAnalysisPreview, cx: &App) -> impl 
                                         .child(
                                             div()
                                                 .id(("join-side-rate", side_ix))
+                                                .aria_label(pct_label)
+                                                .test_support()
                                                 .flex_shrink_0()
                                                 .text_size(px(12.))
                                                 .font_weight(FontWeight::BOLD)
@@ -1847,14 +1924,21 @@ fn render_join_analysis_preview(preview: JoinAnalysisPreview, cx: &App) -> impl 
                     &preview.output_headers,
                     &preview.sample_rows,
                     "No output rows to preview.",
+                    dialog_state,
                     cx,
                 )),
         )
 }
 
-fn render_join_early_preview(preview: JoinEarlyPreview, cx: &App) -> impl IntoElement {
+fn render_join_early_preview(
+    preview: JoinEarlyPreview,
+    dialog_state: Entity<JoinDialogState>,
+    cx: &App,
+) -> impl IntoElement {
     let empty_msg = if preview.main_sample_count == 0 && preview.additional_sample_count == 0 {
         "No sample rows available yet. Click Preview to run full join analysis."
+    } else if preview.skipped_clipped_keys {
+        "Sample keys exceed early-preview length — click Preview to analyze all rows."
     } else {
         "No matching rows in the first sample rows — click Preview to analyze all rows."
     };
@@ -1862,6 +1946,7 @@ fn render_join_early_preview(preview: JoinEarlyPreview, cx: &App) -> impl IntoEl
         .id("join-early-preview")
         .role(Role::Region)
         .aria_label("Join early preview")
+        .test_support()
         .flex()
         .flex_col()
         .gap_1p5()
@@ -1881,6 +1966,7 @@ fn render_join_early_preview(preview: JoinEarlyPreview, cx: &App) -> impl IntoEl
             &preview.output_headers,
             &preview.sample_rows,
             empty_msg,
+            dialog_state,
             cx,
         ))
 }
@@ -1903,6 +1989,8 @@ pub fn open_join_dialog(
         );
         let mut state = JoinDialogState {
             sides: Default::default(),
+            preview_col_page: 0,
+            preview_table_scroll: ScrollHandle::new(),
             _observer: observer,
         };
         state.sync_columns(&controller, window, cx);
@@ -2010,6 +2098,7 @@ pub fn open_join_dialog(
 
                 let body = div()
                     .id("join-dialog-scroll")
+                    .test_support()
                     .flex()
                     .flex_col()
                     .gap_2p5()
@@ -2387,10 +2476,10 @@ pub fn open_join_dialog(
                         )
                     })
                     .when_some(analysis_preview, |el, preview| {
-                        el.child(render_join_analysis_preview(preview, cx))
+                        el.child(render_join_analysis_preview(preview, state.clone(), cx))
                     })
                     .when_some(early_preview, |el, preview| {
-                        el.child(render_join_early_preview(preview, cx))
+                        el.child(render_join_early_preview(preview, state.clone(), cx))
                     })
                     .when(needs_expansion, |el| {
                         let c_exp = c_body.clone();
@@ -2433,6 +2522,8 @@ pub fn open_join_dialog(
                             div()
                                 .id("join-result")
                                 .role(Role::Status)
+                                .aria_label(text.clone())
+                                .test_support()
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(text),
@@ -2443,6 +2534,8 @@ pub fn open_join_dialog(
                             div()
                                 .id("join-message")
                                 .role(Role::Alert)
+                                .aria_label(msg.clone())
+                                .test_support()
                                 .text_size(px(12.))
                                 .text_color(cx.theme().danger)
                                 .child(msg),

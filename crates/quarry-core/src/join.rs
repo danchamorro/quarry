@@ -206,6 +206,15 @@ impl Default for JoinFormat {
 #[derive(Clone, Debug)]
 pub struct JoinSourceVersion(SourceStamp);
 
+/// One bounded field value captured during header discovery for early pre-analysis preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinSampleCell {
+    /// Bounded display text, or `None` when omitted because the sample byte budget was exhausted.
+    pub display: Option<String>,
+    /// `true` iff `display` equals the complete, unclipped UTF-8 field value.
+    pub complete: bool,
+}
+
 /// Bounded labels and initial sample rows for key picking and early pre-analysis preview.
 pub struct JoinHeader {
     pub delimiter: u8,
@@ -214,7 +223,7 @@ pub struct JoinHeader {
     pub columns: Vec<String>,
     /// Up to 5 bounded initial data rows (clipped per cell and capped in total bytes) for
     /// early pre-analysis preview (output columns + sample rows only; no provisional rates).
-    pub sample_rows: Vec<Vec<String>>,
+    pub sample_rows: Vec<Vec<JoinSampleCell>>,
     pub source_version: JoinSourceVersion,
 }
 
@@ -347,10 +356,10 @@ fn header_info_using(
         // Best-effort bounded sample rows for early pre-analysis preview. Malformed or oversized
         // data rows stop sample collection without failing header discovery (full analysis reports
         // data-row errors explicitly).
-        let mut sample_rows: Vec<Vec<String>> = Vec::new();
+        let mut sample_rows: Vec<Vec<JoinSampleCell>> = Vec::new();
         let mut sample_budget = EARLY_PREVIEW_TOTAL_BYTES;
         let push_sample_fields = |row_fields: &[Cow<'_, [u8]>],
-                                  out: &mut Vec<Vec<String>>,
+                                  out: &mut Vec<Vec<JoinSampleCell>>,
                                   budget: &mut usize|
          -> bool {
             let mut clipped = Vec::with_capacity(row_fields.len());
@@ -358,10 +367,28 @@ fn header_info_using(
                 let Ok(text) = std::str::from_utf8(field) else {
                     return false;
                 };
-                let limit = EARLY_PREVIEW_CELL_BYTES.min(*budget);
-                let cell = clip_label(text, limit);
-                *budget = budget.saturating_sub(cell.len());
-                clipped.push(cell);
+                if text.is_empty() {
+                    clipped.push(JoinSampleCell {
+                        display: Some(String::new()),
+                        complete: true,
+                    });
+                } else {
+                    let limit = EARLY_PREVIEW_CELL_BYTES.min(*budget);
+                    let cell = clip_label(text, limit);
+                    if cell.is_empty() {
+                        clipped.push(JoinSampleCell {
+                            display: None,
+                            complete: false,
+                        });
+                    } else {
+                        let complete = cell.len() == text.len();
+                        *budget = budget.saturating_sub(cell.len());
+                        clipped.push(JoinSampleCell {
+                            display: Some(cell),
+                            complete,
+                        });
+                    }
+                }
             }
             out.push(clipped);
             true
@@ -376,10 +403,15 @@ fn header_info_using(
         {
             let mut sample_buf = bytes;
             let mut sample_ends: Vec<u64> = Vec::with_capacity(extra_wanted);
+            let mut scan_ceiling = end.saturating_add(EARLY_PREVIEW_SCAN_LIMIT);
+            if encoding.is_utf16() {
+                scan_ceiling &= !1;
+            }
+            let buffered_scan_end = sample_buf.len().min(scan_ceiling);
             let mut scan_ok = true;
-            if end < sample_buf.len() {
+            if end < buffered_scan_end {
                 scan_ok = scanner
-                    .scan_chunk(&sample_buf[end..], end as u64, |rec_end| {
+                    .scan_chunk(&sample_buf[end..buffered_scan_end], end as u64, |rec_end| {
                         if sample_ends.len() < extra_wanted {
                             sample_ends.push(rec_end);
                         }
@@ -387,18 +419,21 @@ fn header_info_using(
                     .is_ok();
             }
             let file_size = stamp.file_size();
-            let scan_limit = EARLY_PREVIEW_SCAN_LIMIT.max(sample_buf.len());
-            if scan_ok && sample_ends.len() < extra_wanted && sample_buf.len() < scan_limit {
-                let mut chunk =
-                    vec![0_u8; encoding.chunk_size(crate::DEFAULT_READ_CHUNK.min(scan_limit))];
+            if scan_ok && sample_ends.len() < extra_wanted && sample_buf.len() < scan_ceiling {
+                let mut chunk = vec![
+                    0_u8;
+                    encoding.chunk_size(
+                        crate::DEFAULT_READ_CHUNK.min(EARLY_PREVIEW_SCAN_LIMIT)
+                    )
+                ];
                 while sample_ends.len() < extra_wanted
-                    && sample_buf.len() < scan_limit
+                    && sample_buf.len() < scan_ceiling
                     && (sample_buf.len() as u64) < file_size
                 {
                     if state.is_cancelled() {
                         break;
                     }
-                    let mut allowed = (scan_limit - sample_buf.len()).min(chunk.len());
+                    let mut allowed = (scan_ceiling - sample_buf.len()).min(chunk.len());
                     if encoding.is_utf16() {
                         allowed &= !1;
                     }
@@ -432,6 +467,7 @@ fn header_info_using(
             if scan_ok
                 && sample_ends.len() < extra_wanted
                 && (sample_buf.len() as u64) == file_size
+                && sample_buf.len() <= scan_ceiling
                 && end < sample_buf.len()
             {
                 let _ = scanner.finish(sample_buf.len() as u64, |rec_end| {
@@ -3492,13 +3528,26 @@ fn preview_row(
         0,
         config,
     )?;
+    let per_col = if parsed.len() <= 20 {
+        256
+    } else {
+        (limit / parsed.len()).clamp(16, 256)
+    };
     let mut remaining = limit;
-    let mut output = vec![];
-    for field in parsed.into_iter().take(20) {
+    let mut output = Vec::with_capacity(parsed.len());
+    for field in parsed {
         let text = std::str::from_utf8(&field).expect("validated text");
-        let mut end = text.len().min(remaining.min(256));
+        if text.is_empty() {
+            output.push(String::new());
+            continue;
+        }
+        let mut end = text.len().min(remaining.min(per_col));
         while !text.is_char_boundary(end) {
             end -= 1;
+        }
+        if end == 0 {
+            // Byte budget exhausted: stop rather than misrepresenting populated columns as empty.
+            break;
         }
         let value = text[..end].to_string();
         remaining = remaining.saturating_sub(value.len());
@@ -5634,6 +5683,113 @@ mod tests {
                 .wait()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn header_early_sampling_enforces_256kib_budget_and_reads_past_1mib_header() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Boundary 1: short header followed by a 700 KiB data row in a single 1 MiB read chunk.
+        // The 256 KiB scan budget after the first record must prevent scanning or emitting a
+        // truncated record from the 700 KiB row.
+        let huge_row_path = dir.path().join("huge_row.csv");
+        let mut huge = b"id,payload\n".to_vec();
+        huge.extend_from_slice(b"1,");
+        huge.extend(std::iter::repeat_n(b'x', 700 * 1024));
+        huge.push(b'\n');
+        fs::write(&huge_row_path, &huge).unwrap();
+        let huge_header = read_join_header(huge_row_path)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .unwrap();
+        assert_eq!(huge_header.columns, vec!["id", "payload"]);
+        assert!(
+            huge_header.sample_rows.is_empty(),
+            "700 KiB row exceeds 256 KiB scan budget after header and must not be sampled"
+        );
+
+        // Boundary 2: header ending exactly at the 1 MiB chunk boundary, followed by tiny rows.
+        // The 256 KiB budget starts after row 0, so the tiny rows after 1 MiB must still be read.
+        let boundary_path = dir.path().join("boundary_1mib.csv");
+        let mut boundary = Vec::with_capacity(crate::DEFAULT_READ_CHUNK + 64);
+        boundary.extend_from_slice(b"id,");
+        let pad_len = crate::DEFAULT_READ_CHUNK - boundary.len() - 1;
+        boundary.extend(std::iter::repeat_n(b'h', pad_len));
+        boundary.push(b'\n');
+        assert_eq!(boundary.len(), crate::DEFAULT_READ_CHUNK);
+        boundary.extend_from_slice(b"42,ok\n43,\n");
+        fs::write(&boundary_path, &boundary).unwrap();
+        let boundary_header = read_join_header(boundary_path)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .unwrap();
+        assert_eq!(boundary_header.columns.len(), 2);
+        assert_eq!(boundary_header.sample_rows.len(), 2);
+        assert_eq!(
+            boundary_header.sample_rows[0],
+            vec![
+                JoinSampleCell {
+                    display: Some("42".into()),
+                    complete: true,
+                },
+                JoinSampleCell {
+                    display: Some("ok".into()),
+                    complete: true,
+                },
+            ]
+        );
+        assert_eq!(
+            boundary_header.sample_rows[1],
+            vec![
+                JoinSampleCell {
+                    display: Some("43".into()),
+                    complete: true,
+                },
+                JoinSampleCell {
+                    display: Some(String::new()),
+                    complete: true,
+                },
+            ]
+        );
+
+        // Boundary 3: keys clipped past EARLY_PREVIEW_CELL_BYTES are marked incomplete.
+        let long_key_path = dir.path().join("long_key.csv");
+        let long_id = format!("{}1", "k".repeat(EARLY_PREVIEW_CELL_BYTES));
+        fs::write(&long_key_path, format!("id,val\n{long_id},short\n")).unwrap();
+        let long_header = read_join_header(long_key_path)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .unwrap();
+        assert_eq!(long_header.sample_rows.len(), 1);
+        assert!(!long_header.sample_rows[0][0].complete);
+        assert_eq!(
+            long_header.sample_rows[0][0]
+                .display
+                .as_deref()
+                .map(str::len),
+            Some(EARLY_PREVIEW_CELL_BYTES)
+        );
+        assert!(long_header.sample_rows[0][1].complete);
+    }
+
+    #[test]
+    fn preview_row_preserves_columns_beyond_20_and_omits_past_byte_budget() {
+        let mut fields_vec: Vec<String> = (1..=25).map(|i| format!("v{i}")).collect();
+        fields_vec[21] = String::new(); // column 22 genuinely empty; column 21 is "v21"
+        let record = fields_vec.join(",");
+        let full = preview_row(record.as_bytes(), b',', 4096, JoinConfig::default()).unwrap();
+        assert_eq!(full.len(), 25);
+        assert_eq!(full[20], "v21");
+        assert_eq!(full[21], "");
+        assert_eq!(full[24], "v25");
+
+        // Tight byte budget stops pushing rather than replacing populated columns with "".
+        let tight = preview_row(record.as_bytes(), b',', 20, JoinConfig::default()).unwrap();
+        assert!(tight.len() < 25);
+        assert!(tight.iter().all(|v| !v.is_empty()));
     }
     #[cfg(unix)]
     #[test]

@@ -80,7 +80,7 @@ pub use updates::{
 };
 pub use workflows::{
     CombineWorkflow, InspectWorkflow, JoinAnalysisPreview, JoinEarlyPreview, JoinMatchRate,
-    JoinOutputColumnDraft, JoinSideMatchSummary, JoinSideSource, JoinWorkflow,
+    JoinOutputColumnDraft, JoinPreviewCell, JoinSideMatchSummary, JoinSideSource, JoinWorkflow,
     format_join_match_rate, format_join_zero_match_explanation,
 };
 
