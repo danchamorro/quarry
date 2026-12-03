@@ -10358,8 +10358,10 @@ fn zstd_compressed_lifecycle_checksum_notice_and_storage_preference(cx: &mut Tes
 
     let csv = b"id,city,temp\n1,Quito,18.5\n2,Lima,22.0\n3,Bogota,15.2\n";
     let zst_nock = dir.path().join("weather_nock.csv.zst");
+    let zst_nock_2 = dir.path().join("weather_nock_2.csv.zst");
     let zst_ck = dir.path().join("weather_ck.csv.zst");
     std::fs::write(&zst_nock, encode_test_zstd(csv, false)).unwrap();
+    std::fs::write(&zst_nock_2, encode_test_zstd(csv, false)).unwrap();
     std::fs::write(&zst_ck, encode_test_zstd(csv, true)).unwrap();
 
     let controller = cx.update(|cx| {
@@ -10478,12 +10480,12 @@ fn zstd_compressed_lifecycle_checksum_notice_and_storage_preference(cx: &mut Tes
     assert_eq!(reloaded.require_zstd_checksum, Some(true));
     assert!(reloaded.require_zstd_checksum());
 
-    // Opening checksum-free .csv.zst must now fail with a checksum error.
+    // Opening a fresh checksum-free .csv.zst must now fail with a checksum error.
     cx.update(|cx| {
         let outcome = controller.update(cx, |c, cx| {
             c.open_paths(
                 win_id,
-                vec![zst_nock.clone()],
+                vec![zst_nock_2.clone()],
                 OpenOptions {
                     header_mode: HeaderMode::FirstRow,
                     ..OpenOptions::default()
