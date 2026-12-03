@@ -13,6 +13,7 @@ GitHub pull requests.
 
 ### Added
 
+- Added `site/` static Cloudflare Pages files (`index.html`, social preview card, favicon, `robots.txt`, and `_headers`) for `https://quarrycsv.com`, serving Open Graph and X `summary_large_image` cards directly while redirecting browser visitors to GitHub, and ignored local `.wrangler/` cache directories in `.gitignore`. (#276)
 - Added read-only Zstandard (`.csv.zst`, `.tsv.zst`, `.zstd`) support in Quarry desktop and CLI with instant preview, full-file decompression into managed temporary storage, and **Save As…** export, while rejecting tar archives (`.tar.zst`, `.tzst`), legacy or dictionary frames, and oversized windows above 128 MiB. (#275)
 - Added status-bar integrity disclosure (`Integrity: structural only (no checksum)`) for checksum-free Zstandard files, an opt-in **Require Zstandard (.zst) content checksums when opening** toggle in **File → Temporary Storage…**, and `--require-checksum` across compressed-capable `quarry` CLI subcommands. (#275)
 
