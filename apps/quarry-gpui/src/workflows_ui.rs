@@ -6,17 +6,19 @@
 //! - About Quarry
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use crate::operations::DialogAnchor;
 use gpui_kit::component::{
     ActiveTheme, Disableable, IndexPath, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
 use gpui_kit::{prelude::*, *};
-use quarry_core::{Encoding, HeaderMode, JoinMode, JoinSource};
+use quarry_core::{CombineSchemaMode, Encoding, HeaderMatchMode, HeaderMode, JoinMode, JoinSource};
 use quarry_workbench::{
     ADAPTIVE_MEMORY_BUDGET_BYTES, DelimiterMode, JoinSideSource, MAX_CONFIGURABLE_AUTO_DISABLE_MB,
     ThemeAppearance, ThemePreference, WindowId, format_bytes, format_decimal_mb,
@@ -138,10 +140,50 @@ fn encoding_to_index(encoding: Option<Encoding>) -> usize {
 // 1. Combine Files Dialog
 // =============================================================================
 
+const COMBINE_SCHEMA_LABELS: [&str; 2] = ["Strict (exact schema)", "Align by header (union)"];
+const COMBINE_HEADER_MATCH_LABELS: [&str; 2] = ["Exact header match", "Trim & ignore case"];
+const COMBINE_DEPTH_VALUES: [usize; 6] = [0, 1, 2, 4, 8, 16];
+const COMBINE_DEPTH_LABELS: [&str; 6] = [
+    "Current folder (0)",
+    "1 subfolder",
+    "2 subfolders",
+    "4 subfolders",
+    "8 subfolders",
+    "Max (16 subfolders)",
+];
+const MAX_VISIBLE_COMBINE_PATHS: usize = 200;
+
+fn combine_depth_to_index(depth: usize) -> usize {
+    COMBINE_DEPTH_VALUES
+        .iter()
+        .position(|&d| d == depth)
+        .unwrap_or(0)
+}
+
+fn combine_depth_from_index(idx: usize) -> usize {
+    *COMBINE_DEPTH_VALUES.get(idx).unwrap_or(&0)
+}
+
+fn format_delimiter_badge(delimiter: u8) -> String {
+    match delimiter {
+        b',' => "comma (,)".to_owned(),
+        b'\t' => "tab (\\t)".to_owned(),
+        b'|' => "pipe (|)".to_owned(),
+        b';' => "semicolon (;)".to_owned(),
+        other => format!("0x{other:02x}"),
+    }
+}
+
 struct CombineDialogState {
     controller: Entity<WorkbenchController>,
     delimiter: Entity<ChoiceState>,
     encoding: Entity<ChoiceState>,
+    schema_mode: Entity<ChoiceState>,
+    header_match: Entity<ChoiceState>,
+    folder_depth: Entity<ChoiceState>,
+    glob_input: Entity<InputState>,
+    source_col_input: Entity<InputState>,
+    file_page: Entity<usize>,
     _subs: Vec<Subscription>,
 }
 
@@ -152,23 +194,75 @@ pub fn open_combine_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (init_delim, init_enc) = {
+    let (
+        init_delim,
+        init_enc,
+        init_schema,
+        init_header_match,
+        init_depth,
+        init_glob,
+        init_source_col,
+    ) = {
         let c = controller.read(cx);
         let wf = c.combine();
         (
             delimiter_to_index(wf.delimiter),
             encoding_to_index(wf.encoding),
+            usize::from(wf.schema_mode == CombineSchemaMode::AlignByHeader),
+            usize::from(wf.header_match == HeaderMatchMode::Normalized),
+            combine_depth_to_index(wf.folder_max_depth),
+            wf.folder_glob.clone(),
+            wf.source_file_column_name.clone(),
         )
     };
     let delimiter = make_select(DELIMITER_LABELS.map(str::to_owned), init_delim, window, cx);
     let encoding = make_select(ENCODING_LABELS.map(str::to_owned), init_enc, window, cx);
+    let schema_mode = make_select(
+        COMBINE_SCHEMA_LABELS.map(str::to_owned),
+        init_schema,
+        window,
+        cx,
+    );
+    let header_match = make_select(
+        COMBINE_HEADER_MATCH_LABELS.map(str::to_owned),
+        init_header_match,
+        window,
+        cx,
+    );
+    let folder_depth = make_select(
+        COMBINE_DEPTH_LABELS.map(str::to_owned),
+        init_depth,
+        window,
+        cx,
+    );
+    let glob_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("*.csv")
+            .default_value(init_glob)
+    });
+    let source_col_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("_source_file")
+            .default_value(init_source_col)
+    });
+    let file_page = cx.new(|_| 0_usize);
+
     let state = cx.new(|cx| {
         let c1 = controller.clone();
         let c2 = controller.clone();
+        let c3 = controller.clone();
+        let c4 = controller.clone();
+        let c5 = controller.clone();
+        let c6 = controller.clone();
+        let c7 = controller.clone();
         let delim_for_enc = delimiter.clone();
         let enc_for_delim = encoding.clone();
+        let depth_for_glob = folder_depth.clone();
+        let glob_for_depth = glob_input.clone();
+
         let subs = vec![
             cx.observe(&controller, |_, _, cx| cx.notify()),
+            cx.observe(&file_page, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &delimiter,
                 window,
@@ -192,20 +286,88 @@ pub fn open_combine_dialog(
                     c2.update(cx, |c, cx| c.combine_set_options(d, hdr, e, cx));
                 },
             ),
+            cx.subscribe_in(
+                &schema_mode,
+                window,
+                move |_, sel, _: &SelectEvent<SearchableVec<Choice>>, _, cx| {
+                    let mode = match *sel.read(cx).selected_value().unwrap_or(&0) {
+                        1 => CombineSchemaMode::AlignByHeader,
+                        _ => CombineSchemaMode::Strict,
+                    };
+                    c3.update(cx, |c, cx| c.combine_set_schema_mode(mode, cx));
+                },
+            ),
+            cx.subscribe_in(
+                &header_match,
+                window,
+                move |_, sel, _: &SelectEvent<SearchableVec<Choice>>, _, cx| {
+                    let mode = match *sel.read(cx).selected_value().unwrap_or(&0) {
+                        1 => HeaderMatchMode::Normalized,
+                        _ => HeaderMatchMode::Exact,
+                    };
+                    c4.update(cx, |c, cx| c.combine_set_header_match(mode, cx));
+                },
+            ),
+            cx.subscribe_in(
+                &folder_depth,
+                window,
+                move |_, sel, _: &SelectEvent<SearchableVec<Choice>>, _, cx| {
+                    let depth =
+                        combine_depth_from_index(*sel.read(cx).selected_value().unwrap_or(&0));
+                    let glob = glob_for_depth.read(cx).value().to_string();
+                    c5.update(cx, |c, cx| c.combine_set_folder_query(glob, depth, cx));
+                },
+            ),
+            cx.subscribe_in(
+                &glob_input,
+                window,
+                move |_, input, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let glob = input.read(cx).value().to_string();
+                        let depth = combine_depth_from_index(
+                            *depth_for_glob.read(cx).selected_value().unwrap_or(&0),
+                        );
+                        c6.update(cx, |c, cx| c.combine_set_folder_query(glob, depth, cx));
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &source_col_input,
+                window,
+                move |_, input, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let name = input.read(cx).value().to_string();
+                        let enabled = c7.read(cx).combine().include_source_file;
+                        c7.update(cx, |c, cx| {
+                            c.combine_set_source_file_column(enabled, name, cx);
+                        });
+                    }
+                },
+            ),
         ];
         CombineDialogState {
             controller: controller.clone(),
             delimiter: delimiter.clone(),
             encoding: encoding.clone(),
+            schema_mode: schema_mode.clone(),
+            header_match: header_match.clone(),
+            folder_depth: folder_depth.clone(),
+            glob_input: glob_input.clone(),
+            source_col_input: source_col_input.clone(),
+            file_page: file_page.clone(),
             _subs: subs,
         }
     });
 
     let open_output_cb = std::rc::Rc::new(on_open_output);
     let on_closed = std::rc::Rc::new(on_closed);
+    let dialog_open = Arc::new(AtomicBool::new(true));
     let anchor = DialogAnchor::new(cx);
     window.open_dialog(cx, move |dialog, _, cx| {
         let on_closed = on_closed.clone();
+        let dialog_open_body = dialog_open.clone();
+        let dialog_open_dest = dialog_open.clone();
+        let dialog_open_close = dialog_open.clone();
         let state_body = state.clone();
         let controller_footer = controller.clone();
         let open_output = open_output_cb.clone();
@@ -226,7 +388,7 @@ pub fn open_combine_dialog(
 
         dialog
             .title("Combine Files")
-            .w(px(620.))
+            .w(px(700.))
             .overlay_closable(false)
             .close_button(true)
             .keyboard(true)
@@ -236,15 +398,30 @@ pub fn open_combine_dialog(
                 let wf = ctrl.read(cx).combine();
                 let paths = wf.paths.clone();
                 let has_header = wf.has_header;
+                let schema_is_align = wf.schema_mode == CombineSchemaMode::AlignByHeader;
+                let include_source_file = wf.include_source_file;
+                let frozen_expansion = wf.frozen_expansion.clone();
+                let folder_root = frozen_expansion.as_ref().map(|g| g.root.clone());
+                let problem_index = wf.problem_index;
+                let expansion_report = wf.expansion_report.clone();
+                let plan_drift = wf.plan.as_ref().map(|p| p.drift.clone());
+                let plan_columns = wf.plan.as_ref().map(|p| p.columns);
+                let plan_output_delim = wf.plan.as_ref().map(|p| p.delimiter);
                 let busy = wf.busy();
                 let message = wf.message.clone();
                 let plan_summary = wf.plan.as_ref().map(|p| {
+                    let mode_tag = if p.drift.reserialized {
+                        "re-serialized"
+                    } else {
+                        "byte-preserving"
+                    };
                     format!(
-                        "{} files · {} columns · {} data rows · ~{} output",
+                        "{} files · {} columns · {} data rows · ~{} output ({})",
                         p.inputs.len(),
                         p.columns,
                         p.data_rows,
-                        format_bytes(p.output_bytes)
+                        format_bytes(p.output_bytes),
+                        mode_tag,
                     )
                 });
                 let dest_summary = wf.destination.as_ref().map(|d| {
@@ -255,24 +432,27 @@ pub fn open_combine_dialog(
                         .unwrap_or_else(|| " (checking disk space…)".into());
                     format!("Output: {}{}", d.display(), space_note)
                 });
-                let progress_text = wf
-                    .check_progress()
-                    .map(|p| {
-                        format!(
-                            "Checking file {} of {}…",
-                            (p.file_index + 1).min(p.files.max(1)),
-                            p.files
-                        )
-                    })
-                    .or_else(|| {
-                        wf.write_progress().map(|p| {
+                let progress_text = if wf.is_expanding() {
+                    Some("Expanding folder…".to_owned())
+                } else {
+                    wf.check_progress()
+                        .map(|p| {
                             format!(
-                                "Combining file {} of {}…",
+                                "Checking file {} of {}…",
                                 (p.file_index + 1).min(p.files.max(1)),
                                 p.files
                             )
                         })
-                    });
+                        .or_else(|| {
+                            wf.write_progress().map(|p| {
+                                format!(
+                                    "Combining file {} of {}…",
+                                    (p.file_index + 1).min(p.files.max(1)),
+                                    p.files
+                                )
+                            })
+                        })
+                };
                 let result_text = wf.result.as_ref().map(|r| {
                     format!(
                         "Combined {} rows ({}) to {}",
@@ -283,59 +463,223 @@ pub fn open_combine_dialog(
                 });
 
                 let c_add = ctrl.clone();
+                let c_add_folder = ctrl.clone();
+                let c_sort = ctrl.clone();
+                let c_clear = ctrl.clone();
                 let c_hdr = ctrl.clone();
+                let c_src = ctrl.clone();
                 let delim_ent = st.delimiter.clone();
                 let enc_ent = st.encoding.clone();
+                let schema_ent = st.schema_mode.clone();
+                let header_match_ent = st.header_match.clone();
+                let depth_ent = st.folder_depth.clone();
+                let glob_ent = st.glob_input.clone();
+                let glob_for_folder = st.glob_input.clone();
+                let depth_for_folder = st.folder_depth.clone();
+                let src_input_ent = st.source_col_input.clone();
+                let src_input_for_chk = st.source_col_input.clone();
+                let file_page_ent = st.file_page.clone();
+
+                let total_pages = paths.len().div_ceil(MAX_VISIBLE_COMBINE_PATHS).max(1);
+                let current_page = (*file_page_ent.read(cx)).min(total_pages - 1);
+                let page_start = current_page * MAX_VISIBLE_COMBINE_PATHS;
+                let page_end = (page_start + MAX_VISIBLE_COMBINE_PATHS).min(paths.len());
+                let visible_paths = &paths[page_start..page_end];
+                let problem_page = problem_index
+                    .filter(|&idx| idx < paths.len())
+                    .map(|idx| idx / MAX_VISIBLE_COMBINE_PATHS)
+                    .filter(|&p| p != current_page);
+                let dialog_open_files = dialog_open_body.clone();
+                let dialog_open_folder = dialog_open_body.clone();
+                let can_clear = !paths.is_empty()
+                    || frozen_expansion.is_some()
+                    || expansion_report.is_some();
 
                 let body = div()
                     .id("combine-dialog-scroll")
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .max_h(px(380.))
+                    .max_h(px(460.))
                     .overflow_y_scroll()
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .justify_between()
+                            .flex_col()
                             .gap_2()
                             .child(
                                 div()
                                     .text_size(px(12.))
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(
-                                        "Select 2 or more files with matching headers and columns.",
-                                    ),
+                                    .child(if schema_is_align {
+                                        "Align by header combines files with drifted columns or delimiters into union order."
+                                    } else {
+                                        "Strict mode preserves raw bytes across matching headers and columns."
+                                    }),
                             )
                             .child(
-                                Button::new("combine-add-files")
-                                    .label("+ Add Files…")
-                                    .small()
-                                    .disabled(busy)
-                                    .on_click(move |_, _, cx| {
-                                        let sel = cx.prompt_for_paths(PathPromptOptions {
-                                            files: true,
-                                            directories: false,
-                                            multiple: true,
-                                            prompt: Some("Select files to combine".into()),
-                                        });
-                                        let c_add = c_add.clone();
-                                        cx.spawn(async move |cx| {
-                                            if let Ok(Ok(Some(chosen))) = sel.await {
-                                                cx.update(|cx| {
-                                                    c_add.update(cx, |c, cx| {
-                                                        c.combine_add_paths(chosen, cx);
-                                                    });
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("combine-add-files")
+                                            .label("+ Add Files…")
+                                            .small()
+                                            .disabled(busy)
+                                            .on_click(move |_, _, cx| {
+                                                let sel = cx.prompt_for_paths(PathPromptOptions {
+                                                    files: true,
+                                                    directories: false,
+                                                    multiple: true,
+                                                    prompt: Some("Select files to combine".into()),
                                                 });
-                                            }
-                                        })
-                                        .detach();
-                                    }),
+                                                let c_add = c_add.clone();
+                                                let dialog_open_files = dialog_open_files.clone();
+                                                cx.spawn(async move |cx| {
+                                                    if let Ok(Ok(Some(chosen))) = sel.await
+                                                        && dialog_open_files
+                                                            .load(AtomicOrdering::Acquire)
+                                                    {
+                                                        cx.update(|cx| {
+                                                            c_add.update(cx, |c, cx| {
+                                                                c.combine_add_paths(chosen, cx);
+                                                            });
+                                                        });
+                                                    }
+                                                })
+                                                .detach();
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("combine-add-folder")
+                                            .label("+ Add Folder…")
+                                            .small()
+                                            .disabled(busy)
+                                            .on_click(move |_, _, cx| {
+                                                let glob = glob_for_folder.read(cx).value().to_string();
+                                                let depth = combine_depth_from_index(
+                                                    *depth_for_folder
+                                                        .read(cx)
+                                                        .selected_value()
+                                                        .unwrap_or(&0),
+                                                );
+                                                let sel = cx.prompt_for_paths(PathPromptOptions {
+                                                    files: false,
+                                                    directories: true,
+                                                    multiple: false,
+                                                    prompt: Some(
+                                                        "Select folder to expand for combining"
+                                                            .into(),
+                                                    ),
+                                                });
+                                                let c_add_folder = c_add_folder.clone();
+                                                let dialog_open_folder =
+                                                    dialog_open_folder.clone();
+                                                cx.spawn(async move |cx| {
+                                                    if let Ok(Ok(Some(chosen))) = sel.await
+                                                        && dialog_open_folder
+                                                            .load(AtomicOrdering::Acquire)
+                                                        && let Some(dir) = chosen.into_iter().next()
+                                                    {
+                                                        cx.update(|cx| {
+                                                            c_add_folder.update(cx, |c, cx| {
+                                                                c.combine_expand_folder(
+                                                                    dir, glob, depth, cx,
+                                                                );
+                                                            });
+                                                        });
+                                                    }
+                                                })
+                                                .detach();
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("combine-sort-natural")
+                                            .label("Sort Naturally")
+                                            .ghost()
+                                            .small()
+                                            .disabled(busy || paths.len() < 2)
+                                            .on_click(move |_, _, cx| {
+                                                c_sort.update(cx, |c, cx| {
+                                                    c.combine_sort_naturally(cx);
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("combine-clear-paths")
+                                            .label("Clear")
+                                            .ghost()
+                                            .small()
+                                            .disabled(busy || !can_clear)
+                                            .on_click(move |_, _, cx| {
+                                                c_clear.update(cx, |c, cx| {
+                                                    c.combine_clear_paths(cx);
+                                                });
+                                            }),
+                                    ),
                             ),
                     )
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Folder glob:"),
+                            )
+                            .child(
+                                div().w(px(140.)).child(
+                                    Input::new(&glob_ent)
+                                        .small()
+                                        .aria_label("Folder glob pattern")
+                                        .disabled(busy),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Recursion:"),
+                            )
+                            .child(
+                                div().w(px(165.)).child(
+                                    Select::new(&depth_ent)
+                                        .id("combine-depth-select")
+                                        .small()
+                                        .accessibility_label("Folder recursion depth")
+                                        .disabled(busy),
+                                ),
+                            )
+                            .when_some(frozen_expansion.clone(), |el, guard| {
+                                el.child(
+                                    div()
+                                        .flex_1()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!(
+                                            "Root: {} ({}, depth {})",
+                                            guard
+                                                .root
+                                                .file_name()
+                                                .unwrap_or(guard.root.as_os_str())
+                                                .to_string_lossy(),
+                                            guard.glob,
+                                            guard.max_depth
+                                        )),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("combine-file-list")
+                            .role(Role::List)
+                            .aria_label("Selected files to combine")
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -343,7 +687,9 @@ pub fn open_combine_dialog(
                             .border_color(cx.theme().border)
                             .rounded(px(4.))
                             .p_2()
-                            .min_h(px(72.))
+                            .min_h(px(68.))
+                            .max_h(px(150.))
+                            .overflow_y_scroll()
                             .when(paths.is_empty(), |list| {
                                 list.child(
                                     div()
@@ -352,26 +698,35 @@ pub fn open_combine_dialog(
                                         .child("No files added yet."),
                                 )
                             })
-                            .children(paths.iter().enumerate().map(|(ix, path)| {
+                            .children(visible_paths.iter().enumerate().map(|(offset, path)| {
+                                let ix = page_start + offset;
                                 let c_up = ctrl.clone();
                                 let c_dn = ctrl.clone();
                                 let c_rm = ctrl.clone();
                                 let total = paths.len();
-                                let label = format!(
-                                    "{}. {}",
-                                    ix + 1,
-                                    path.file_name()
-                                        .unwrap_or(path.as_os_str())
-                                        .to_string_lossy()
-                                );
+                                let display_name = folder_root
+                                    .as_deref()
+                                    .and_then(|root| path.strip_prefix(root).ok())
+                                    .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                                    .unwrap_or_else(|| {
+                                        path.file_name()
+                                            .unwrap_or(path.as_os_str())
+                                            .to_string_lossy()
+                                            .into_owned()
+                                    });
+                                let label = format!("{}. {}", ix + 1, display_name);
                                 div()
+                                    .id(("combine-file-row", ix))
+                                    .role(Role::ListItem)
+                                    .aria_label(label.clone())
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .child(div().flex_1().truncate().child(label))
+                                    .child(div().flex_1().truncate().text_size(px(12.)).child(label))
                                     .child(
                                         Button::new(("combine-up", ix))
                                             .label("↑")
+                                            .accessibility_label(format!("Move {display_name} up"))
                                             .ghost()
                                             .xsmall()
                                             .disabled(busy || ix == 0)
@@ -384,6 +739,9 @@ pub fn open_combine_dialog(
                                     .child(
                                         Button::new(("combine-dn", ix))
                                             .label("↓")
+                                            .accessibility_label(format!(
+                                                "Move {display_name} down"
+                                            ))
                                             .ghost()
                                             .xsmall()
                                             .disabled(busy || ix + 1 >= total)
@@ -396,6 +754,7 @@ pub fn open_combine_dialog(
                                     .child(
                                         Button::new(("combine-rm", ix))
                                             .label("×")
+                                            .accessibility_label(format!("Remove {display_name}"))
                                             .ghost()
                                             .xsmall()
                                             .disabled(busy)
@@ -405,7 +764,82 @@ pub fn open_combine_dialog(
                                                 });
                                             }),
                                     )
-                            })),
+                            }))
+                            .when(total_pages > 1, |list| {
+                                let page_prev = file_page_ent.clone();
+                                let page_next = file_page_ent.clone();
+                                let page_prob = file_page_ent.clone();
+                                list.child(
+                                    div()
+                                        .id("combine-file-list-pagination")
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .pt_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!(
+                                                    "Showing {}–{} of {} files (page {} of {})",
+                                                    page_start + 1,
+                                                    page_end,
+                                                    paths.len(),
+                                                    current_page + 1,
+                                                    total_pages
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .when_some(problem_page, |bar, target_page| {
+                                                    let page_prob = page_prob.clone();
+                                                    bar.child(
+                                                        Button::new("combine-page-problem")
+                                                            .label("Jump to Problem")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .on_click(move |_, _, cx| {
+                                                                page_prob.update(cx, |p, cx| {
+                                                                    *p = target_page;
+                                                                    cx.notify();
+                                                                });
+                                                            }),
+                                                    )
+                                                })
+                                                .child(
+                                                    Button::new("combine-page-prev")
+                                                        .label("Prev")
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .disabled(current_page == 0)
+                                                        .on_click(move |_, _, cx| {
+                                                            page_prev.update(cx, |p, cx| {
+                                                                *p = current_page.saturating_sub(1);
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                )
+                                                .child(
+                                                    Button::new("combine-page-next")
+                                                        .label("Next")
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .disabled(current_page + 1 >= total_pages)
+                                                        .on_click(move |_, _, cx| {
+                                                            page_next.update(cx, |p, cx| {
+                                                                *p = (current_page + 1)
+                                                                    .min(total_pages - 1);
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                ),
+                                        ),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -413,20 +847,34 @@ pub fn open_combine_dialog(
                             .items_center()
                             .gap_2()
                             .child(
-                                div()
-                                    .w(px(140.))
-                                    .child(Select::new(&delim_ent).small().disabled(busy)),
+                                div().w(px(210.)).child(
+                                    Select::new(&schema_ent)
+                                        .id("combine-schema-select")
+                                        .small()
+                                        .accessibility_label("Schema mode")
+                                        .disabled(busy),
+                                ),
                             )
-                            .child(
-                                div()
-                                    .w(px(150.))
-                                    .child(Select::new(&enc_ent).small().disabled(busy)),
-                            )
+                            .when(schema_is_align, |row| {
+                                row.child(
+                                    div().w(px(180.)).child(
+                                        Select::new(&header_match_ent)
+                                            .id("combine-header-match-select")
+                                            .small()
+                                            .accessibility_label("Header matching mode")
+                                            .disabled(busy),
+                                    ),
+                                )
+                            })
                             .child(
                                 Checkbox::new("combine-has-header")
-                                    .label("First row is header")
-                                    .checked(has_header)
-                                    .disabled(busy)
+                                    .label(if schema_is_align {
+                                        "First row is header (required)"
+                                    } else {
+                                        "First row is header"
+                                    })
+                                    .checked(has_header || schema_is_align)
+                                    .disabled(busy || schema_is_align)
                                     .on_click(move |checked, _, cx| {
                                         let d = c_hdr.read(cx).combine().delimiter;
                                         let e = c_hdr.read(cx).combine().encoding;
@@ -435,6 +883,144 @@ pub fn open_combine_dialog(
                                         });
                                     }),
                             ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div().w(px(140.)).child(
+                                    Select::new(&delim_ent)
+                                        .id("combine-delimiter-select")
+                                        .small()
+                                        .accessibility_label("Field delimiter")
+                                        .disabled(busy),
+                                ),
+                            )
+                            .child(
+                                div().w(px(145.)).child(
+                                    Select::new(&enc_ent)
+                                        .id("combine-encoding-select")
+                                        .small()
+                                        .accessibility_label("Character encoding")
+                                        .disabled(busy),
+                                ),
+                            )
+                            .child(
+                                Checkbox::new("combine-source-file-toggle")
+                                    .label("Add source column:")
+                                    .checked(include_source_file)
+                                    .disabled(busy)
+                                    .on_click(move |checked, _, cx| {
+                                        let name = src_input_for_chk.read(cx).value().to_string();
+                                        c_src.update(cx, |c, cx| {
+                                            c.combine_set_source_file_column(*checked, name, cx);
+                                        });
+                                    }),
+                            )
+                            .child(
+                                div().w(px(150.)).child(
+                                    Input::new(&src_input_ent)
+                                        .small()
+                                        .aria_label("Source file column name")
+                                        .disabled(busy || !include_source_file),
+                                ),
+                            ),
+                    )
+                    .when_some(
+                        expansion_report.filter(|r| r.total_exclusions > 0),
+                        |el, report| {
+                            let mut counts = Vec::new();
+                            if report.compressed_excluded > 0 {
+                                counts.push(format!("{} compressed", report.compressed_excluded));
+                            }
+                            if report.apple_double_skipped > 0 {
+                                counts.push(format!("{} AppleDouble", report.apple_double_skipped));
+                            }
+                            if report.dotfiles_skipped > 0 {
+                                counts.push(format!("{} dotfiles", report.dotfiles_skipped));
+                            }
+                            if report.symlink_dirs_skipped > 0 {
+                                counts.push(format!(
+                                    "{} symlink dirs",
+                                    report.symlink_dirs_skipped
+                                ));
+                            }
+                            let summary = if counts.is_empty() {
+                                format!(
+                                    "Excluded {} item(s) during folder expansion:",
+                                    report.total_exclusions
+                                )
+                            } else {
+                                format!(
+                                    "Excluded {} item(s) during folder expansion ({}):",
+                                    report.total_exclusions,
+                                    counts.join(", ")
+                                )
+                            };
+                            let extra_exclusions =
+                                report.total_exclusions.saturating_sub(report.exclusions.len());
+                            el.child(
+                                div()
+                                    .id("combine-exclusions-region")
+                                    .role(Role::Region)
+                                    .aria_label("Folder expansion exclusions")
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .rounded(px(4.))
+                                    .p_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(summary),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("combine-exclusions-list")
+                                            .role(Role::List)
+                                            .aria_label("Excluded entries")
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .max_h(px(90.))
+                                            .overflow_y_scroll()
+                                            .children(report.exclusions.iter().enumerate().map(
+                                                |(ix, item)| {
+                                                    let row_text = format!(
+                                                        "{} — {}",
+                                                        item.relative_path, item.detail
+                                                    );
+                                                    div()
+                                                        .id(("combine-exclusion-item", ix))
+                                                        .role(Role::ListItem)
+                                                        .aria_label(row_text.clone())
+                                                        .text_size(px(11.))
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(row_text)
+                                                },
+                                            ))
+                                            .when(extra_exclusions > 0, |list| {
+                                                let more = format!(
+                                                    "… and {extra_exclusions} more excluded entries"
+                                                );
+                                                list.child(
+                                                    div()
+                                                        .id("combine-exclusions-more")
+                                                        .role(Role::ListItem)
+                                                        .aria_label(more.clone())
+                                                        .text_size(px(11.))
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(more),
+                                                )
+                                            }),
+                                    ),
+                            )
+                        },
                     )
                     .when_some(progress_text, |el, text| {
                         el.child(
@@ -450,10 +1036,199 @@ pub fn open_combine_dialog(
                         el.child(
                             div()
                                 .id("combine-plan-summary")
+                                .role(Role::Status)
                                 .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
                                 .child(summary),
                         )
                     })
+                    .when_some(
+                        plan_drift.filter(|d| {
+                            schema_is_align
+                                || d.source_file_column.is_some()
+                                || d.files_with_drift > 0
+                        }),
+                        |el, drift| {
+                            let total_cols = plan_columns.unwrap_or_else(|| {
+                                drift.union_headers.len()
+                                    + usize::from(drift.source_file_column.is_some())
+                            });
+                            let schema_heading = if drift.union_headers.is_empty() {
+                                match drift.source_file_column.as_deref() {
+                                    Some(sc) => {
+                                        let data_cols = total_cols.saturating_sub(1);
+                                        format!(
+                                            "Schema report — {total_cols} output columns ({data_cols} headerless data columns + appended source column \"{sc}\")"
+                                        )
+                                    }
+                                    None => {
+                                        format!("Schema report — {total_cols} output columns")
+                                    }
+                                }
+                            } else {
+                                let mut all_cols = drift.union_headers.clone();
+                                if let Some(ref sc) = drift.source_file_column {
+                                    all_cols.push(sc.clone());
+                                }
+                                let cols_preview =
+                                    if all_cols.len() <= 12 && all_cols.len() >= total_cols {
+                                        all_cols.join(", ")
+                                    } else {
+                                        let shown = all_cols.len().min(12);
+                                        format!(
+                                            "{}, … (+{} more)",
+                                            all_cols[..shown].join(", "),
+                                            total_cols.saturating_sub(shown)
+                                        )
+                                    };
+                                format!(
+                                    "Schema report — {total_cols} output columns: {cols_preview}"
+                                )
+                            };
+                            let mut notes = Vec::new();
+                            if drift.mixed_delimiters {
+                                notes.push("Mixed delimiters will be re-serialized.".to_owned());
+                            }
+                            if drift.source_file_column.is_some()
+                                && drift.source_file_uses_relative_paths
+                            {
+                                notes.push(
+                                    "Source column uses relative paths due to duplicate filenames."
+                                        .to_owned(),
+                                );
+                            }
+                            if schema_is_align && drift.files_with_drift == 0 {
+                                notes.push("All files match the union header order.".to_owned());
+                            }
+                            let out_delim = plan_output_delim.unwrap_or(b',');
+
+                            el.child(
+                                div()
+                                    .id("combine-drift-region")
+                                    .role(Role::Region)
+                                    .aria_label("Combine schema drift report")
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .rounded(px(4.))
+                                    .p_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(schema_heading),
+                                    )
+                                    .children(notes.into_iter().map(|note| {
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(note)
+                                    }))
+                                    .when(!drift.entries.is_empty(), |box_el| {
+                                        box_el.child(
+                                            div()
+                                                .id("combine-drift-list")
+                                                .role(Role::List)
+                                                .aria_label("Schema drift by file")
+                                                .flex()
+                                                .flex_col()
+                                                .gap_0p5()
+                                                .max_h(px(120.))
+                                                .overflow_y_scroll()
+                                                .children(drift.entries.iter().enumerate().map(
+                                                    |(ix, entry)| {
+                                                        let mut parts = Vec::new();
+                                                        if !entry.added_columns.is_empty() {
+                                                            parts.push(format!(
+                                                                "added: {}",
+                                                                entry.added_columns.join(", ")
+                                                            ));
+                                                        }
+                                                        if !entry.missing_columns.is_empty() {
+                                                            parts.push(format!(
+                                                                "missing: {}",
+                                                                entry.missing_columns.join(", ")
+                                                            ));
+                                                        }
+                                                        if entry.reordered {
+                                                            parts.push("reordered".to_owned());
+                                                        }
+                                                        if !entry.normalized_mappings.is_empty()
+                                                            || entry.truncated_normalized_mappings
+                                                                > 0
+                                                        {
+                                                            let mut maps: Vec<String> = entry
+                                                                .normalized_mappings
+                                                                .iter()
+                                                                .map(|m| {
+                                                                    format!(
+                                                                        "\"{}\" → \"{}\"",
+                                                                        m.input_header, m.mapped_to
+                                                                    )
+                                                                })
+                                                                .collect();
+                                                            if entry.truncated_normalized_mappings
+                                                                > 0
+                                                            {
+                                                                maps.push(format!(
+                                                                    "… (+{} more)",
+                                                                    entry
+                                                                        .truncated_normalized_mappings
+                                                                ));
+                                                            }
+                                                            parts.push(format!(
+                                                                "matched: {}",
+                                                                maps.join(", ")
+                                                            ));
+                                                        }
+                                                        if entry.delimiter != out_delim {
+                                                            parts.push(format!(
+                                                                "delimiter: {}",
+                                                                format_delimiter_badge(
+                                                                    entry.delimiter
+                                                                )
+                                                            ));
+                                                        }
+                                                        let line = format!(
+                                                            "{}: {}",
+                                                            entry.display_name,
+                                                            parts.join(" · ")
+                                                        );
+                                                        div()
+                                                            .id(("combine-drift-item", ix))
+                                                            .role(Role::ListItem)
+                                                            .aria_label(line.clone())
+                                                            .text_size(px(11.))
+                                                            .text_color(
+                                                                cx.theme().muted_foreground,
+                                                            )
+                                                            .child(line)
+                                                    },
+                                                ))
+                                                .when(drift.truncated_entries > 0, |list| {
+                                                    let more = format!(
+                                                        "… and {} more files with schema drift",
+                                                        drift.truncated_entries
+                                                    );
+                                                    list.child(
+                                                        div()
+                                                            .id("combine-drift-more")
+                                                            .role(Role::ListItem)
+                                                            .aria_label(more.clone())
+                                                            .text_size(px(11.))
+                                                            .text_color(
+                                                                cx.theme().muted_foreground,
+                                                            )
+                                                            .child(more),
+                                                    )
+                                                }),
+                                        )
+                                    }),
+                            )
+                        },
+                    )
                     .when_some(dest_summary, |el, summary| {
                         el.child(
                             div()
@@ -524,19 +1299,24 @@ pub fn open_combine_dialog(
                             .small()
                             .disabled(!can_choose_dest)
                             .on_click(move |_, _, cx| {
-                                let default_dir = c_dest
-                                    .read(cx)
-                                    .combine()
-                                    .paths
-                                    .first()
-                                    .and_then(|p| p.parent())
+                                let wf = c_dest.read(cx).combine();
+                                let default_dir = wf
+                                    .folder_root()
+                                    .and_then(|r| r.parent())
+                                    .filter(|p| !p.as_os_str().is_empty())
+                                    .or_else(|| {
+                                        wf.paths.first().and_then(|p| p.parent())
+                                    })
                                     .unwrap_or_else(|| std::path::Path::new("."))
                                     .to_path_buf();
                                 let sel =
                                     cx.prompt_for_new_path(&default_dir, Some("combined.csv"));
                                 let c_dest = c_dest.clone();
+                                let dialog_open_dest = dialog_open_dest.clone();
                                 cx.spawn(async move |cx| {
-                                    if let Ok(Ok(Some(path))) = sel.await {
+                                    if let Ok(Ok(Some(path))) = sel.await
+                                        && dialog_open_dest.load(AtomicOrdering::Acquire)
+                                    {
                                         cx.update(|cx| {
                                             c_dest.update(cx, |c, cx| {
                                                 c.combine_prepare_destination(path, cx);
@@ -572,6 +1352,7 @@ pub fn open_combine_dialog(
                     }),
             )
             .on_close(move |_, window, cx| {
+                dialog_open_close.store(false, AtomicOrdering::Release);
                 on_closed(window, cx);
             })
     });

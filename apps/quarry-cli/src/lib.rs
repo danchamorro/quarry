@@ -64,6 +64,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> CliResult<()> {
         Some("sort-save-as") => sort_save_as_command(args.collect()),
         Some("suggest-date-format") => suggest_date_format_command(args.collect()),
         Some("duplicates") => duplicates_command(args.collect()),
+        Some("combine") => combine_command(args.collect()),
         Some("clear-index-cache") => clear_index_cache_command(args.collect()),
         Some("generate") => generate_command(args.collect()),
         Some("version" | "--version" | "-V") => {
@@ -280,6 +281,11 @@ fn print_help() {
          [--temp-dir DIRECTORY] [--threads N] [--memory-budget SIZE] \
          [--delimiter ,] [--header auto|first-row|none] \
          [--cancel-after-bytes N] [--cache-state unknown|cold|warm]\n  \
+           quarry combine (<FILE>... | --folder DIRECTORY [--glob '*.csv'] [--max-depth 0]) \
+         [--output FILE] [--mode strict|align-by-header] [--header-match exact|normalized] \
+         [--header first-row|none] [--source-file-column] [--source-file-column-name NAME] \
+         [--sort-natural] [--delimiter ,] \
+         [--encoding auto|utf8|utf16le|utf16be|windows1252|latin1]\n  \
            quarry convert-utf8 <FILE> --output FILE [--edit DATA_ROW COLUMN VALUE]... \
          [--temp-dir DIRECTORY] [--max-decompressed-bytes N]\n  \
            quarry clear-index-cache [--index-cache-dir DIRECTORY]\n  \
@@ -313,8 +319,304 @@ fn print_help() {
          Regex uses bounded Unicode matching with per-field ^/$ anchors and Unicode simple case folding under --ignore-case (literal --ignore-case uses ASCII case folding).\n\
          Sort: --column and --order are required for text, natural, number, date, characters, and words.\n\
          Date sorting requires --date-format; suggest-date-format samples bounded rows/bytes without auto-selecting.\n\
-         Shuffle and reverse reorder all data rows; --seed repeats a shuffle within the same build."
+         Shuffle and reverse reorder all data rows; --seed repeats a shuffle within the same build.\n\
+         Combine: strict mode is the byte-preserving default and the only mode that allows --header none.\n\
+         Use --mode align-by-header to align drifted columns or mixed delimiters into first-seen union order (re-serializes output).\n\
+         Use --folder DIR [--glob PATTERN] [--max-depth 0..16] to expand a directory once in natural Unicode NFC order (excluding dotfiles, AppleDouble, symlink dirs, and compressed files).\n\
+         Without --output, combine validates all inputs and prints the exclusion/schema-drift summary without writing."
     );
+}
+
+/// Validates and optionally combines multiple delimited files (Strict default or AlignByHeader v2).
+fn combine_command(args: Vec<String>) -> CliResult<()> {
+    use quarry_core::{
+        CombineExpansionGuard, CombineFolderOptions, CombineOptions, CombineSchemaMode,
+        HeaderMatchMode, SourceFileColumnOptions, check_combine_destination_against_expansion,
+        check_combine_files_with_encoding, expand_combine_folder, sort_combine_paths_naturally,
+    };
+
+    let require_value = |flag: &str, args: &[String], cursor: usize| -> CliResult<String> {
+        let value = args
+            .get(cursor + 1)
+            .ok_or_else(|| format!("{flag} requires a value"))?;
+        if value.starts_with("--") {
+            return Err(format!(
+                "{flag} requires a value before {value:?} (use {flag}=VALUE for a dash-prefixed value)"
+            )
+            .into());
+        }
+        Ok(value.clone())
+    };
+
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut folder: Option<PathBuf> = None;
+    let mut glob = "*.csv".to_owned();
+    let mut max_depth: usize = 0;
+    let mut output: Option<PathBuf> = None;
+    let mut schema_mode = CombineSchemaMode::Strict;
+    let mut header_match = HeaderMatchMode::Exact;
+    let mut has_header = true;
+    let mut header_explicit = false;
+    let mut include_source_col = false;
+    let mut source_col_name = SourceFileColumnOptions::default().column_name;
+    let mut sort_natural = false;
+    let mut delimiter: Option<u8> = None;
+    let mut encoding: Option<Encoding> = None;
+
+    let mut cursor = 0;
+    while cursor < args.len() {
+        let arg = &args[cursor];
+        match arg.as_str() {
+            "--folder" => {
+                let value = require_value("--folder", &args, cursor)?;
+                folder = Some(PathBuf::from(value));
+                cursor += 2;
+            }
+            "--glob" => {
+                glob = require_value("--glob", &args, cursor)?;
+                cursor += 2;
+            }
+            "--max-depth" => {
+                let value = require_value("--max-depth", &args, cursor)?;
+                max_depth = value
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --max-depth value {value:?}"))?;
+                cursor += 2;
+            }
+            "--output" => {
+                let value = require_value("--output", &args, cursor)?;
+                output = Some(PathBuf::from(value));
+                cursor += 2;
+            }
+            "--mode" => {
+                let value = require_value("--mode", &args, cursor)?;
+                schema_mode = match value.as_str() {
+                    "strict" => CombineSchemaMode::Strict,
+                    "align-by-header" => CombineSchemaMode::AlignByHeader,
+                    other => {
+                        return Err(format!(
+                            "invalid --mode {other:?}; expected strict or align-by-header"
+                        )
+                        .into());
+                    }
+                };
+                cursor += 2;
+            }
+            "--header-match" => {
+                let value = require_value("--header-match", &args, cursor)?;
+                header_match = match value.as_str() {
+                    "exact" => HeaderMatchMode::Exact,
+                    "normalized" => HeaderMatchMode::Normalized,
+                    other => {
+                        return Err(format!(
+                            "invalid --header-match {other:?}; expected exact or normalized"
+                        )
+                        .into());
+                    }
+                };
+                cursor += 2;
+            }
+            "--header" => {
+                let value = require_value("--header", &args, cursor)?;
+                has_header = match value.as_str() {
+                    "first-row" => true,
+                    "none" => false,
+                    other => {
+                        return Err(format!(
+                            "invalid --header {other:?}; combine requires first-row or none"
+                        )
+                        .into());
+                    }
+                };
+                header_explicit = true;
+                cursor += 2;
+            }
+            "--source-file-column" => {
+                include_source_col = true;
+                cursor += 1;
+            }
+            "--source-file-column-name" => {
+                include_source_col = true;
+                source_col_name = require_value("--source-file-column-name", &args, cursor)?;
+                cursor += 2;
+            }
+            "--sort-natural" => {
+                sort_natural = true;
+                cursor += 1;
+            }
+            "--delimiter" => {
+                let value = require_value("--delimiter", &args, cursor)?;
+                delimiter = Some(parse_delimiter(&value)?);
+                cursor += 2;
+            }
+            "--encoding" => {
+                let value = require_value("--encoding", &args, cursor)?;
+                encoding = parse_encoding(&value)?;
+                cursor += 2;
+            }
+            flag if flag.starts_with("--folder=") => {
+                folder = Some(PathBuf::from(flag.trim_start_matches("--folder=")));
+                cursor += 1;
+            }
+            flag if flag.starts_with("--glob=") => {
+                glob = flag.trim_start_matches("--glob=").to_owned();
+                cursor += 1;
+            }
+            flag if flag.starts_with("--output=") => {
+                output = Some(PathBuf::from(flag.trim_start_matches("--output=")));
+                cursor += 1;
+            }
+            flag if flag.starts_with("--source-file-column=") => {
+                include_source_col = true;
+                source_col_name = flag.trim_start_matches("--source-file-column=").to_owned();
+                cursor += 1;
+            }
+            flag if flag.starts_with("--source-file-column-name=") => {
+                include_source_col = true;
+                source_col_name = flag
+                    .trim_start_matches("--source-file-column-name=")
+                    .to_owned();
+                cursor += 1;
+            }
+            "--" => {
+                files.extend(args[cursor + 1..].iter().map(PathBuf::from));
+                break;
+            }
+            flag if flag.starts_with('-') => {
+                return Err(format!("unknown combine option {flag:?}").into());
+            }
+            path => {
+                files.push(PathBuf::from(path));
+                cursor += 1;
+            }
+        }
+    }
+
+    if folder.is_some() && !files.is_empty() {
+        return Err("pass either explicit input files or --folder, not both".into());
+    }
+    if header_explicit && !has_header && schema_mode == CombineSchemaMode::AlignByHeader {
+        return Err(
+            "Align-by-header mode requires a header row in every input file (use --mode strict for headerless files)"
+                .into(),
+        );
+    }
+
+    let mut relative_root: Option<PathBuf> = None;
+    let mut expansion_guard: Option<CombineExpansionGuard> = None;
+    let expansion_report = if let Some(root) = folder {
+        let report = expand_combine_folder(CombineFolderOptions {
+            root,
+            glob: glob.clone(),
+            max_depth,
+            destination: output.clone(),
+        })?;
+        relative_root = Some(report.root.clone());
+        expansion_guard = Some(CombineExpansionGuard {
+            root: report.root.clone(),
+            glob: report.glob.clone(),
+            max_depth: report.max_depth,
+        });
+        files = report.selected.clone();
+        Some(report)
+    } else {
+        if sort_natural {
+            sort_combine_paths_naturally(&mut files, None);
+        }
+        None
+    };
+
+    if let (Some(out), Some(guard)) = (output.as_deref(), expansion_guard.as_ref()) {
+        check_combine_destination_against_expansion(
+            out,
+            &guard.root,
+            &guard.glob,
+            guard.max_depth,
+        )?;
+    }
+
+    let options = CombineOptions {
+        delimiter,
+        has_header,
+        schema_mode,
+        header_match,
+        source_file_column: include_source_col.then_some(SourceFileColumnOptions {
+            column_name: source_col_name,
+        }),
+        relative_root,
+        expansion_guard,
+    };
+
+    let plan = check_combine_files_with_encoding(files, options, encoding)?
+        .wait()?
+        .ok_or("combine check was cancelled")?;
+
+    println!(
+        "combine_mode={}",
+        match plan.schema_mode {
+            CombineSchemaMode::Strict => "strict",
+            CombineSchemaMode::AlignByHeader => "align-by-header",
+        }
+    );
+    println!("files={}", plan.inputs.len());
+    println!("columns={}", plan.columns);
+    println!("data_rows={}", plan.data_rows);
+    println!("output_bytes={}", plan.output_bytes);
+    println!("output_delimiter=0x{:02x}", plan.delimiter);
+    println!("reserialized={}", plan.drift.reserialized);
+    if let Some(ref exp) = expansion_report {
+        println!("entries_examined={}", exp.entries_examined);
+        println!("exclusions={}", exp.total_exclusions);
+        for item in &exp.exclusions {
+            println!("excluded={}\t{}", item.relative_path, item.detail);
+        }
+    }
+    if !plan.drift.union_headers.is_empty() {
+        println!("union_headers={}", plan.drift.union_headers.join(","));
+    }
+    if let Some(ref sc) = plan.drift.source_file_column {
+        println!("source_file_column={sc}");
+        println!(
+            "source_file_uses_relative_paths={}",
+            plan.drift.source_file_uses_relative_paths
+        );
+    }
+    println!("files_with_drift={}", plan.drift.files_with_drift);
+    for entry in &plan.drift.entries {
+        let mut mapped: Vec<String> = entry
+            .normalized_mappings
+            .iter()
+            .map(|m| format!("{}->{}", m.input_header, m.mapped_to))
+            .collect();
+        if entry.truncated_normalized_mappings > 0 {
+            mapped.push(format!(
+                "...(+{} more)",
+                entry.truncated_normalized_mappings
+            ));
+        }
+        println!(
+            "drift={}\tadded={}\tmissing={}\treordered={}\tmapped={}\tdelimiter=0x{:02x}",
+            entry.display_name,
+            entry.added_columns.join(","),
+            entry.missing_columns.join(","),
+            entry.reordered,
+            mapped.join(","),
+            entry.delimiter
+        );
+    }
+    if plan.drift.truncated_entries > 0 {
+        println!("drift_truncated={}", plan.drift.truncated_entries);
+    }
+
+    if let Some(destination) = output {
+        let summary = plan
+            .start_write(destination)?
+            .wait()?
+            .ok_or("combine write was cancelled")?;
+        println!("destination={}", summary.destination.display());
+        println!("bytes_written={}", summary.bytes_written);
+    }
+    Ok(())
 }
 
 fn parse_threads(raw: &str) -> CliResult<usize> {
@@ -5287,14 +5589,14 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use super::{
-        FilterSamples, RAW_HEADER_COMPARE_BUFFER_BYTES, compare_raw_headers, data_search_position,
-        duplicates_command, edit_save_as_command, export_command, filter_command, fnv1a64_file,
-        generate_file, latency_stats, parse_header_mode, parse_size, parse_sort_direction,
-        physical_to_data_row, record_filter_sample, replace_all_save_as_command,
-        sample_filtered_rows, search_command, sort_artifact_permissions, sort_save_as_command,
-        transform_save_as_command, validate_saved_transformation,
-        validate_sort_completion_evidence, validate_sorted_output, viewport_command,
-        wait_for_save_as,
+        FilterSamples, RAW_HEADER_COMPARE_BUFFER_BYTES, combine_command, compare_raw_headers,
+        data_search_position, duplicates_command, edit_save_as_command, export_command,
+        filter_command, fnv1a64_file, generate_file, latency_stats, parse_header_mode, parse_size,
+        parse_sort_direction, physical_to_data_row, record_filter_sample,
+        replace_all_save_as_command, sample_filtered_rows, search_command,
+        sort_artifact_permissions, sort_save_as_command, transform_save_as_command,
+        validate_saved_transformation, validate_sort_completion_evidence, validate_sorted_output,
+        viewport_command, wait_for_save_as,
     };
     use quarry_core::{
         CaseSensitivity, ColumnTransformation, FilterOperator, FilterQuery, HeaderMode,
@@ -7977,6 +8279,84 @@ mod tests {
             fs::read_to_string(&out_legacy_many)
                 .unwrap()
                 .contains("TX,25,ERR-007,d1")
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn combine_cli_expands_folder_aligns_headers_and_rejects_glob_destination() {
+        let dir = std::env::temp_dir().join(format!(
+            "quarry-combine-cli-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let shards = dir.join("shards");
+        let out_dir = dir.join("out");
+        fs::create_dir_all(&shards).unwrap();
+        fs::create_dir_all(&out_dir).unwrap();
+        fs::write(shards.join("part10.csv"), "B;a;c\n10;x;z\n").unwrap();
+        fs::write(shards.join("part2.csv"), "a,b\n2,y\n").unwrap();
+        fs::write(shards.join("._part2.csv"), "appledouble").unwrap();
+        fs::write(shards.join("part3.csv.gz"), b"\x1f\x8b\x08\x00").unwrap();
+
+        // Missing option value before another flag must fail rather than creating `--source-file-column`.
+        let missing_out_err = combine_command(vec![
+            shards.join("part2.csv").display().to_string(),
+            shards.join("part10.csv").display().to_string(),
+            "--output".into(),
+            "--source-file-column".into(),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            missing_out_err.contains("--output requires a value"),
+            "unexpected error: {missing_out_err}"
+        );
+
+        // Destination matching folder glob must be rejected.
+        let bad = combine_command(vec![
+            "--folder".into(),
+            shards.display().to_string(),
+            "--glob".into(),
+            "*.csv".into(),
+            "--mode".into(),
+            "align-by-header".into(),
+            "--header-match".into(),
+            "normalized".into(),
+            "--output".into(),
+            shards.join("combined.csv").display().to_string(),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            bad.contains("matches this folder expansion pattern"),
+            "unexpected error: {bad}"
+        );
+
+        // Valid write to sibling folder with normalized headers and `_source_file`.
+        let out_path = out_dir.join("combined.csv");
+        combine_command(vec![
+            "--folder".into(),
+            shards.display().to_string(),
+            "--glob".into(),
+            "*.csv".into(),
+            "--mode".into(),
+            "align-by-header".into(),
+            "--header-match".into(),
+            "normalized".into(),
+            "--source-file-column".into(),
+            "--output".into(),
+            out_path.display().to_string(),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&out_path).unwrap(),
+            "a,b,c,_source_file\n2,y,,part2.csv\nx,10,z,part10.csv\n"
         );
 
         fs::remove_dir_all(&dir).unwrap();

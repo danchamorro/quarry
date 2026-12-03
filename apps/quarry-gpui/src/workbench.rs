@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::Root;
 use gpui_kit::{AnyWindowHandle, App, AppContext, Context, Entity, Global, WindowHandle};
 use quarry_core::{
-    ByteWindow, CaseSensitivity, ColumnCleanup, DateFormatSuggestion, DuplicateTarget, Encoding,
-    FilterOperator, FilterPredicate, FilterQuery, HeaderMode, JoinMode, OpenOptions, SectionBounds,
-    SectionOpenOptions, SortPlan, StorageSpace, VerifyBoundaryOutcome, VerifyBoundaryProgress,
-    raise_nofile_limit,
+    ByteWindow, CaseSensitivity, ColumnCleanup, CombineSchemaMode, DateFormatSuggestion,
+    DuplicateTarget, Encoding, FilterOperator, FilterPredicate, FilterQuery, HeaderMatchMode,
+    HeaderMode, JoinMode, OpenOptions, SectionBounds, SectionOpenOptions, SortPlan, StorageSpace,
+    VerifyBoundaryOutcome, VerifyBoundaryProgress, raise_nofile_limit,
 };
 use quarry_workbench::compressed::{
     DecompressionStatus, decompression_status, gzip_destination_warning,
@@ -5509,6 +5509,57 @@ impl WorkbenchController {
         cx: &mut Context<Self>,
     ) {
         self.combine.set_options(delimiter, has_header, encoding);
+        cx.notify();
+    }
+
+    pub fn combine_set_schema_mode(&mut self, mode: CombineSchemaMode, cx: &mut Context<Self>) {
+        self.combine.set_schema_mode(mode);
+        cx.notify();
+    }
+
+    pub fn combine_set_header_match(&mut self, mode: HeaderMatchMode, cx: &mut Context<Self>) {
+        self.combine.set_header_match(mode);
+        cx.notify();
+    }
+
+    pub fn combine_set_source_file_column(
+        &mut self,
+        enabled: bool,
+        column_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.combine.set_source_file_column(enabled, column_name);
+        cx.notify();
+    }
+
+    pub fn combine_set_folder_query(
+        &mut self,
+        glob: String,
+        max_depth: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.combine.set_folder_query(glob, max_depth);
+        cx.notify();
+    }
+
+    pub fn combine_expand_folder(
+        &mut self,
+        root: PathBuf,
+        glob: String,
+        max_depth: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.combine.start_expand_folder(root, glob, max_depth);
+        cx.notify();
+    }
+
+    pub fn combine_sort_naturally(&mut self, cx: &mut Context<Self>) {
+        self.combine.sort_paths_naturally();
+        cx.notify();
+    }
+
+    pub fn combine_clear_paths(&mut self, cx: &mut Context<Self>) {
+        self.combine.clear_paths();
         cx.notify();
     }
 

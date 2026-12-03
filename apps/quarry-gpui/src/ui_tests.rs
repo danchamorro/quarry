@@ -9883,3 +9883,142 @@ async fn in_app_updates_failed_background_check_advances_throttle(cx: &mut TestA
         );
     });
 }
+
+#[gpui_kit::test]
+fn combine_v2_folder_align_drift_report_and_accessibility_semantics(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("part10.csv"), "b;a;c\n10;x;z\n").unwrap();
+    std::fs::write(dir.path().join("part2.csv"), "a,b\n2,y\n").unwrap();
+    std::fs::write(dir.path().join("._part2.csv"), "appledouble").unwrap();
+    std::fs::write(dir.path().join("part3.csv.gz"), b"\x1f\x8b\x08\x00").unwrap();
+
+    let controller = init_test_app(cx);
+    let (handle, view) = open_test_window(cx, &controller);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("welcome-combine", cx);
+        window.render_frame(cx);
+        assert!(window.find("combine-add-folder").visible());
+        assert!(window.find("combine-sort-natural").visible());
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.combine_expand_folder(dir.path().to_path_buf(), "*.csv".to_owned(), 0, cx);
+        });
+    });
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).combine();
+        !wf.busy() && wf.paths.len() == 2
+    });
+
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.combine_set_schema_mode(quarry_core::CombineSchemaMode::AlignByHeader, cx);
+        });
+    });
+
+    // Drive the actual source-column checkbox and Check Files button through the GPUI dialog.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("combine-source-file-toggle", cx);
+        window.render_frame(cx);
+        window.click("combine-check", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).combine();
+        !wf.busy() && wf.plan.is_some()
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("combine-schema-select").visible());
+        assert!(window.find("combine-header-match-select").visible());
+        assert!(window.find("combine-depth-select").visible());
+        assert!(window.find("combine-delimiter-select").visible());
+        assert!(window.find("combine-encoding-select").visible());
+        assert!(window.find("combine-source-file-toggle").visible());
+        let snap = snapshots(window);
+        for expected_label in [
+            "Schema mode",
+            "Header matching mode",
+            "Folder recursion depth",
+            "Field delimiter",
+            "Character encoding",
+            "Move part2.csv up",
+            "Move part10.csv down",
+            "Remove part10.csv",
+        ] {
+            assert!(
+                snap.iter().any(|el| el.label() == Some(expected_label)),
+                "expected accessible label {expected_label:?} in Combine dialog snapshots"
+            );
+        }
+    })
+    .unwrap();
+
+    // Verify frozen expansion exclusions and schema drift report state rendered by the dialog.
+    cx.update(|cx| {
+        let wf = controller.read(cx).combine();
+        let exp = wf.expansion_report.as_ref().expect("expansion report");
+        assert_eq!(exp.compressed_excluded, 1);
+        assert_eq!(exp.apple_double_skipped, 1);
+        assert!(
+            exp.exclusions
+                .iter()
+                .any(|e| e.relative_path == "part3.csv.gz" && e.detail == "excluded: compressed")
+        );
+        let plan = wf.plan.as_ref().expect("combine plan");
+        assert_eq!(plan.drift.union_headers, vec!["a", "b", "c"]);
+        assert_eq!(
+            plan.drift.source_file_column.as_deref(),
+            Some("_source_file")
+        );
+        assert!(plan.drift.mixed_delimiters);
+        assert!(plan.drift.reserialized);
+        assert_eq!(plan.drift.files_with_drift, 2);
+        assert!(
+            plan.drift
+                .entries
+                .iter()
+                .any(|e| e.display_name == "part10.csv" && e.reordered)
+        );
+    });
+
+    // Destination inside expanded folder matching `*.csv` is rejected.
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.combine_prepare_destination(dir.path().join("combined.csv"), cx);
+        });
+    });
+    assert!(cx.update(|cx| controller.read(cx).combine().destination.is_none()));
+
+    // Writing to a sibling directory produces the exact aligned union + `_source_file`.
+    let out_path = out_dir.path().join("combined.csv");
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.combine_prepare_destination(out_path.clone(), cx);
+        });
+    });
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).combine();
+        !wf.busy() && wf.space.is_some()
+    });
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| c.combine_start_write(cx));
+    });
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).combine();
+        !wf.busy() && wf.result.is_some()
+    });
+    assert_eq!(
+        std::fs::read_to_string(&out_path).unwrap(),
+        "a,b,c,_source_file\n2,y,,part2.csv\nx,10,z,part10.csv\n"
+    );
+}

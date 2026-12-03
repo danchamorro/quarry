@@ -1330,6 +1330,7 @@ mod tests {
                     crate::CombineOptions {
                         delimiter: None,
                         has_header,
+                        ..crate::CombineOptions::default()
                     },
                     Some(encoding),
                 )
