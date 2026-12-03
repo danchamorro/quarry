@@ -585,15 +585,7 @@ fn strip_compressed_extension(name: &str) -> Option<&str> {
 }
 
 fn is_symlink_loop(error: &std::io::Error) -> bool {
-    #[cfg(unix)]
-    {
-        error.raw_os_error() == Some(libc::ELOOP)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = error;
-        false
-    }
+    error.kind() == std::io::ErrorKind::FilesystemLoop
 }
 
 #[cfg(unix)]

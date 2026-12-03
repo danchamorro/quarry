@@ -600,7 +600,6 @@ pub fn open_combine_dialog(
                             .child(
                                 div()
                                     .w(px(140.))
-                                    .accessibility_label("Folder glob pattern")
                                     .child(Input::new(&glob_ent).small().disabled(busy)),
                             )
                             .child(
@@ -610,10 +609,13 @@ pub fn open_combine_dialog(
                                     .child("Recursion:"),
                             )
                             .child(
-                                div()
-                                    .w(px(165.))
-                                    .accessibility_label("Folder recursion depth")
-                                    .child(Select::new(&depth_ent).small().disabled(busy)),
+                                div().w(px(165.)).child(
+                                    Select::new(&depth_ent)
+                                        .id("combine-depth-select")
+                                        .small()
+                                        .accessibility_label("Folder recursion depth")
+                                        .disabled(busy),
+                                ),
                             )
                             .when_some(folder_root.clone(), |el, root| {
                                 el.child(
@@ -637,7 +639,7 @@ pub fn open_combine_dialog(
                         div()
                             .id("combine-file-list")
                             .role(Role::List)
-                            .accessibility_label("Selected files to combine")
+                            .aria_label("Selected files to combine")
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -675,7 +677,7 @@ pub fn open_combine_dialog(
                                 div()
                                     .id(("combine-file-row", ix))
                                     .role(Role::ListItem)
-                                    .accessibility_label(label.clone())
+                                    .aria_label(label.clone())
                                     .flex()
                                     .items_center()
                                     .gap_1()
@@ -723,15 +725,18 @@ pub fn open_combine_dialog(
                                     )
                             }))
                             .when(hidden_path_count > 0, |list| {
+                                let more_text = format!(
+                                    "… and {hidden_path_count} more selected files (total: {})",
+                                    paths.len()
+                                );
                                 list.child(
                                     div()
+                                        .id("combine-file-list-more")
                                         .role(Role::ListItem)
+                                        .aria_label(more_text.clone())
                                         .text_size(px(11.))
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(format!(
-                                            "… and {hidden_path_count} more selected files (total: {})",
-                                            paths.len()
-                                        )),
+                                        .child(more_text),
                                 )
                             }),
                     )
@@ -741,19 +746,23 @@ pub fn open_combine_dialog(
                             .items_center()
                             .gap_2()
                             .child(
-                                div()
-                                    .w(px(210.))
-                                    .accessibility_label("Schema mode")
-                                    .child(Select::new(&schema_ent).small().disabled(busy)),
+                                div().w(px(210.)).child(
+                                    Select::new(&schema_ent)
+                                        .id("combine-schema-select")
+                                        .small()
+                                        .accessibility_label("Schema mode")
+                                        .disabled(busy),
+                                ),
                             )
                             .when(schema_is_align, |row| {
                                 row.child(
-                                    div()
-                                        .w(px(180.))
-                                        .accessibility_label("Header matching mode")
-                                        .child(
-                                            Select::new(&header_match_ent).small().disabled(busy),
-                                        ),
+                                    div().w(px(180.)).child(
+                                        Select::new(&header_match_ent)
+                                            .id("combine-header-match-select")
+                                            .small()
+                                            .accessibility_label("Header matching mode")
+                                            .disabled(busy),
+                                    ),
                                 )
                             })
                             .child(
@@ -780,16 +789,22 @@ pub fn open_combine_dialog(
                             .items_center()
                             .gap_2()
                             .child(
-                                div()
-                                    .w(px(140.))
-                                    .accessibility_label("Field delimiter")
-                                    .child(Select::new(&delim_ent).small().disabled(busy)),
+                                div().w(px(140.)).child(
+                                    Select::new(&delim_ent)
+                                        .id("combine-delimiter-select")
+                                        .small()
+                                        .accessibility_label("Field delimiter")
+                                        .disabled(busy),
+                                ),
                             )
                             .child(
-                                div()
-                                    .w(px(145.))
-                                    .accessibility_label("Character encoding")
-                                    .child(Select::new(&enc_ent).small().disabled(busy)),
+                                div().w(px(145.)).child(
+                                    Select::new(&enc_ent)
+                                        .id("combine-encoding-select")
+                                        .small()
+                                        .accessibility_label("Character encoding")
+                                        .disabled(busy),
+                                ),
                             )
                             .child(
                                 Checkbox::new("combine-source-file-toggle")
@@ -804,14 +819,11 @@ pub fn open_combine_dialog(
                                     }),
                             )
                             .child(
-                                div()
-                                    .w(px(150.))
-                                    .accessibility_label("Source file column name")
-                                    .child(
-                                        Input::new(&src_input_ent)
-                                            .small()
-                                            .disabled(busy || !include_source_file),
-                                    ),
+                                div().w(px(150.)).child(
+                                    Input::new(&src_input_ent)
+                                        .small()
+                                        .disabled(busy || !include_source_file),
+                                ),
                             ),
                     )
                     .when_some(
@@ -851,7 +863,7 @@ pub fn open_combine_dialog(
                                 div()
                                     .id("combine-exclusions-region")
                                     .role(Role::Region)
-                                    .accessibility_label("Folder expansion exclusions")
+                                    .aria_label("Folder expansion exclusions")
                                     .flex()
                                     .flex_col()
                                     .gap_1()
@@ -869,7 +881,7 @@ pub fn open_combine_dialog(
                                         div()
                                             .id("combine-exclusions-list")
                                             .role(Role::List)
-                                            .accessibility_label("Excluded entries")
+                                            .aria_label("Excluded entries")
                                             .flex()
                                             .flex_col()
                                             .gap_0p5()
@@ -884,21 +896,24 @@ pub fn open_combine_dialog(
                                                     div()
                                                         .id(("combine-exclusion-item", ix))
                                                         .role(Role::ListItem)
-                                                        .accessibility_label(row_text.clone())
+                                                        .aria_label(row_text.clone())
                                                         .text_size(px(11.))
                                                         .text_color(cx.theme().muted_foreground)
                                                         .child(row_text)
                                                 },
                                             ))
                                             .when(extra_exclusions > 0, |list| {
+                                                let more = format!(
+                                                    "… and {extra_exclusions} more excluded entries"
+                                                );
                                                 list.child(
                                                     div()
+                                                        .id("combine-exclusions-more")
                                                         .role(Role::ListItem)
+                                                        .aria_label(more.clone())
                                                         .text_size(px(11.))
                                                         .text_color(cx.theme().muted_foreground)
-                                                        .child(format!(
-                                                            "… and {extra_exclusions} more excluded entries"
-                                                        )),
+                                                        .child(more),
                                                 )
                                             }),
                                     ),
@@ -964,7 +979,7 @@ pub fn open_combine_dialog(
                                 div()
                                     .id("combine-drift-region")
                                     .role(Role::Region)
-                                    .accessibility_label("Combine schema drift report")
+                                    .aria_label("Combine schema drift report")
                                     .flex()
                                     .flex_col()
                                     .gap_1()
@@ -993,7 +1008,7 @@ pub fn open_combine_dialog(
                                             div()
                                                 .id("combine-drift-list")
                                                 .role(Role::List)
-                                                .accessibility_label("Schema drift by file")
+                                                .aria_label("Schema drift by file")
                                                 .flex()
                                                 .flex_col()
                                                 .gap_0p5()
@@ -1024,7 +1039,7 @@ pub fn open_combine_dialog(
                                                                 .map(|m| {
                                                                     format!(
                                                                         "\"{}\" → \"{}\"",
-                                                                        m.original, m.canonical
+                                                                        m.input_header, m.mapped_to
                                                                     )
                                                                 })
                                                                 .collect();
@@ -1049,7 +1064,7 @@ pub fn open_combine_dialog(
                                                         div()
                                                             .id(("combine-drift-item", ix))
                                                             .role(Role::ListItem)
-                                                            .accessibility_label(line.clone())
+                                                            .aria_label(line.clone())
                                                             .text_size(px(11.))
                                                             .text_color(
                                                                 cx.theme().muted_foreground,
@@ -1058,17 +1073,20 @@ pub fn open_combine_dialog(
                                                     },
                                                 ))
                                                 .when(drift.truncated_entries > 0, |list| {
+                                                    let more = format!(
+                                                        "… and {} more files with schema drift",
+                                                        drift.truncated_entries
+                                                    );
                                                     list.child(
                                                         div()
+                                                            .id("combine-drift-more")
                                                             .role(Role::ListItem)
+                                                            .aria_label(more.clone())
                                                             .text_size(px(11.))
                                                             .text_color(
                                                                 cx.theme().muted_foreground,
                                                             )
-                                                            .child(format!(
-                                                                "… and {} more files with schema drift",
-                                                                drift.truncated_entries
-                                                            )),
+                                                            .child(more),
                                                     )
                                                 }),
                                         )
