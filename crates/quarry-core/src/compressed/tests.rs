@@ -104,7 +104,7 @@ fn is_corrupt(result: io::Result<Vec<u8>>) -> bool {
         Ok(_) => false,
         Err(error) => error
             .get_ref()
-            .and_then(|inner| inner.downcast_ref::<CorruptGzip>())
+            .and_then(|inner| inner.downcast_ref::<CorruptCompressed>())
             .is_some(),
     }
 }
@@ -1669,7 +1669,7 @@ fn oversized_header_text_fails_fast_in_bootstrap_and_decompression() {
         let error = reader.read(&mut [0_u8; 64]).unwrap_err();
         let reason_text = error
             .get_ref()
-            .and_then(|inner| inner.downcast_ref::<CorruptGzip>())
+            .and_then(|inner| inner.downcast_ref::<CorruptCompressed>())
             .map(|corrupt| corrupt.0.clone());
         assert_eq!(reason_text.as_deref(), Some(expected.as_str()));
         let consumed = oversized.len() - reader.input.get_ref().len();
@@ -3001,7 +3001,7 @@ fn zstd_full_open_reopen_tar_probe_raw_inspect_and_require_checksum() {
     let tar_zst = write(
         source_dir.path(),
         "disguised.csv.zst",
-        &zstd_frame(&tar_header("inner.csv"), true),
+        &zstd_frame(&tar_header(b"inner.csv"), true),
     );
     let err = CompressedBootstrap::open(&tar_zst, OpenOptions::default(), None, None).unwrap_err();
     assert!(reason(&err).contains("tar archive"), "{err}");

@@ -10341,7 +10341,8 @@ fn encode_test_zstd(data: &[u8], checksum: bool) -> Vec<u8> {
         let remaining = cctx
             .compress_stream2(&mut out_buf, &mut in_buf, ZSTD_EndDirective::ZSTD_e_end)
             .unwrap();
-        out.extend_from_slice(&chunk[..out_buf.pos()]);
+        let written = out_buf.pos();
+        out.extend_from_slice(&chunk[..written]);
         if remaining == 0 && in_buf.pos == data.len() {
             break;
         }
