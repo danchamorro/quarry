@@ -598,9 +598,12 @@ pub fn open_combine_dialog(
                                     .child("Folder glob:"),
                             )
                             .child(
-                                div()
-                                    .w(px(140.))
-                                    .child(Input::new(&glob_ent).small().disabled(busy)),
+                                div().w(px(140.)).child(
+                                    Input::new(&glob_ent)
+                                        .small()
+                                        .aria_label("Folder glob pattern")
+                                        .disabled(busy),
+                                ),
                             )
                             .child(
                                 div()
@@ -822,6 +825,7 @@ pub fn open_combine_dialog(
                                 div().w(px(150.)).child(
                                     Input::new(&src_input_ent)
                                         .small()
+                                        .aria_label("Source file column name")
                                         .disabled(busy || !include_source_file),
                                 ),
                             ),

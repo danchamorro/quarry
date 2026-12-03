@@ -9921,58 +9921,43 @@ fn combine_v2_folder_align_drift_report_and_accessibility_semantics(cx: &mut Tes
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        let snap = snapshots(window);
+        let a11y_json = window
+            .debug_a11y_tree_json()
+            .expect("AccessKit tree must be active in GPUI test window");
+        let has_node = |role: &str, label_needle: &str| {
+            let role_needle = format!("\"role\": \"{role}\"");
+            a11y_json
+                .split("\"accesskit_id\"")
+                .skip(1)
+                .any(|node| node.contains(&role_needle) && node.contains(label_needle))
+        };
         assert!(
-            snap.iter().any(|el| {
-                el.role() == Some(gpui_kit::Role::List)
-                    && el.label() == Some("Selected files to combine")
-            }),
-            "selected files must expose Role::List semantics"
+            has_node("List", "Selected files to combine"),
+            "selected files must expose AccessKit List semantics"
         );
         assert!(
-            snap.iter().any(|el| {
-                el.role() == Some(gpui_kit::Role::Region)
-                    && el.label() == Some("Folder expansion exclusions")
-            }),
-            "exclusions region must expose Role::Region semantics"
+            has_node("Region", "Folder expansion exclusions"),
+            "exclusions region must expose AccessKit Region semantics"
         );
         assert!(
-            snap.iter().any(|el| {
-                el.role() == Some(gpui_kit::Role::List) && el.label() == Some("Excluded entries")
-            }),
-            "exclusions report must expose Role::List semantics"
+            has_node("List", "Excluded entries"),
+            "exclusions report must expose AccessKit List semantics"
         );
         assert!(
-            snap.iter().any(|el| {
-                el.role() == Some(gpui_kit::Role::ListItem)
-                    && el.label().is_some_and(|l| {
-                        l.contains("part3.csv.gz") && l.contains("excluded: compressed")
-                    })
-            }),
-            "compressed exclusion must be announced as a Role::ListItem"
+            has_node("ListItem", "part3.csv.gz — excluded: compressed"),
+            "compressed exclusion must be announced as an AccessKit ListItem"
         );
         assert!(
-            snap.iter().any(|el| {
-                el.role() == Some(gpui_kit::Role::Region)
-                    && el.label() == Some("Combine schema drift report")
-            }),
-            "schema drift report must expose Role::Region semantics"
+            has_node("Region", "Combine schema drift report"),
+            "schema drift report must expose AccessKit Region semantics"
         );
         assert!(
-            snap.iter().any(|el| {
-                el.role() == Some(gpui_kit::Role::List)
-                    && el.label() == Some("Schema drift by file")
-            }),
-            "schema drift items must expose Role::List semantics"
+            has_node("List", "Schema drift by file"),
+            "schema drift items must expose AccessKit List semantics"
         );
         assert!(
-            snap.iter().any(|el| {
-                el.role() == Some(gpui_kit::Role::ListItem)
-                    && el
-                        .label()
-                        .is_some_and(|l| l.contains("part10.csv") && l.contains("reordered"))
-            }),
-            "per-file drift entry must expose Role::ListItem semantics"
+            has_node("ListItem", "part10.csv") && has_node("ListItem", "reordered"),
+            "per-file drift entry must expose AccessKit ListItem semantics"
         );
     })
     .unwrap();
