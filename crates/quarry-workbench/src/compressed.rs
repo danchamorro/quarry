@@ -357,7 +357,7 @@ impl Document {
             .or_else(|| {
                 self.session
                     .compressed_has_unchecksummed_frame()
-                    .then_some("Integrity: structural only (no checksum)")
+                    .then_some("Integrity: verification pending (previewed frame has no checksum)")
             });
         Some(match integrity {
             Some(note) => format!(
@@ -691,5 +691,95 @@ impl Document {
             );
         }
         message
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw_zstd_frame_without_checksum(payload: &[u8]) -> Vec<u8> {
+        assert!((256..=65_791).contains(&payload.len()));
+        let mut frame = Vec::with_capacity(10 + payload.len());
+        // Magic + FHD (FCS_Field_Size=1 -> 2-byte FCS, Single_Segment=1, Content_Checksum=0)
+        frame.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0x60]);
+        let fcs = (payload.len() - 256) as u16;
+        frame.extend_from_slice(&fcs.to_le_bytes());
+        // Last_Block=1, Block_Type=0 (Raw), Block_Size=payload.len()
+        let block_hdr = ((payload.len() as u32) << 3) | 1;
+        frame.extend_from_slice(&block_hdr.to_le_bytes()[..3]);
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    #[test]
+    fn uncompressed_name_never_suggests_compressed_destination() {
+        for (input, expected) in [
+            ("sales.csv.zstd", "sales.csv"),
+            ("sales.csv.zst.zstd", "sales.csv"),
+            ("sales.zst.zstd", "sales.csv"),
+            ("sales.csv.gz", "sales.csv"),
+            ("sales.csv.zst.gz", "sales.csv"),
+        ] {
+            let suggested = uncompressed_name(Path::new(input));
+            assert_eq!(suggested, PathBuf::from(expected), "input={input}");
+            assert!(!quarry_core::is_compressed_destination(&suggested));
+        }
+    }
+
+    #[test]
+    fn incomplete_zstd_preview_uses_pending_integrity_label_not_structural_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut frame1_csv = String::from("id,value\n");
+        for i in 0..800 {
+            frame1_csv.push_str(&format!("{i},row_{i:04}\n"));
+        }
+        // Frame 1 (> 4 KiB bootstrap limit) has NO checksum; Frame 2 HAS a verified checksum.
+        let mut stream = raw_zstd_frame_without_checksum(frame1_csv.as_bytes());
+        // Deterministic RFC 8878 checksummed frame for `b"id,value\n1,\"ok\"\n2,done\n"`.
+        let frame2_payload = b"id,value\n1,\"ok\"\n2,done\n";
+        let frame2_hdr = ((frame2_payload.len() as u32) << 3) | 1;
+        stream.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0x24, frame2_payload.len() as u8]);
+        stream.extend_from_slice(&frame2_hdr.to_le_bytes()[..3]);
+        stream.extend_from_slice(frame2_payload);
+        stream.extend_from_slice(&[0x76, 0xae, 0x79, 0xac]);
+
+        let path = dir.path().join("mixed.csv.zst");
+        std::fs::write(&path, &stream).unwrap();
+
+        let mut doc = Document::prepare_compressed(
+            &path,
+            OpenOptions {
+                bootstrap_limit: 4 * 1024,
+                sample_bytes: 4 * 1024,
+                ..OpenOptions::default()
+            },
+            None,
+            false,
+        )
+        .map_err(|err| err.message)
+        .unwrap();
+
+        // While preview has not reached EOF, the footer must NOT make a whole-stream
+        // "structural only (no checksum)" claim because later frames may carry checksums.
+        let pending_label = doc.compressed_label().unwrap();
+        assert!(
+            pending_label
+                .contains("Integrity: verification pending (previewed frame has no checksum)"),
+            "{pending_label}"
+        );
+        assert!(
+            !pending_label.contains("Integrity: structural only (no checksum)"),
+            "{pending_label}"
+        );
+
+        // Staying in preview keeps the preview-scoped pending label.
+        assert!(doc.stay_in_compressed_preview().unwrap());
+        let preview_label = doc.compressed_label().unwrap();
+        assert!(
+            preview_label
+                .contains("Integrity: verification pending (previewed frame has no checksum)"),
+            "{preview_label}"
+        );
     }
 }

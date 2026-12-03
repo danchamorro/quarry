@@ -684,34 +684,37 @@ fn zstd_open_inspect_filter_export_and_require_checksum() {
     }
 
     // 4. Export from .csv.zst to uncompressed .csv succeeds and rejects .zst destination.
-    let exported = fixture.path("north.csv");
+    let exported = fixture.path("beta.csv");
     let out = success(&fixture.run(&[
         "export",
         &text(&zst_ck),
         "--output",
         &text(&exported),
         "--column",
-        "2",
+        "1",
         "--operator",
         "equals",
         "--value",
-        "north",
+        "beta",
         "--require-checksum",
     ]));
     assert!(out.contains("Compression: Zstandard"), "{out}");
-    assert!(exported.exists());
-    let bad_out = fixture.path("north.csv.zst");
+    assert_eq!(
+        std::fs::read(&exported).unwrap(),
+        b"name,value\r\nbeta,2\r\n"
+    );
+    let bad_out = fixture.path("beta.csv.zst");
     let err = failure(&fixture.run(&[
         "export",
         &text(&zst_ck),
         "--output",
         &text(&bad_out),
         "--column",
-        "2",
+        "1",
         "--operator",
         "equals",
         "--value",
-        "north",
+        "beta",
     ]));
     assert!(err.contains(".zst"), "{err}");
     assert!(!bad_out.exists());

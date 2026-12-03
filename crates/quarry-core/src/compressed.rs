@@ -79,6 +79,9 @@ pub const MAX_ZSTD_WINDOW_LOG: u32 = 27;
 pub const MAX_ZSTD_WINDOW_BYTES: u64 = 1_u64 << MAX_ZSTD_WINDOW_LOG;
 /// Total skippable frame payload bytes allowed across a single Zstandard stream.
 const MAX_ZSTD_SKIPPABLE_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum number of skippable frames allowed across a single Zstandard stream,
+/// bounding 8-byte header overhead from zero-payload skippable frame floods.
+const MAX_ZSTD_SKIPPABLE_FRAMES: u64 = 1_024;
 const ZSTD_TRAILING_DATA: &str = "Unexpected data follows the end of the Zstandard stream; the file is corrupt or not entirely Zstandard data.";
 const ZSTD_LEGACY_ERROR: &str = "Legacy Zstandard frames (v0.1–v0.7) are not supported. Recompress this file with a current Zstandard encoder.";
 
@@ -139,27 +142,45 @@ impl CompressionFormat {
     }
 
     /// Suggest an uncompressed sibling: `sales.csv.gz` or `sales.csv.zst` becomes
-    /// `sales.csv`, and a bare `data.gz` or `data.zst` becomes `data.csv`. A name
-    /// without the compressed extension gains `-uncompressed`, so the suggestion
-    /// never names the source itself.
+    /// `sales.csv`, and a bare `data.gz` or `data.zst` becomes `data.csv`. Nested
+    /// compressed suffixes such as `sales.csv.zst.zstd` are stripped until the
+    /// suggestion is no longer a compressed destination. A name without a
+    /// compressed extension gains `-uncompressed`, so the suggestion never names
+    /// the source itself.
     pub fn suggested_uncompressed_path(self, path: &Path) -> PathBuf {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let suffixes: &[&str] = match self {
+        let outer_suffixes: &[&str] = match self {
             Self::Gzip => &[".gz"],
             Self::Zstd => &[".zstd", ".zst"],
         };
-        let stripped = suffixes.iter().find_map(|suffix| {
-            (name.len() > suffix.len()
-                && name.is_char_boundary(name.len() - suffix.len())
-                && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix))
-            .then(|| name[..name.len() - suffix.len()].to_owned())
-        });
+        let strip_one = |value: &str, suffixes: &[&str]| -> Option<String> {
+            suffixes.iter().find_map(|suffix| {
+                (value.len() > suffix.len()
+                    && value.is_char_boundary(value.len() - suffix.len())
+                    && value[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix))
+                .then(|| value[..value.len() - suffix.len()].to_owned())
+            })
+        };
+        let mut stripped = strip_one(&name, outer_suffixes);
+        if let Some(ref mut stem) = stripped {
+            const ALL_COMPRESSED_SUFFIXES: &[&str] = &[".zstd", ".zst", ".tzst", ".tgz", ".gz"];
+            while is_compressed_destination(Path::new(stem.as_str())) {
+                match strip_one(stem, ALL_COMPRESSED_SUFFIXES) {
+                    Some(next) => *stem = next,
+                    None => {
+                        *stem = "data".to_owned();
+                        break;
+                    }
+                }
+            }
+        }
         let file_name = match stripped {
             Some(stem) if Path::new(&stem).extension().is_some() => stem,
-            Some(stem) => format!("{stem}.csv"),
+            Some(stem) if !stem.is_empty() => format!("{stem}.csv"),
+            Some(_) => "data.csv".to_owned(),
             None => {
                 let base = Path::new(&name);
                 let stem = base
@@ -170,6 +191,7 @@ impl CompressionFormat {
                 let extension = base
                     .extension()
                     .map(|extension| extension.to_string_lossy().into_owned())
+                    .filter(|ext| !is_compressed_destination(Path::new(&format!("a.{ext}"))))
                     .unwrap_or_else(|| "csv".to_owned());
                 format!("{stem}-uncompressed.{extension}")
             }
@@ -518,18 +540,22 @@ fn decode_error(path: &Path, error: io::Error) -> QuarryError {
 }
 
 /// Counts compressed bytes as they leave the file, for progress reporting. With a
-/// limit, it reads no further than that many bytes in total.
+/// limit, it reads no further than that many bytes in total (plus any validated
+/// Zstandard skippable-frame wire bytes credited separately under the skippable cap).
 struct CountingReader<R> {
     inner: R,
     count: Arc<AtomicU64>,
     limit: Option<u64>,
+    skippable_allowance: Arc<AtomicU64>,
 }
 
 impl<R: Read> Read for CountingReader<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let buffer = match self.limit {
             Some(limit) => {
-                let remaining = limit.saturating_sub(self.count.load(Ordering::Relaxed));
+                let effective_limit =
+                    limit.saturating_add(self.skippable_allowance.load(Ordering::Relaxed));
+                let remaining = effective_limit.saturating_sub(self.count.load(Ordering::Relaxed));
                 if remaining == 0 && !buffer.is_empty() {
                     return Err(io::Error::other(BudgetSpent));
                 }
@@ -599,12 +625,14 @@ fn source_reader(
     cancel: Option<Arc<AtomicBool>>,
     require_checksum: bool,
 ) -> Result<CompressedStream<SourceReader>, QuarryError> {
+    let skippable_allowance = Arc::new(AtomicU64::new(0));
     let buffered = BufReader::with_capacity(
         COMPRESSED_READ_BUFFER,
         CountingReader {
             inner: file,
             count,
             limit: None,
+            skippable_allowance: Arc::clone(&skippable_allowance),
         },
     );
     match format {
@@ -617,6 +645,7 @@ fn source_reader(
             let mut reader = ZstdFrames::try_new(buffered, require_checksum)
                 .map_err(|error| decode_error(path, error))?;
             reader.cancel = cancel;
+            reader.skippable_allowance = Some(skippable_allowance);
             Ok(CompressedStream::Zstd(reader))
         }
     }
@@ -909,6 +938,10 @@ pub(crate) struct ZstdFrames<R> {
     require_checksum: bool,
     state: ZstdState,
     cancel: Option<Arc<AtomicBool>>,
+    /// Credits validated skippable-frame wire bytes (header + payload, strictly
+    /// capped by `MAX_ZSTD_SKIPPABLE_BYTES` and `MAX_ZSTD_SKIPPABLE_FRAMES`)
+    /// so leading skippable frames within the cap do not starve bootstrap preview.
+    skippable_allowance: Option<Arc<AtomicU64>>,
 }
 
 impl<R: BufRead> ZstdFrames<R> {
@@ -934,6 +967,7 @@ impl<R: BufRead> ZstdFrames<R> {
             require_checksum,
             state: ZstdState::FrameHeader,
             cancel: None,
+            skippable_allowance: None,
         })
     }
 
@@ -1028,6 +1062,11 @@ impl<R: BufRead> ZstdFrames<R> {
             })?;
 
             if is_zstd_skippable_magic(&magic) {
+                if self.skippable_frames >= MAX_ZSTD_SKIPPABLE_FRAMES {
+                    return Err(corrupt(format!(
+                        "Zstandard skippable frame count exceeds Quarry's {MAX_ZSTD_SKIPPABLE_FRAMES}-frame limit."
+                    )));
+                }
                 let mut size_bytes = [0_u8; 4];
                 read_zstd_header_bytes(
                     &mut self.input,
@@ -1040,6 +1079,9 @@ impl<R: BufRead> ZstdFrames<R> {
                     return Err(corrupt(format!(
                         "Zstandard skippable frames exceed Quarry's {MAX_ZSTD_SKIPPABLE_BYTES}-byte limit."
                     )));
+                }
+                if let Some(allowance) = &self.skippable_allowance {
+                    allowance.fetch_add(frame_size.saturating_add(8), Ordering::Relaxed);
                 }
                 let mut remaining = frame_size;
                 let mut discard = [0_u8; HEADER_CANCEL_CHECK_BYTES];

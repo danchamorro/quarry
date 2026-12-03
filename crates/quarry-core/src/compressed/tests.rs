@@ -2873,14 +2873,29 @@ fn zstd_rejects_corrupt_headers_legacy_dict_oversized_windows_and_trailing_data(
 }
 
 #[test]
-fn zstd_window_log_27_bootstraps_fast_and_respects_max_decompressed_bytes() {
+fn zstd_window_log_27_bootstraps_bounded_prefix_and_respects_max_decompressed_bytes() {
     let source_dir = tempfile::tempdir().unwrap();
-    // Build a streaming (no-FCS) frame with an actual windowLog = 27 (128 MiB) header.
-    let mut csv = String::from("id,region,value\n");
-    for i in 0..8_000 {
-        csv.push_str(&format!("{i},north,{}\n", i * 7));
+    // Build a multi-block streaming (no-FCS) frame with an actual windowLog = 27 (128 MiB)
+    // header and varied payload so compressed output exceeds 256 KiB (substantial unread tail).
+    let mut csv = String::from("id,region,token\n");
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    for i in 0..14_000_u64 {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let a = state;
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let b = state;
+        csv.push_str(&format!("{i},north,{a:016x}{b:016x}\n"));
     }
     let bytes = zstd_frame_custom(csv.as_bytes(), true, false, Some(MAX_ZSTD_WINDOW_LOG));
+    assert!(
+        bytes.len() > 256 * 1024,
+        "expected multi-block compressed fixture > 256 KiB, got {} bytes",
+        bytes.len()
+    );
     // Prove the frame actually declares a non-single-segment 128 MiB window (wd = 17 << 3 = 0x88).
     assert_eq!(bytes[4] & 0x20, 0, "expected non-single-segment frame");
     assert_eq!(
@@ -2891,8 +2906,10 @@ fn zstd_window_log_27_bootstraps_fast_and_respects_max_decompressed_bytes() {
     );
     let path = write(source_dir.path(), "window27.csv.zst", &bytes);
 
-    let started = Instant::now();
-    let bootstrap = CompressedBootstrap::open(
+    // A tight compressed_budget (128 KiB) plus bootstrap_limit (64 KiB) is strictly
+    // smaller than the >256 KiB compressed stream, proving deterministically (with no
+    // wall-clock deadline) that bootstrap reads only a bounded prefix.
+    let bootstrap = CompressedBootstrap::open_with_budget(
         &path,
         OpenOptions {
             bootstrap_limit: 64 * 1024,
@@ -2901,6 +2918,7 @@ fn zstd_window_log_27_bootstraps_fast_and_respects_max_decompressed_bytes() {
         },
         None,
         None,
+        128 * 1024,
     )
     .unwrap();
     assert_eq!(bootstrap.format(), CompressionFormat::Zstd);
@@ -2909,11 +2927,6 @@ fn zstd_window_log_27_bootstraps_fast_and_respects_max_decompressed_bytes() {
     assert_eq!(bootstrap.checksum_coverage(), None);
     assert!(!bootstrap.saw_unchecksummed_frame());
     assert!(!bootstrap.first_rows.is_empty());
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "windowLog=27 bootstrap should stream first block immediately, took {:?}",
-        started.elapsed()
-    );
 
     // Corrupting the late 4-byte checksum trailer beyond bootstrap_limit must not cause
     // bootstrap to claim verified checksums, and full decompression must reject it.
@@ -2924,8 +2937,8 @@ fn zstd_window_log_27_bootstraps_fast_and_respects_max_decompressed_bytes() {
     let late_bootstrap = CompressedBootstrap::open(
         &late_bad_path,
         OpenOptions {
-            bootstrap_limit: 4 * 1024,
-            sample_bytes: 4 * 1024,
+            bootstrap_limit: 8 * 1024,
+            sample_bytes: 8 * 1024,
             ..OpenOptions::default()
         },
         None,
@@ -3236,4 +3249,74 @@ fn zstd_cancellation_stops_skippable_and_body_reads() {
         "body cancellation drained entire frame ({} bytes)",
         frame.len()
     );
+}
+
+#[test]
+fn zstd_leading_max_skippable_frame_bootstraps_and_rejects_oversize_or_truncated() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let csv = b"id,city\n1,Quito\n2,Lima\n";
+    let data_frame = zstd_frame(csv, true);
+
+    // 1. A validated leading skippable frame at the full 16 MiB cap must NOT exhaust
+    //    the bootstrap compressed-input budget before the CSV preview rows are read.
+    let max_len = MAX_ZSTD_SKIPPABLE_BYTES as usize;
+    let mut at_cap = Vec::with_capacity(8 + max_len + data_frame.len());
+    at_cap.extend_from_slice(&[0x50, 0x2a, 0x4d, 0x18]);
+    at_cap.extend_from_slice(&(max_len as u32).to_le_bytes());
+    at_cap.resize(8 + max_len, 0xab);
+    at_cap.extend_from_slice(&data_frame);
+    let at_cap_path = write(source_dir.path(), "leading_16mib_skip.csv.zst", &at_cap);
+    let bootstrap =
+        CompressedBootstrap::open(&at_cap_path, OpenOptions::default(), None, None).unwrap();
+    assert_eq!(bootstrap.format(), CompressionFormat::Zstd);
+    assert_eq!(bootstrap.first_rows.len(), 3);
+    assert_eq!(
+        bootstrap.first_rows[1].fields,
+        vec![b"1".to_vec(), b"Quito".to_vec()]
+    );
+
+    // 2. One byte over the 16 MiB skippable cap is still rejected immediately.
+    let mut over_cap = Vec::with_capacity(16);
+    over_cap.extend_from_slice(&[0x50, 0x2a, 0x4d, 0x18]);
+    over_cap.extend_from_slice(&((max_len as u32) + 1).to_le_bytes());
+    let over_cap_path = write(source_dir.path(), "over_16mib_skip.csv.zst", &over_cap);
+    let err =
+        CompressedBootstrap::open(&over_cap_path, OpenOptions::default(), None, None).unwrap_err();
+    assert!(reason(&err).contains("skippable"), "{err}");
+
+    // 3. A truncated leading skippable frame within the cap is still rejected.
+    let mut trunc = Vec::with_capacity(64);
+    trunc.extend_from_slice(&[0x50, 0x2a, 0x4d, 0x18]);
+    trunc.extend_from_slice(&(max_len as u32).to_le_bytes());
+    trunc.extend_from_slice(&[0xcd; 32]);
+    let trunc_path = write(source_dir.path(), "trunc_16mib_skip.csv.zst", &trunc);
+    let err =
+        CompressedBootstrap::open(&trunc_path, OpenOptions::default(), None, None).unwrap_err();
+    assert!(reason(&err).contains("truncated"), "{err}");
+}
+
+#[test]
+fn suggested_uncompressed_path_strips_nested_compressed_suffixes() {
+    for (format, input, expected) in [
+        (CompressionFormat::Zstd, "sales.csv.zst", "sales.csv"),
+        (CompressionFormat::Zstd, "sales.csv.zstd", "sales.csv"),
+        (CompressionFormat::Zstd, "sales.csv.zst.zstd", "sales.csv"),
+        (CompressionFormat::Zstd, "sales.zst.zstd", "sales.csv"),
+        (CompressionFormat::Zstd, "sales.gz.zst", "sales.csv"),
+        (CompressionFormat::Gzip, "sales.csv.zst.gz", "sales.csv"),
+        (CompressionFormat::Zstd, ".zst.zstd", "data.csv"),
+        (
+            CompressionFormat::Zstd,
+            "sales.csv",
+            "sales-uncompressed.csv",
+        ),
+    ] {
+        let suggested = format.suggested_uncompressed_path(Path::new(input));
+        assert_eq!(suggested, PathBuf::from(expected), "input={input}");
+        assert!(
+            !is_compressed_destination(&suggested),
+            "suggested path for {input} must not be a compressed destination: {}",
+            suggested.display()
+        );
+    }
 }
