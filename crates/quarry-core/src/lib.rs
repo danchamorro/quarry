@@ -49,16 +49,17 @@ pub use case::CaseSensitivity;
 pub use cleanup::{CleanupOperation, ColumnCleanup};
 pub use column_discovery::ColumnDiscoveryJob;
 pub use combine::{
-    CombineDriftReport, CombineFileDrift, CombineInput, CombineJob, CombineOptions, CombinePlan,
-    CombineProgress, CombineSchemaMode, CombineSummary, HeaderMatchMode, MAX_COMBINE_DRIFT_ITEMS,
-    NormalizedHeaderMapping, SourceFileColumnOptions, check_combine_files,
-    check_combine_files_with_encoding,
+    CombineDriftReport, CombineExpansionGuard, CombineFileDrift, CombineInput, CombineJob,
+    CombineOptions, CombinePlan, CombineProgress, CombineSchemaMode, CombineSummary,
+    HeaderMatchMode, MAX_COMBINE_DRIFT_ITEMS, NormalizedHeaderMapping, SourceFileColumnOptions,
+    check_combine_files, check_combine_files_with_encoding,
 };
 pub use combine_expand::{
     CombineExclusion, CombineExclusionReason, CombineExpansionReport, CombineFolderOptions,
     MAX_COMBINE_EXAMINED_ENTRIES, MAX_COMBINE_EXCLUSIONS_REPORTED, MAX_COMBINE_GLOB_BYTES,
     MAX_COMBINE_INPUTS, MAX_COMBINE_RECURSION_DEPTH, check_combine_destination_against_expansion,
-    compare_paths_naturally_nfc, expand_combine_folder, sort_combine_paths_naturally,
+    compare_paths_naturally_nfc, expand_combine_folder, expand_combine_folder_cancellable,
+    sort_combine_paths_naturally,
 };
 /// Debug-build checkpoints for tests of decompression workers; absent in release builds.
 #[cfg(any(test, debug_assertions))]

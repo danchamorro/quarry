@@ -4,26 +4,31 @@
 use crate::compressed::{COMPRESSED_DESTINATION, DecompressionSlot, DecompressionSlots};
 use crate::{CapturedDocument, DelimiterMode, Document, DocumentId, DocumentProbe, FailedOpen};
 use quarry_core::{
-    CombineExpansionReport, CombineFolderOptions, CombineJob, CombineOptions, CombinePlan,
-    CombineProgress, CombineSchemaMode, CombineSummary, CompressedOpenConfig,
-    CompressedRawDecompressJob, CompressedSourceGuard, DecompressedCopy, Diagnostic, Encoding,
-    HeaderMatchMode, HeaderMode, InspectionEdits, InspectionJob, InspectionOptions,
-    InspectionProgress, InspectionReport, InspectionStatus, JoinCase, JoinConfig, JoinFormat,
-    JoinHeader, JoinInput, JoinJob, JoinMode, JoinOutputColumn, JoinOutputOptions, JoinPlan,
-    JoinProgress, JoinSource, JoinSummary, MAX_COMBINE_RECURSION_DEPTH, QuarryError, RecoveryJob,
-    RecoverySummary, Session, SourceFileColumnOptions, SourcePreview, StorageSpace,
-    WorkingCopyCleanup, analyze_join_with_working, check_combine_destination_against_expansion,
+    CombineExpansionGuard, CombineExpansionReport, CombineFolderOptions, CombineJob,
+    CombineOptions, CombinePlan, CombineProgress, CombineSchemaMode, CombineSummary,
+    CompressedOpenConfig, CompressedRawDecompressJob, CompressedSourceGuard, DecompressedCopy,
+    Diagnostic, Encoding, HeaderMatchMode, HeaderMode, InspectionEdits, InspectionJob,
+    InspectionOptions, InspectionProgress, InspectionReport, InspectionStatus, JoinCase,
+    JoinConfig, JoinFormat, JoinHeader, JoinInput, JoinJob, JoinMode, JoinOutputColumn,
+    JoinOutputOptions, JoinPlan, JoinProgress, JoinSource, JoinSummary,
+    MAX_COMBINE_RECURSION_DEPTH, QuarryError, RecoveryJob, RecoverySummary, Session,
+    SourceFileColumnOptions, SourcePreview, StorageSpace, WorkingCopyCleanup,
+    analyze_join_with_working, check_combine_destination_against_expansion,
     check_combine_files_with_encoding, check_storage, expand_combine_folder,
-    read_join_header_with_format, read_join_working_header, sort_combine_paths_naturally,
+    expand_combine_folder_cancellable, read_join_header_with_format, read_join_working_header,
+    sort_combine_paths_naturally,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::thread::{self, JoinHandle};
 
 // =============================================================================
 // Combine Files workflow
 // =============================================================================
+
+type ExpandFolderResult = Result<Option<CombineExpansionReport>, QuarryError>;
 
 /// UI-neutral controller for multi-file combination (Strict default + AlignByHeader v2).
 pub struct CombineWorkflow {
@@ -35,11 +40,16 @@ pub struct CombineWorkflow {
     pub header_match: HeaderMatchMode,
     pub include_source_file: bool,
     pub source_file_column_name: String,
-    pub folder_root: Option<PathBuf>,
+    /// Frozen folder-expansion guard attached to the active selection (immutable until replaced
+    /// by another successful expansion or `clear_paths()`).
+    pub frozen_expansion: Option<CombineExpansionGuard>,
+    /// Editable glob pattern for the *next* folder expansion.
     pub folder_glob: String,
+    /// Editable recursion depth for the *next* folder expansion.
     pub folder_max_depth: usize,
     pub expansion_report: Option<CombineExpansionReport>,
     pub plan: Option<CombinePlan>,
+    expanding: Option<(JoinHandle<ExpandFolderResult>, Arc<AtomicBool>)>,
     checking: Option<CombineJob<CombinePlan>>,
     writing: Option<CombineJob<CombineSummary>>,
     storage_check: Option<JoinHandle<Result<StorageSpace, String>>>,
@@ -62,11 +72,12 @@ impl Default for CombineWorkflow {
             header_match: HeaderMatchMode::Exact,
             include_source_file: false,
             source_file_column_name: SourceFileColumnOptions::default().column_name,
-            folder_root: None,
+            frozen_expansion: None,
             folder_glob: "*.csv".to_owned(),
             folder_max_depth: 0,
             expansion_report: None,
             plan: None,
+            expanding: None,
             checking: None,
             writing: None,
             storage_check: None,
@@ -82,7 +93,18 @@ impl Default for CombineWorkflow {
 
 impl CombineWorkflow {
     pub fn busy(&self) -> bool {
-        self.checking.is_some() || self.writing.is_some() || self.storage_check.is_some()
+        self.expanding.is_some()
+            || self.checking.is_some()
+            || self.writing.is_some()
+            || self.storage_check.is_some()
+    }
+
+    pub fn is_expanding(&self) -> bool {
+        self.expanding.is_some()
+    }
+
+    pub fn folder_root(&self) -> Option<&Path> {
+        self.frozen_expansion.as_ref().map(|g| g.root.as_path())
     }
 
     pub fn running_writer(&self) -> bool {
@@ -117,13 +139,6 @@ impl CombineWorkflow {
         let mut changed = false;
         for path in paths {
             if !self.paths.contains(&path) {
-                if let Some(root) = self.folder_root.as_deref() {
-                    let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
-                    if !canon.starts_with(root) {
-                        self.folder_root = None;
-                        self.expansion_report = None;
-                    }
-                }
                 self.paths.push(path);
                 changed = true;
             }
@@ -218,7 +233,7 @@ impl CombineWorkflow {
             return;
         }
         self.paths.clear();
-        self.folder_root = None;
+        self.frozen_expansion = None;
         self.expansion_report = None;
         self.invalidate();
     }
@@ -228,13 +243,32 @@ impl CombineWorkflow {
             return;
         }
         let before = self.paths.clone();
-        sort_combine_paths_naturally(&mut self.paths, self.folder_root.as_deref());
+        let root = self.folder_root().map(Path::to_path_buf);
+        sort_combine_paths_naturally(&mut self.paths, root.as_deref());
         if self.paths != before {
             self.invalidate();
         }
     }
 
-    /// Expands a folder once using bounded glob/depth rules and freezes the sorted match list.
+    fn apply_expansion_report(&mut self, report: CombineExpansionReport) {
+        self.invalidate();
+        self.paths = report.selected.clone();
+        self.frozen_expansion = Some(CombineExpansionGuard {
+            root: report.root.clone(),
+            glob: report.glob.clone(),
+            max_depth: report.max_depth,
+        });
+        let matched = report.selected.len();
+        self.expansion_report = Some(report);
+        if matched < 2 {
+            self.message = Some(format!(
+                "Folder expansion matched {matched} file(s); select at least 2 files to combine."
+            ));
+        }
+    }
+
+    /// Expands a folder synchronously (primarily for tests/headless callers).
+    /// On error, preserves the previous selection and frozen expansion guard atomically.
     pub fn expand_folder(&mut self, root: PathBuf, glob: String, max_depth: usize) {
         if self.busy() {
             return;
@@ -247,30 +281,48 @@ impl CombineWorkflow {
         };
         self.folder_glob = effective_glob.clone();
         self.folder_max_depth = clamped_depth;
-        self.invalidate();
         match expand_combine_folder(CombineFolderOptions {
             root,
             glob: effective_glob,
             max_depth: clamped_depth,
             destination: None,
         }) {
-            Ok(report) => {
-                self.paths = report.selected.clone();
-                self.folder_root = Some(report.root.clone());
-                let matched = report.selected.len();
-                self.expansion_report = Some(report);
-                if matched < 2 {
-                    self.message = Some(format!(
-                        "Folder expansion matched {matched} file(s); select at least 2 files to combine."
-                    ));
-                }
-            }
-            Err(error) => {
-                self.expansion_report = None;
-                self.folder_root = None;
-                self.record_error(error);
-            }
+            Ok(report) => self.apply_expansion_report(report),
+            Err(error) => self.record_error(error),
         }
+    }
+
+    /// Starts non-blocking, cancellable background folder expansion.
+    /// On failure or cancellation, preserves the previous selection and frozen guard atomically.
+    pub fn start_expand_folder(&mut self, root: PathBuf, glob: String, max_depth: usize) {
+        if self.busy() {
+            return;
+        }
+        let clamped_depth = max_depth.min(MAX_COMBINE_RECURSION_DEPTH);
+        let effective_glob = if glob.trim().is_empty() {
+            "*.csv".to_owned()
+        } else {
+            glob.trim().to_owned()
+        };
+        self.folder_glob = effective_glob.clone();
+        self.folder_max_depth = clamped_depth;
+        self.message = None;
+        self.problem_path = None;
+        self.cancel_requested = false;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_worker = Arc::clone(&cancel);
+        let handle = thread::spawn(move || {
+            expand_combine_folder_cancellable(
+                CombineFolderOptions {
+                    root,
+                    glob: effective_glob,
+                    max_depth: clamped_depth,
+                    destination: None,
+                },
+                Some(cancel_worker.as_ref()),
+            )
+        });
+        self.expanding = Some((handle, cancel));
     }
 
     fn record_error(&mut self, error: QuarryError) {
@@ -306,7 +358,8 @@ impl CombineWorkflow {
                 schema_mode: self.schema_mode,
                 header_match: self.header_match,
                 source_file_column,
-                relative_root: self.folder_root.clone(),
+                relative_root: self.folder_root().map(Path::to_path_buf),
+                expansion_guard: self.frozen_expansion.clone(),
             },
             self.encoding,
         ) {
@@ -329,12 +382,12 @@ impl CombineWorkflow {
             self.message = Some(COMPRESSED_DESTINATION.into());
             return;
         }
-        if let Some(root) = self.folder_root.as_deref()
+        if let Some(guard) = self.frozen_expansion.as_ref()
             && let Err(error) = check_combine_destination_against_expansion(
                 &destination,
-                root,
-                &self.folder_glob,
-                self.folder_max_depth,
+                &guard.root,
+                &guard.glob,
+                guard.max_depth,
             )
         {
             self.space = None;
@@ -414,6 +467,9 @@ impl CombineWorkflow {
     }
 
     pub fn cancel(&mut self) {
+        if let Some((_, cancel)) = &self.expanding {
+            cancel.store(true, AtomicOrdering::Release);
+        }
         if let Some(job) = &self.checking {
             job.cancel();
         }
@@ -426,6 +482,25 @@ impl CombineWorkflow {
     /// Returns `true` when any job transitioned or updated visible state.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        if self
+            .expanding
+            .as_ref()
+            .is_some_and(|(handle, _)| handle.is_finished())
+        {
+            changed = true;
+            let (handle, _) = self.expanding.take().unwrap();
+            match handle.join() {
+                Ok(Ok(Some(report))) => self.apply_expansion_report(report),
+                Ok(Ok(None)) => {
+                    self.message = Some("Folder expansion cancelled.".into());
+                }
+                Ok(Err(error)) => self.record_error(error),
+                Err(_) => {
+                    self.message = Some("Folder expansion failed unexpectedly.".into());
+                }
+            }
+            self.cancel_requested = false;
+        }
         if self
             .checking
             .as_ref()
@@ -2321,16 +2396,31 @@ mod tests {
         );
         assert_eq!(plan.drift.files_with_drift, 2);
 
-        // Destination matching the folder expansion glob must be rejected immediately.
+        // Destination matching the folder expansion glob must be rejected immediately,
+        // even if the user edits the pending folder glob to `*.tsv` afterwards (H2).
+        wf.set_folder_query("*.tsv".to_owned(), 0);
         wf.prepare_destination(dir.path().join("combined.csv"), |_| false);
         assert!(wf.destination.is_none());
         assert!(
             wf.message
                 .as_deref()
                 .is_some_and(|m| m.contains("matches this folder expansion pattern")),
-            "expected glob alias error, got {:?}",
+            "expected glob alias error against frozen expansion, got {:?}",
             wf.message
         );
+
+        // A failed replacement expansion preserves the active selection and frozen guard atomically.
+        wf.start_expand_folder(dir.path().join("nonexistent-dir"), "*.csv".to_owned(), 0);
+        for _ in 0..200 {
+            wf.poll();
+            if !wf.busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(wf.paths.len(), 2);
+        assert!(wf.frozen_expansion.is_some());
+        assert!(wf.plan.is_some());
 
         // Saving outside the folder succeeds end-to-end.
         let out_path = out_dir.path().join("combined.csv");

@@ -181,6 +181,7 @@ struct CombineDialogState {
     folder_depth: Entity<ChoiceState>,
     glob_input: Entity<InputState>,
     source_col_input: Entity<InputState>,
+    file_page: Entity<usize>,
     _subs: Vec<Subscription>,
 }
 
@@ -242,6 +243,7 @@ pub fn open_combine_dialog(
             .placeholder("_source_file")
             .default_value(init_source_col)
     });
+    let file_page = cx.new(|_| 0_usize);
 
     let state = cx.new(|cx| {
         let c1 = controller.clone();
@@ -258,6 +260,7 @@ pub fn open_combine_dialog(
 
         let subs = vec![
             cx.observe(&controller, |_, _, cx| cx.notify()),
+            cx.observe(&file_page, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &delimiter,
                 window,
@@ -349,6 +352,7 @@ pub fn open_combine_dialog(
             folder_depth: folder_depth.clone(),
             glob_input: glob_input.clone(),
             source_col_input: source_col_input.clone(),
+            file_page: file_page.clone(),
             _subs: subs,
         }
     });
@@ -390,11 +394,12 @@ pub fn open_combine_dialog(
                 let has_header = wf.has_header;
                 let schema_is_align = wf.schema_mode == CombineSchemaMode::AlignByHeader;
                 let include_source_file = wf.include_source_file;
-                let folder_root = wf.folder_root.clone();
-                let folder_glob = wf.folder_glob.clone();
-                let folder_max_depth = wf.folder_max_depth;
+                let frozen_expansion = wf.frozen_expansion.clone();
+                let folder_root = frozen_expansion.as_ref().map(|g| g.root.clone());
+                let problem_path = wf.problem_path.clone();
                 let expansion_report = wf.expansion_report.clone();
                 let plan_drift = wf.plan.as_ref().map(|p| p.drift.clone());
+                let plan_columns = wf.plan.as_ref().map(|p| p.columns);
                 let plan_output_delim = wf.plan.as_ref().map(|p| p.delimiter);
                 let busy = wf.busy();
                 let message = wf.message.clone();
@@ -421,24 +426,27 @@ pub fn open_combine_dialog(
                         .unwrap_or_else(|| " (checking disk space…)".into());
                     format!("Output: {}{}", d.display(), space_note)
                 });
-                let progress_text = wf
-                    .check_progress()
-                    .map(|p| {
-                        format!(
-                            "Checking file {} of {}…",
-                            (p.file_index + 1).min(p.files.max(1)),
-                            p.files
-                        )
-                    })
-                    .or_else(|| {
-                        wf.write_progress().map(|p| {
+                let progress_text = if wf.is_expanding() {
+                    Some("Expanding folder…".to_owned())
+                } else {
+                    wf.check_progress()
+                        .map(|p| {
                             format!(
-                                "Combining file {} of {}…",
+                                "Checking file {} of {}…",
                                 (p.file_index + 1).min(p.files.max(1)),
                                 p.files
                             )
                         })
-                    });
+                        .or_else(|| {
+                            wf.write_progress().map(|p| {
+                                format!(
+                                    "Combining file {} of {}…",
+                                    (p.file_index + 1).min(p.files.max(1)),
+                                    p.files
+                                )
+                            })
+                        })
+                };
                 let result_text = wf.result.as_ref().map(|r| {
                     format!(
                         "Combined {} rows ({}) to {}",
@@ -464,9 +472,18 @@ pub fn open_combine_dialog(
                 let depth_for_folder = st.folder_depth.clone();
                 let src_input_ent = st.source_col_input.clone();
                 let src_input_for_chk = st.source_col_input.clone();
+                let file_page_ent = st.file_page.clone();
 
-                let hidden_path_count = paths.len().saturating_sub(MAX_VISIBLE_COMBINE_PATHS);
-                let visible_paths = &paths[..paths.len().min(MAX_VISIBLE_COMBINE_PATHS)];
+                let total_pages = paths.len().div_ceil(MAX_VISIBLE_COMBINE_PATHS).max(1);
+                let current_page = (*file_page_ent.read(cx)).min(total_pages - 1);
+                let page_start = current_page * MAX_VISIBLE_COMBINE_PATHS;
+                let page_end = (page_start + MAX_VISIBLE_COMBINE_PATHS).min(paths.len());
+                let visible_paths = &paths[page_start..page_end];
+                let problem_page = problem_path
+                    .as_deref()
+                    .and_then(|prob| paths.iter().position(|p| p == prob))
+                    .map(|idx| idx / MAX_VISIBLE_COMBINE_PATHS)
+                    .filter(|&p| p != current_page);
 
                 let body = div()
                     .id("combine-dialog-scroll")
@@ -620,7 +637,7 @@ pub fn open_combine_dialog(
                                         .disabled(busy),
                                 ),
                             )
-                            .when_some(folder_root.clone(), |el, root| {
+                            .when_some(frozen_expansion.clone(), |el, guard| {
                                 el.child(
                                     div()
                                         .flex_1()
@@ -629,11 +646,13 @@ pub fn open_combine_dialog(
                                         .text_color(cx.theme().muted_foreground)
                                         .child(format!(
                                             "Root: {} ({}, depth {})",
-                                            root.file_name()
-                                                .unwrap_or(root.as_os_str())
+                                            guard
+                                                .root
+                                                .file_name()
+                                                .unwrap_or(guard.root.as_os_str())
                                                 .to_string_lossy(),
-                                            folder_glob,
-                                            folder_max_depth
+                                            guard.glob,
+                                            guard.max_depth
                                         )),
                                 )
                             }),
@@ -661,7 +680,8 @@ pub fn open_combine_dialog(
                                         .child("No files added yet."),
                                 )
                             })
-                            .children(visible_paths.iter().enumerate().map(|(ix, path)| {
+                            .children(visible_paths.iter().enumerate().map(|(offset, path)| {
+                                let ix = page_start + offset;
                                 let c_up = ctrl.clone();
                                 let c_dn = ctrl.clone();
                                 let c_rm = ctrl.clone();
@@ -727,19 +747,79 @@ pub fn open_combine_dialog(
                                             }),
                                     )
                             }))
-                            .when(hidden_path_count > 0, |list| {
-                                let more_text = format!(
-                                    "… and {hidden_path_count} more selected files (total: {})",
-                                    paths.len()
-                                );
+                            .when(total_pages > 1, |list| {
+                                let page_prev = file_page_ent.clone();
+                                let page_next = file_page_ent.clone();
+                                let page_prob = file_page_ent.clone();
                                 list.child(
                                     div()
-                                        .id("combine-file-list-more")
-                                        .role(Role::ListItem)
-                                        .aria_label(more_text.clone())
-                                        .text_size(px(11.))
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(more_text),
+                                        .id("combine-file-list-pagination")
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .pt_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!(
+                                                    "Showing {}–{} of {} files (page {} of {})",
+                                                    page_start + 1,
+                                                    page_end,
+                                                    paths.len(),
+                                                    current_page + 1,
+                                                    total_pages
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .when_some(problem_page, |bar, target_page| {
+                                                    let page_prob = page_prob.clone();
+                                                    bar.child(
+                                                        Button::new("combine-page-problem")
+                                                            .label("Jump to Problem")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .on_click(move |_, _, cx| {
+                                                                page_prob.update(cx, |p, cx| {
+                                                                    *p = target_page;
+                                                                    cx.notify();
+                                                                });
+                                                            }),
+                                                    )
+                                                })
+                                                .child(
+                                                    Button::new("combine-page-prev")
+                                                        .label("Prev")
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .disabled(current_page == 0)
+                                                        .on_click(move |_, _, cx| {
+                                                            page_prev.update(cx, |p, cx| {
+                                                                *p = p.saturating_sub(1);
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                )
+                                                .child(
+                                                    Button::new("combine-page-next")
+                                                        .label("Next")
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .disabled(current_page + 1 >= total_pages)
+                                                        .on_click(move |_, _, cx| {
+                                                            page_next.update(cx, |p, cx| {
+                                                                *p = (*p + 1)
+                                                                    .min(total_pages - 1);
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                ),
+                                        ),
                                 )
                             }),
                     )
@@ -951,17 +1031,38 @@ pub fn open_combine_dialog(
                                 || d.files_with_drift > 0
                         }),
                         |el, drift| {
-                            let mut all_cols = drift.union_headers.clone();
-                            if let Some(ref sc) = drift.source_file_column {
-                                all_cols.push(sc.clone());
-                            }
-                            let cols_preview = if all_cols.len() <= 12 {
-                                all_cols.join(", ")
+                            let total_cols = plan_columns.unwrap_or_else(|| {
+                                drift.union_headers.len()
+                                    + usize::from(drift.source_file_column.is_some())
+                            });
+                            let schema_heading = if drift.union_headers.is_empty() {
+                                match drift.source_file_column.as_deref() {
+                                    Some(sc) => {
+                                        let data_cols = total_cols.saturating_sub(1);
+                                        format!(
+                                            "Schema report — {total_cols} output columns ({data_cols} headerless data columns + appended source column \"{sc}\")"
+                                        )
+                                    }
+                                    None => {
+                                        format!("Schema report — {total_cols} output columns")
+                                    }
+                                }
                             } else {
+                                let mut all_cols = drift.union_headers.clone();
+                                if let Some(ref sc) = drift.source_file_column {
+                                    all_cols.push(sc.clone());
+                                }
+                                let cols_preview = if all_cols.len() <= 12 {
+                                    all_cols.join(", ")
+                                } else {
+                                    format!(
+                                        "{}, … (+{} more)",
+                                        all_cols[..12].join(", "),
+                                        all_cols.len() - 12
+                                    )
+                                };
                                 format!(
-                                    "{}, … (+{} more)",
-                                    all_cols[..12].join(", "),
-                                    all_cols.len() - 12
+                                    "Schema report — {total_cols} output columns: {cols_preview}"
                                 )
                             };
                             let mut notes = Vec::new();
@@ -995,11 +1096,7 @@ pub fn open_combine_dialog(
                                         div()
                                             .text_size(px(12.))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .child(format!(
-                                                "Schema report — {} output columns: {}",
-                                                all_cols.len(),
-                                                cols_preview
-                                            )),
+                                            .child(schema_heading),
                                     )
                                     .children(notes.into_iter().map(|note| {
                                         div()
@@ -1170,8 +1267,7 @@ pub fn open_combine_dialog(
                             .on_click(move |_, _, cx| {
                                 let wf = c_dest.read(cx).combine();
                                 let default_dir = wf
-                                    .folder_root
-                                    .as_deref()
+                                    .folder_root()
                                     .and_then(|r| r.parent())
                                     .filter(|p| !p.as_os_str().is_empty())
                                     .or_else(|| {

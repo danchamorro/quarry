@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 
 use crate::Encoding;
-use crate::combine_expand::{MAX_COMBINE_INPUTS, path_to_slash_string};
+use crate::combine_expand::MAX_COMBINE_INPUTS;
 use crate::encoding::RecordScanner;
 use crate::export::{ExportTarget, UTF8_BOM, source_matches_stamp};
-use crate::source_stamp::FileIdentity;
-use crate::storage::output_parent;
+use crate::source_stamp::{FileIdentity, open_regular_file};
+use crate::storage::{output_parent, storage_error};
+use crate::unicode_nfc::unicode_case_fold;
 use crate::{
     DEFAULT_MAX_RECORD_BYTES, DEFAULT_READ_CHUNK, DEFAULT_SAMPLE_BYTES, FilterExportOutcome,
     MAX_TRANSFORMATION_COLUMNS, QuarryError, SourceStamp, check_storage, detect_file_delimiter,
@@ -21,6 +22,20 @@ use quarry_delimited::parse_record_with_field_limit;
 
 /// Maximum number of per-file drift entries retained in [`CombineDriftReport`].
 pub const MAX_COMBINE_DRIFT_ITEMS: usize = 200;
+/// Maximum UTF-8 bytes kept per individual display header/label in [`CombineDriftReport`].
+const MAX_DRIFT_LABEL_BYTES: usize = 256;
+/// Maximum column names listed per file in each drift category (`added`, `missing`, `mapped`).
+const MAX_DRIFT_COLUMNS_PER_FILE: usize = 64;
+/// Total text budget retained across all strings in [`CombineDriftReport`].
+const MAX_DRIFT_REPORT_TEXT_BYTES: usize = 256 * 1024;
+
+/// Frozen folder-expansion guard re-checked against the pinned destination directory at write time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CombineExpansionGuard {
+    pub root: PathBuf,
+    pub glob: String,
+    pub max_depth: usize,
+}
 
 /// Schema handling mode when combining multiple delimited files.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,6 +93,9 @@ pub struct CombineOptions {
     /// Optional root folder (e.g. from folder expansion) used to render relative paths when
     /// `_source_file` automatically switches from basenames due to collisions.
     pub relative_root: Option<PathBuf>,
+    /// Optional frozen folder-expansion rule re-checked against the pinned output parent in
+    /// `CombinePlan::start_write` to prevent symlink-parent TOCTOU self-matching outputs.
+    pub expansion_guard: Option<CombineExpansionGuard>,
 }
 
 impl Default for CombineOptions {
@@ -89,6 +107,7 @@ impl Default for CombineOptions {
             header_match: HeaderMatchMode::Exact,
             source_file_column: None,
             relative_root: None,
+            expansion_guard: None,
         }
     }
 }
@@ -159,6 +178,7 @@ pub struct CombinePlan {
     leading_bom: bool,
     output_headers: Vec<Vec<u8>>,
     source_file_column_name: Option<Vec<u8>>,
+    expansion_guard: Option<CombineExpansionGuard>,
 }
 
 #[derive(Debug)]
@@ -268,7 +288,8 @@ fn input_error(path: &Path, record: Option<u64>, reason: impl ToString) -> Quarr
 }
 
 fn check_source(input: &CombineInput) -> Result<File, QuarryError> {
-    let file = File::open(&input.path).map_err(|error| input_error(&input.path, None, error))?;
+    let file =
+        open_regular_file(&input.path).map_err(|error| input_error(&input.path, None, error))?;
     if !source_matches_stamp(&file, &input.path, &input.stamp)? {
         return Err(input_error(
             &input.path,
@@ -303,28 +324,92 @@ fn header_key(bytes: &[u8], mode: HeaderMatchMode) -> Vec<u8> {
     match mode {
         HeaderMatchMode::Exact => bytes.to_vec(),
         HeaderMatchMode::Normalized => match std::str::from_utf8(bytes) {
-            Ok(text) => text.trim().to_lowercase().into_bytes(),
+            Ok(text) => unicode_case_fold(text.trim()).into_bytes(),
             Err(_) => bytes.trim_ascii().to_ascii_lowercase(),
         },
     }
 }
 
+fn truncate_display_label(raw: &[u8], max_bytes: usize) -> String {
+    let text = String::from_utf8_lossy(raw);
+    if text.len() <= max_bytes {
+        return text.into_owned();
+    }
+    let mut end = max_bytes.saturating_sub(3);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+fn os_str_to_reversible_utf8(os: &std::ffi::OsStr) -> String {
+    if let Some(s) = os.to_str() {
+        return s.to_owned();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = os.as_bytes();
+        let mut out = String::with_capacity(bytes.len());
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            match std::str::from_utf8(rest) {
+                Ok(valid) => {
+                    out.push_str(valid);
+                    break;
+                }
+                Err(err) => {
+                    let (valid, after) = rest.split_at(err.valid_up_to());
+                    if !valid.is_empty() {
+                        out.push_str(std::str::from_utf8(valid).expect("valid utf8 prefix"));
+                    }
+                    let bad_len = err.error_len().unwrap_or(after.len());
+                    for &b in &after[..bad_len] {
+                        use std::fmt::Write;
+                        let _ = write!(&mut out, "%{b:02X}");
+                    }
+                    rest = &after[bad_len..];
+                }
+            }
+        }
+        out
+    }
+    #[cfg(not(unix))]
+    {
+        os.to_string_lossy().into_owned()
+    }
+}
+
+fn path_to_reversible_slash_string(path: &Path) -> String {
+    let mut parts = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(seg) => parts.push(os_str_to_reversible_utf8(seg)),
+            Component::CurDir => {}
+            Component::ParentDir => parts.push("..".to_owned()),
+            Component::RootDir => {}
+            Component::Prefix(p) => parts.push(os_str_to_reversible_utf8(p.as_os_str())),
+        }
+    }
+    parts.join("/")
+}
+
 fn compute_source_labels(
     canonical_paths: &[PathBuf],
     relative_root: Option<&Path>,
-) -> (Vec<String>, bool) {
+) -> Result<(Vec<String>, bool), QuarryError> {
     let basenames: Vec<String> = canonical_paths
         .iter()
         .map(|p| {
             p.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path_to_slash_string(p))
+                .map(os_str_to_reversible_utf8)
+                .unwrap_or_else(|| path_to_reversible_slash_string(p))
         })
         .collect();
     let mut seen = HashSet::with_capacity(basenames.len());
     let has_collision = basenames.iter().any(|name| !seen.insert(name.as_str()));
     if !has_collision {
-        return (basenames, false);
+        return Ok((basenames, false));
     }
 
     let preferred_root = relative_root
@@ -339,10 +424,22 @@ fn compute_source_labels(
                 .as_deref()
                 .and_then(|r| p.strip_prefix(r).ok())
                 .unwrap_or(p.as_path());
-            path_to_slash_string(rel)
+            path_to_reversible_slash_string(rel)
         })
         .collect();
-    (labels, true)
+    let mut seen_rel = HashSet::with_capacity(labels.len());
+    for (idx, label) in labels.iter().enumerate() {
+        if !seen_rel.insert(label.as_str()) {
+            return Err(input_error(
+                &canonical_paths[idx],
+                None,
+                format!(
+                    "Source file label '{label}' is ambiguous across distinct input paths. Rename the colliding file or disable the source file column."
+                ),
+            ));
+        }
+    }
+    Ok((labels, true))
 }
 
 fn common_ancestor_dir(paths: &[PathBuf]) -> Option<PathBuf> {
@@ -536,10 +633,7 @@ pub fn check_combine_files_with_encoding(
                 ));
             }
             let mut file =
-                File::open(&canonical).map_err(|error| input_error(&path, None, error))?;
-            if !file.metadata()?.is_file() {
-                return Err(input_error(&path, None, "Select a regular file."));
-            }
+                open_regular_file(&canonical).map_err(|error| input_error(&path, None, error))?;
             // Classify the open handle under the user's chosen name: a link named `.gz` to
             // plain text is rejected here as it is everywhere else.
             if let Some(problem) =
@@ -625,7 +719,7 @@ pub fn check_combine_files_with_encoding(
 
         let canonical_list: Vec<PathBuf> = prepared.iter().map(|p| p.canonical.clone()).collect();
         let (source_labels, source_uses_relative) =
-            compute_source_labels(&canonical_list, options.relative_root.as_deref());
+            compute_source_labels(&canonical_list, options.relative_root.as_deref())?;
 
         // Validate that `_source_file` column name & values can be encoded in `common_encoding`.
         if let Some(ref col_name) = source_column_name {
@@ -644,18 +738,21 @@ pub fn check_combine_files_with_encoding(
         // Full Pass 1 validation scan (one open descriptor at a time).
         struct PerFileStats {
             input: CombineInput,
-            raw_headers: Vec<Vec<u8>>,
             added_columns: Vec<String>,
+            added_columns_total: usize,
             reordered: bool,
             normalized_mappings: Vec<NormalizedHeaderMapping>,
+            normalized_mappings_total: usize,
             data_payload_bytes: u64,
             max_data_payload_bytes: usize,
+            max_data_utf8_payload_bytes: usize,
         }
 
         let mut file_stats: Vec<PerFileStats> = Vec::with_capacity(prepared.len());
         let mut strict_header: Option<Vec<Vec<u8>>> = None;
         let mut strict_width: Option<usize> = None;
         let mut union_headers: Vec<Vec<u8>> = Vec::new();
+        let mut union_headers_utf8_bytes: usize = 0;
         let mut union_keys: HashMap<Vec<u8>, usize> = HashMap::new();
         let mut total_rows = 0_u64;
         let mut raw_output_bytes = 0_u64;
@@ -682,6 +779,17 @@ pub fn check_combine_files_with_encoding(
             } else {
                 0
             };
+            let source_label_utf8_len = if source_column_name.is_some() {
+                serialized_field_encoded_len(
+                    label.as_bytes(),
+                    output_delimiter,
+                    Encoding::Utf8,
+                    false,
+                )
+                .map_err(|error| input_error(&prep.canonical, None, error))?
+            } else {
+                0
+            };
 
             let mut input = CombineInput {
                 path: prep.canonical,
@@ -697,13 +805,15 @@ pub fn check_combine_files_with_encoding(
             let mut source = check_source(&input)?;
             let mut records = 0_u64;
             let mut file_width: Option<usize> = None;
-            let mut file_raw_headers: Vec<Vec<u8>> = Vec::new();
             let mut file_column_map: Vec<usize> = Vec::new();
             let mut file_added_columns: Vec<String> = Vec::new();
+            let mut file_added_columns_total: usize = 0;
             let mut file_reordered = false;
             let mut file_norm_mappings: Vec<NormalizedHeaderMapping> = Vec::new();
+            let mut file_norm_mappings_total: usize = 0;
             let mut file_data_payload_bytes = 0_u64;
             let mut file_max_data_payload_bytes = 0_usize;
+            let mut file_max_data_utf8_payload_bytes = 0_usize;
 
             let complete = scan(
                 &mut source,
@@ -798,7 +908,6 @@ pub fn check_combine_files_with_encoding(
                                         ));
                                     }
                                     seen_in_file.insert(key.clone(), col_ix);
-                                    file_raw_headers.push(field.to_vec());
 
                                     let union_idx = if let Some(&existing_idx) =
                                         union_keys.get(&key)
@@ -807,14 +916,20 @@ pub fn check_combine_files_with_encoding(
                                             && union_headers[existing_idx].as_slice()
                                                 != field.as_ref()
                                         {
-                                            file_norm_mappings.push(NormalizedHeaderMapping {
-                                                input_header: String::from_utf8_lossy(field)
-                                                    .into_owned(),
-                                                mapped_to: String::from_utf8_lossy(
-                                                    &union_headers[existing_idx],
-                                                )
-                                                .into_owned(),
-                                            });
+                                            file_norm_mappings_total += 1;
+                                            if file_norm_mappings.len() < MAX_DRIFT_COLUMNS_PER_FILE
+                                            {
+                                                file_norm_mappings.push(NormalizedHeaderMapping {
+                                                    input_header: truncate_display_label(
+                                                        field,
+                                                        MAX_DRIFT_LABEL_BYTES,
+                                                    ),
+                                                    mapped_to: truncate_display_label(
+                                                        &union_headers[existing_idx],
+                                                        MAX_DRIFT_LABEL_BYTES,
+                                                    ),
+                                                });
+                                            }
                                         }
                                         existing_idx
                                     } else {
@@ -827,12 +942,28 @@ pub fn check_combine_files_with_encoding(
                                                 ),
                                             ));
                                         }
+                                        union_headers_utf8_bytes = union_headers_utf8_bytes
+                                            .saturating_add(field.len())
+                                            .saturating_add(1);
+                                        if union_headers_utf8_bytes > DEFAULT_MAX_RECORD_BYTES {
+                                            return Err(input_error(
+                                                &input.path,
+                                                Some(1),
+                                                "Combined union header row exceeds the 64 MiB limit.",
+                                            ));
+                                        }
                                         let new_idx = union_headers.len();
                                         union_headers.push(field.to_vec());
                                         union_keys.insert(key, new_idx);
                                         if index > 0 {
-                                            file_added_columns
-                                                .push(String::from_utf8_lossy(field).into_owned());
+                                            file_added_columns_total += 1;
+                                            if file_added_columns.len() < MAX_DRIFT_COLUMNS_PER_FILE
+                                            {
+                                                file_added_columns.push(truncate_display_label(
+                                                    field,
+                                                    MAX_DRIFT_LABEL_BYTES,
+                                                ));
+                                            }
                                         }
                                         new_idx
                                     };
@@ -875,9 +1006,11 @@ pub fn check_combine_files_with_encoding(
                     } else if !(options.has_header && row == 0) {
                         let is_first_output_record = !options.has_header && index == 0 && row == 0;
                         let mut row_payload = 0_usize;
+                        let mut row_utf8_payload = 0_usize;
                         if is_first_output_record && leading_bom {
                             row_payload =
                                 row_payload.saturating_add(common_encoding.encoded_len(UTF8_BOM)?);
+                            row_utf8_payload = row_utf8_payload.saturating_add(UTF8_BOM.len());
                         }
                         for (col_ix, field) in fields.iter().enumerate() {
                             let force_quotes = is_first_output_record
@@ -892,9 +1025,24 @@ pub fn check_combine_files_with_encoding(
                             )
                             .map_err(|error| input_error(&input.path, Some(row + 1), error))?;
                             row_payload = row_payload.saturating_add(flen);
+                            let utf8_len = if common_encoding == Encoding::Utf8 {
+                                flen
+                            } else {
+                                serialized_field_encoded_len(
+                                    field,
+                                    output_delimiter,
+                                    Encoding::Utf8,
+                                    force_quotes,
+                                )
+                                .map_err(|error| input_error(&input.path, Some(row + 1), error))?
+                            };
+                            row_utf8_payload = row_utf8_payload.saturating_add(utf8_len);
                         }
                         row_payload = row_payload.saturating_add(source_label_encoded_len);
+                        row_utf8_payload = row_utf8_payload.saturating_add(source_label_utf8_len);
                         file_max_data_payload_bytes = file_max_data_payload_bytes.max(row_payload);
+                        file_max_data_utf8_payload_bytes =
+                            file_max_data_utf8_payload_bytes.max(row_utf8_payload);
                         file_data_payload_bytes = file_data_payload_bytes
                             .checked_add(row_payload as u64)
                             .ok_or(QuarryError::InvalidOption(
@@ -925,12 +1073,14 @@ pub fn check_combine_files_with_encoding(
                     ))?;
             file_stats.push(PerFileStats {
                 input,
-                raw_headers: file_raw_headers,
                 added_columns: file_added_columns,
+                added_columns_total: file_added_columns_total,
                 reordered: file_reordered,
                 normalized_mappings: file_norm_mappings,
+                normalized_mappings_total: file_norm_mappings_total,
                 data_payload_bytes: file_data_payload_bytes,
                 max_data_payload_bytes: file_max_data_payload_bytes,
+                max_data_utf8_payload_bytes: file_max_data_utf8_payload_bytes,
             });
         }
 
@@ -953,7 +1103,7 @@ pub fn check_combine_files_with_encoding(
                 .iter()
                 .find(|h| header_key(h, options.header_match) == sc_key)
             {
-                let existing_text = String::from_utf8_lossy(existing);
+                let existing_text = truncate_display_label(existing, MAX_DRIFT_LABEL_BYTES);
                 return Err(QuarryError::CombineFile {
                     path: file_stats[0].input.path.clone(),
                     record: Some(1),
@@ -967,7 +1117,7 @@ pub fn check_combine_files_with_encoding(
         let source_file_column_bytes = source_column_name.as_ref().map(|s| s.as_bytes().to_vec());
         let union_header_strings: Vec<String> = output_headers
             .iter()
-            .map(|h| String::from_utf8_lossy(h).into_owned())
+            .map(|h| truncate_display_label(h, MAX_DRIFT_LABEL_BYTES))
             .collect();
         if let Some(ref sc_bytes) = source_file_column_bytes
             && options.has_header
@@ -979,17 +1129,17 @@ pub fn check_combine_files_with_encoding(
         let output_bytes = if !reserialize {
             raw_output_bytes
         } else {
-            let delim_and_lf_bytes = total_output_columns
-                .saturating_sub(1)
-                .saturating_add(1)
-                .saturating_mul(common_encoding.width());
+            let delim_and_lf_utf8 = total_output_columns.saturating_sub(1).saturating_add(1);
+            let delim_and_lf_bytes = delim_and_lf_utf8.saturating_mul(common_encoding.width());
             let mut total = 0_u64;
             if options.has_header {
                 let mut hdr_buf = Vec::new();
                 let hdr_refs: Vec<&[u8]> = output_headers.iter().map(Vec::as_slice).collect();
                 serialize_record_utf8(&mut hdr_buf, &hdr_refs, output_delimiter, leading_bom, true);
                 let hdr_encoded_len = common_encoding.encoded_len(&hdr_buf)?;
-                if hdr_encoded_len > DEFAULT_MAX_RECORD_BYTES {
+                if hdr_buf.len() > DEFAULT_MAX_RECORD_BYTES
+                    || hdr_encoded_len > DEFAULT_MAX_RECORD_BYTES
+                {
                     return Err(QuarryError::RecordTooLarge {
                         limit: DEFAULT_MAX_RECORD_BYTES,
                     });
@@ -1006,7 +1156,12 @@ pub fn check_combine_files_with_encoding(
                     let max_row_bytes = stat
                         .max_data_payload_bytes
                         .saturating_add(delim_and_lf_bytes);
-                    if max_row_bytes > DEFAULT_MAX_RECORD_BYTES {
+                    let max_row_utf8 = stat
+                        .max_data_utf8_payload_bytes
+                        .saturating_add(delim_and_lf_utf8);
+                    if max_row_bytes > DEFAULT_MAX_RECORD_BYTES
+                        || max_row_utf8 > DEFAULT_MAX_RECORD_BYTES
+                    {
                         return Err(input_error(
                             &stat.input.path,
                             None,
@@ -1035,33 +1190,63 @@ pub fn check_combine_files_with_encoding(
             total
         };
 
-        // Build bounded schema-drift report.
+        // Build strictly bounded schema-drift report (capped by item count, per-file column count,
+        // per-label bytes, and total retained text budget).
         let mut drift_entries = Vec::new();
         let mut files_with_drift = 0_usize;
         let mut truncated_entries = 0_usize;
+        let mut drift_text_bytes = 0_usize;
         if options.schema_mode == CombineSchemaMode::AlignByHeader {
+            let union_len = union_header_strings.len();
             for stat in &file_stats {
-                let present: HashSet<usize> = stat.input.column_map.iter().copied().collect();
-                let missing_columns: Vec<String> = union_header_strings
-                    .iter()
-                    .enumerate()
-                    .filter(|(u, _)| !present.contains(u))
-                    .map(|(_, name)| name.clone())
-                    .collect();
+                let missing_count = union_len.saturating_sub(stat.input.column_map.len());
                 let has_drift = stat.reordered
-                    || !stat.added_columns.is_empty()
-                    || !missing_columns.is_empty()
-                    || !stat.normalized_mappings.is_empty()
+                    || stat.added_columns_total > 0
+                    || missing_count > 0
+                    || stat.normalized_mappings_total > 0
                     || stat.input.delimiter != output_delimiter;
                 if has_drift {
                     files_with_drift += 1;
-                    if drift_entries.len() < MAX_COMBINE_DRIFT_ITEMS {
+                    if drift_entries.len() < MAX_COMBINE_DRIFT_ITEMS
+                        && drift_text_bytes < MAX_DRIFT_REPORT_TEXT_BYTES
+                    {
+                        let mut missing_columns = Vec::new();
+                        if missing_count > 0 {
+                            let present: HashSet<usize> =
+                                stat.input.column_map.iter().copied().collect();
+                            for (u, name) in union_header_strings.iter().enumerate() {
+                                if !present.contains(&u) {
+                                    if missing_columns.len() < MAX_DRIFT_COLUMNS_PER_FILE {
+                                        missing_columns.push(name.clone());
+                                    } else {
+                                        let rem =
+                                            missing_count.saturating_sub(missing_columns.len());
+                                        missing_columns.push(format!("… (+{rem} more)"));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        let mut added_columns = stat.added_columns.clone();
+                        if stat.added_columns_total > added_columns.len() {
+                            let rem = stat.added_columns_total - added_columns.len();
+                            added_columns.push(format!("… (+{rem} more)"));
+                        }
+                        let entry_bytes = stat.input.source_label.len()
+                            + added_columns.iter().map(String::len).sum::<usize>()
+                            + missing_columns.iter().map(String::len).sum::<usize>()
+                            + stat
+                                .normalized_mappings
+                                .iter()
+                                .map(|m| m.input_header.len() + m.mapped_to.len())
+                                .sum::<usize>();
+                        drift_text_bytes = drift_text_bytes.saturating_add(entry_bytes);
                         drift_entries.push(CombineFileDrift {
                             path: stat.input.path.clone(),
                             display_name: stat.input.source_label.clone(),
                             delimiter: stat.input.delimiter,
                             reordered: stat.reordered,
-                            added_columns: stat.added_columns.clone(),
+                            added_columns,
                             missing_columns,
                             normalized_mappings: stat.normalized_mappings.clone(),
                         });
@@ -1069,7 +1254,6 @@ pub fn check_combine_files_with_encoding(
                         truncated_entries += 1;
                     }
                 }
-                let _ = &stat.raw_headers;
             }
         }
 
@@ -1107,6 +1291,7 @@ pub fn check_combine_files_with_encoding(
             leading_bom,
             output_headers,
             source_file_column_name: source_file_column_bytes,
+            expansion_guard: options.expansion_guard,
         }))
     })
 }
@@ -1145,7 +1330,19 @@ impl CombinePlan {
                 .iter()
                 .map(|input| (input.path.clone(), input.stamp.clone()))
                 .collect();
-            let mut output = ExportTarget::new_combined(guards, destination.clone())?;
+            let prepared = crate::destination::PreparedDestination::new(destination.clone())?;
+            if let Some(ref exp_guard) = self.expansion_guard {
+                let physical = prepared.reported_path().map_err(|error| {
+                    storage_error(output_parent(&prepared.physical_path()), error)
+                })?;
+                crate::combine_expand::check_combine_destination_against_expansion(
+                    &physical,
+                    &exp_guard.root,
+                    &exp_guard.glob,
+                    exp_guard.max_depth,
+                )?;
+            }
+            let mut output = ExportTarget::new_combined_at(guards, prepared)?;
             output.configure(self.encoding, self.encoding, DEFAULT_MAX_RECORD_BYTES);
 
             if !self.reserialize {
@@ -2178,5 +2375,115 @@ mod tests {
             )
             .unwrap();
         assert_eq!(fs::read(&out).unwrap(), expected.as_ref());
+    }
+
+    #[test]
+    fn normalized_unicode_case_folding_handles_final_sigma_across_union_dups_and_source_col() {
+        let dir = tempfile::tempdir().unwrap();
+        // 1. Union matching: Greek capital Sigma (Σ) and final sigma (ς) fold together to σ.
+        let p1 = dir.path().join("f1.csv");
+        let p2 = dir.path().join("f2.csv");
+        fs::write(&p1, "id,Σ\n1,alpha\n").unwrap();
+        fs::write(&p2, "id,ς\n2,beta\n").unwrap();
+        let checked = check_combine_files(
+            vec![p1.clone(), p2.clone()],
+            CombineOptions {
+                schema_mode: CombineSchemaMode::AlignByHeader,
+                header_match: HeaderMatchMode::Normalized,
+                ..CombineOptions::default()
+            },
+        )
+        .unwrap()
+        .wait()
+        .unwrap()
+        .unwrap();
+        assert_eq!(checked.drift.union_headers, vec!["id", "Σ"]);
+        assert_eq!(checked.columns, 2);
+        assert_eq!(checked.drift.entries.len(), 1);
+        assert_eq!(checked.drift.entries[0].normalized_mappings.len(), 1);
+        assert_eq!(
+            checked.drift.entries[0].normalized_mappings[0].input_header,
+            "ς"
+        );
+        assert_eq!(
+            checked.drift.entries[0].normalized_mappings[0].mapped_to,
+            "Σ"
+        );
+
+        // 2. Within-file duplicate check rejects Σ and ς in the same header under Normalized.
+        let dup_file = dir.path().join("dup_sigma.csv");
+        fs::write(&dup_file, "Σ,ς\n1,2\n").unwrap();
+        let dup_err = check_combine_files(
+            vec![dup_file, p1.clone()],
+            CombineOptions {
+                schema_mode: CombineSchemaMode::AlignByHeader,
+                header_match: HeaderMatchMode::Normalized,
+                ..CombineOptions::default()
+            },
+        )
+        .unwrap()
+        .wait()
+        .unwrap_err();
+        assert!(
+            dup_err.to_string().contains("Duplicate header"),
+            "expected duplicate header error for Σ vs ς, got {dup_err}"
+        );
+
+        // 3. Source-file column collision check rejects ς when input header has Σ under Normalized.
+        let src_err = check_combine_files(
+            vec![p1, p2],
+            CombineOptions {
+                schema_mode: CombineSchemaMode::AlignByHeader,
+                header_match: HeaderMatchMode::Normalized,
+                source_file_column: Some(SourceFileColumnOptions {
+                    column_name: "ς".to_owned(),
+                }),
+                ..CombineOptions::default()
+            },
+        )
+        .unwrap()
+        .wait()
+        .unwrap_err();
+        assert!(
+            src_err
+                .to_string()
+                .contains("collides with the source file column"),
+            "expected source column collision for Σ vs ς, got {src_err}"
+        );
+    }
+
+    #[test]
+    fn drift_report_caps_retained_label_bytes_for_oversized_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let big_name = "h".repeat(8192);
+        let p1 = dir.path().join("big.csv");
+        let p2 = dir.path().join("small.csv");
+        fs::write(&p1, format!("id,{big_name}\n1,val\n")).unwrap();
+        fs::write(&p2, "id\n2\n").unwrap();
+
+        let checked = check_combine_files(
+            vec![p1, p2],
+            CombineOptions {
+                schema_mode: CombineSchemaMode::AlignByHeader,
+                ..CombineOptions::default()
+            },
+        )
+        .unwrap()
+        .wait()
+        .unwrap()
+        .unwrap();
+        // Display headers are truncated cleanly while the actual written output keeps the full header.
+        assert!(checked.drift.union_headers[1].len() <= MAX_DRIFT_LABEL_BYTES + 4);
+        assert!(checked.drift.entries[0].missing_columns[0].len() <= MAX_DRIFT_LABEL_BYTES + 4);
+
+        let out = dir.path().join("out.csv");
+        checked
+            .start_write(out.clone())
+            .unwrap()
+            .wait()
+            .unwrap()
+            .unwrap();
+        let written = fs::read_to_string(&out).unwrap();
+        assert!(written.starts_with(&format!("id,{big_name}\n")));
     }
 }

@@ -5549,7 +5549,7 @@ impl WorkbenchController {
         max_depth: usize,
         cx: &mut Context<Self>,
     ) {
-        self.combine.expand_folder(root, glob, max_depth);
+        self.combine.start_expand_folder(root, glob, max_depth);
         cx.notify();
     }
 

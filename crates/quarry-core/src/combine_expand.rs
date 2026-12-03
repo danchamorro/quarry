@@ -1,10 +1,11 @@
 //! Frozen, bounded folder and glob expansion for Combine Files v2.
 use std::cmp::Ordering;
 use std::collections::{HashSet, VecDeque};
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
-use crate::source_stamp::FileIdentity;
+use crate::source_stamp::{FileIdentity, open_regular_file};
 use crate::unicode_nfc::normalize_nfc;
 use crate::{CaseSensitivity, QuarryError, SourceStamp};
 
@@ -158,6 +159,20 @@ pub(crate) fn path_to_slash_string(path: &Path) -> String {
 pub fn expand_combine_folder(
     options: CombineFolderOptions,
 ) -> Result<CombineExpansionReport, QuarryError> {
+    expand_combine_folder_cancellable(options, None)?
+        .ok_or(QuarryError::InvalidOption("folder expansion was cancelled"))
+}
+
+/// Cancellable variant of [`expand_combine_folder`] for background desktop expansion jobs.
+/// Returns `Ok(None)` when `cancel` is signalled before completion.
+pub fn expand_combine_folder_cancellable(
+    options: CombineFolderOptions,
+    cancel: Option<&AtomicBool>,
+) -> Result<Option<CombineExpansionReport>, QuarryError> {
+    let is_cancelled = || cancel.is_some_and(|c| c.load(AtomicOrdering::Acquire));
+    if is_cancelled() {
+        return Ok(None);
+    }
     if options.max_depth > MAX_COMBINE_RECURSION_DEPTH {
         return Err(QuarryError::InvalidOption(
             "folder recursion depth exceeds the maximum limit of 16",
@@ -193,12 +208,14 @@ pub fn expand_combine_folder(
     }
 
     let mut visited_dirs: HashSet<DirId> = HashSet::new();
-    if let Some(root_id) = dir_identity(&canonical_root) {
-        visited_dirs.insert(root_id);
+    let root_id = dir_identity(&canonical_root);
+    if let Some(ref id) = root_id {
+        #[allow(clippy::clone_on_copy)]
+        visited_dirs.insert(id.clone());
     }
 
-    let mut queue: VecDeque<(PathBuf, String, usize)> = VecDeque::new();
-    queue.push_back((canonical_root.clone(), String::new(), 0));
+    let mut queue: VecDeque<(PathBuf, String, usize, Option<DirId>)> = VecDeque::new();
+    queue.push_back((canonical_root.clone(), String::new(), 0, root_id));
 
     let mut entries_examined = 0_usize;
     let mut exclusions = Vec::new();
@@ -232,7 +249,44 @@ pub fn expand_combine_folder(
             }
         };
 
-    while let Some((dir_path, rel_prefix, depth)) = queue.pop_front() {
+    while let Some((dir_path, rel_prefix, depth, expected_dir_id)) = queue.pop_front() {
+        if is_cancelled() {
+            return Ok(None);
+        }
+        // Re-verify queued subdirectories are still real (non-symlink) directories with
+        // unchanged identity immediately before enumerating entries.
+        if depth > 0 {
+            let sym_now = match fs::symlink_metadata(&dir_path) {
+                Ok(m) => m,
+                Err(error) => {
+                    push_exclusion(
+                        dir_path,
+                        rel_prefix,
+                        CombineExclusionReason::NotRegularFile,
+                        format!("excluded: directory changed before traversal ({error})"),
+                    );
+                    continue;
+                }
+            };
+            if sym_now.file_type().is_symlink() || !sym_now.is_dir() {
+                push_exclusion(
+                    dir_path,
+                    rel_prefix,
+                    CombineExclusionReason::SymlinkDirectory,
+                    "excluded: directory replaced by symlink during traversal".to_owned(),
+                );
+                continue;
+            }
+            if expected_dir_id.is_some() && dir_identity(&dir_path) != expected_dir_id {
+                push_exclusion(
+                    dir_path,
+                    rel_prefix,
+                    CombineExclusionReason::SymlinkDirectory,
+                    "excluded: directory identity changed during traversal".to_owned(),
+                );
+                continue;
+            }
+        }
         let read_dir = fs::read_dir(&dir_path).map_err(|error| QuarryError::CombineFile {
             path: dir_path.clone(),
             record: None,
@@ -240,6 +294,9 @@ pub fn expand_combine_folder(
         })?;
         let mut dir_entries: Vec<(PathBuf, String)> = Vec::new();
         for entry in read_dir {
+            if is_cancelled() {
+                return Ok(None);
+            }
             entries_examined += 1;
             if entries_examined > MAX_COMBINE_EXAMINED_ENTRIES {
                 return Err(QuarryError::InvalidOption(
@@ -345,8 +402,10 @@ pub fn expand_combine_folder(
             } else if sym_meta.is_dir() {
                 if depth < options.max_depth {
                     if let Some(id) = dir_identity(&entry_path) {
-                        if visited_dirs.insert(id) {
-                            queue.push_back((entry_path, rel_path, depth + 1));
+                        #[allow(clippy::clone_on_copy)]
+                        let inserted = visited_dirs.insert(id.clone());
+                        if inserted {
+                            queue.push_back((entry_path, rel_path, depth + 1, Some(id)));
                         } else {
                             push_exclusion(
                                 entry_path,
@@ -356,7 +415,7 @@ pub fn expand_combine_folder(
                             );
                         }
                     } else {
-                        queue.push_back((entry_path, rel_path, depth + 1));
+                        queue.push_back((entry_path, rel_path, depth + 1, None));
                     }
                 }
                 continue;
@@ -368,6 +427,10 @@ pub fn expand_combine_folder(
                     CombineExclusionReason::NotRegularFile.label().to_owned(),
                 );
                 continue;
+            }
+
+            if is_cancelled() {
+                return Ok(None);
             }
 
             let match_target = if glob.matches_relative_path {
@@ -401,20 +464,26 @@ pub fn expand_combine_folder(
                         reason: format!("Could not resolve file path: {error}"),
                     })?;
 
-            let mut file = File::open(&canonical).map_err(|error| QuarryError::CombineFile {
-                path: entry_path.clone(),
-                record: None,
-                reason: error.to_string(),
-            })?;
-            if !file.metadata()?.is_file() {
-                push_exclusion(
-                    entry_path,
-                    rel_path,
-                    CombineExclusionReason::NotRegularFile,
-                    CombineExclusionReason::NotRegularFile.label().to_owned(),
-                );
-                continue;
-            }
+            // Open nonblocking (`O_NONBLOCK` + `fstat`) so a concurrent FIFO swap never hangs.
+            let mut file = match open_regular_file(&canonical) {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                    push_exclusion(
+                        entry_path,
+                        rel_path,
+                        CombineExclusionReason::NotRegularFile,
+                        CombineExclusionReason::NotRegularFile.label().to_owned(),
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    return Err(QuarryError::CombineFile {
+                        path: entry_path,
+                        record: None,
+                        reason: error.to_string(),
+                    });
+                }
+            };
             if crate::compressed::compressed_file_problem(&mut file, &entry_path, "Combine Files")
                 .map_err(|error| QuarryError::CombineFile {
                     path: entry_path.clone(),
@@ -475,7 +544,7 @@ pub fn expand_combine_folder(
         )
     });
 
-    Ok(CombineExpansionReport {
+    Ok(Some(CombineExpansionReport {
         root: canonical_root,
         glob: glob_text,
         max_depth: options.max_depth,
@@ -487,7 +556,7 @@ pub fn expand_combine_folder(
         symlink_dirs_skipped,
         dotfiles_skipped,
         apple_double_skipped,
-    })
+    }))
 }
 
 /// Rejects a chosen output destination that falls within a folder expansion's root/depth
@@ -629,6 +698,8 @@ enum GlobToken {
     Star,
     /// Matches any characters including `/`.
     DoubleStar,
+    /// `**/` path segment: matches zero directory segments or any prefix ending with `/`.
+    DoubleStarSlash,
     /// Matches any single character except `/`.
     Question,
     /// Exact Unicode scalar value.
@@ -665,10 +736,16 @@ impl GlobPattern {
             match chars[i] {
                 '*' => {
                     if i + 1 < chars.len() && chars[i + 1] == '*' {
+                        let at_segment_start = i == 0 || chars[i - 1] == '/';
                         while i + 1 < chars.len() && chars[i + 1] == '*' {
                             i += 1;
                         }
-                        if !matches!(tokens.last(), Some(GlobToken::DoubleStar)) {
+                        if at_segment_start && i + 1 < chars.len() && chars[i + 1] == '/' {
+                            i += 1; // consume '/'
+                            if !matches!(tokens.last(), Some(GlobToken::DoubleStarSlash)) {
+                                tokens.push(GlobToken::DoubleStarSlash);
+                            }
+                        } else if !matches!(tokens.last(), Some(GlobToken::DoubleStar)) {
                             tokens.push(GlobToken::DoubleStar);
                         }
                     } else if !matches!(
@@ -751,6 +828,18 @@ impl GlobPattern {
                             seen_true = true;
                         }
                         curr[j] = seen_true;
+                    }
+                }
+                GlobToken::DoubleStarSlash => {
+                    let mut seen_true = false;
+                    for j in 0..=n {
+                        if prev[j] {
+                            curr[j] = true;
+                            seen_true = true;
+                        }
+                        if j > 0 && chars[j - 1] == '/' && seen_true {
+                            curr[j] = true;
+                        }
                     }
                 }
                 GlobToken::Star => {
@@ -860,7 +949,16 @@ mod tests {
         assert!(!nested.matches("2025/sub/a.csv"));
 
         let deep = GlobPattern::parse("**/*.csv").unwrap();
+        assert!(deep.matches("a.csv"));
+        assert!(deep.matches("2025/a.csv"));
         assert!(deep.matches("2025/sub/a.csv"));
+        assert!(!deep.matches("2025/sub/a.tsv"));
+
+        let mid = GlobPattern::parse("data/**/part.csv").unwrap();
+        assert!(mid.matches("data/part.csv"));
+        assert!(mid.matches("data/a/part.csv"));
+        assert!(mid.matches("data/a/b/part.csv"));
+        assert!(!mid.matches("datapart.csv"));
 
         assert!(GlobPattern::parse("").is_err());
         assert!(GlobPattern::parse("[unclosed").is_err());

@@ -330,9 +330,22 @@ fn print_help() {
 /// Validates and optionally combines multiple delimited files (Strict default or AlignByHeader v2).
 fn combine_command(args: Vec<String>) -> CliResult<()> {
     use quarry_core::{
-        CombineFolderOptions, CombineOptions, CombineSchemaMode, HeaderMatchMode,
-        SourceFileColumnOptions, check_combine_destination_against_expansion,
+        CombineExpansionGuard, CombineFolderOptions, CombineOptions, CombineSchemaMode,
+        HeaderMatchMode, SourceFileColumnOptions, check_combine_destination_against_expansion,
         check_combine_files_with_encoding, expand_combine_folder, sort_combine_paths_naturally,
+    };
+
+    let require_value = |flag: &str, args: &[String], cursor: usize| -> CliResult<String> {
+        let value = args
+            .get(cursor + 1)
+            .ok_or_else(|| format!("{flag} requires a value"))?;
+        if value.starts_with("--") {
+            return Err(format!(
+                "{flag} requires a value before {value:?} (use {flag}=VALUE for a dash-prefixed value)"
+            )
+            .into());
+        }
+        Ok(value.clone())
     };
 
     let mut files: Vec<PathBuf> = Vec::new();
@@ -355,35 +368,28 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
         let arg = &args[cursor];
         match arg.as_str() {
             "--folder" => {
-                let value = args
-                    .get(cursor + 1)
-                    .ok_or("--folder requires a directory path")?;
+                let value = require_value("--folder", &args, cursor)?;
                 folder = Some(PathBuf::from(value));
                 cursor += 2;
             }
             "--glob" => {
-                let value = args.get(cursor + 1).ok_or("--glob requires a pattern")?;
-                glob = value.clone();
+                glob = require_value("--glob", &args, cursor)?;
                 cursor += 2;
             }
             "--max-depth" => {
-                let value = args
-                    .get(cursor + 1)
-                    .ok_or("--max-depth requires a non-negative integer")?;
+                let value = require_value("--max-depth", &args, cursor)?;
                 max_depth = value
                     .parse::<usize>()
                     .map_err(|_| format!("invalid --max-depth value {value:?}"))?;
                 cursor += 2;
             }
             "--output" => {
-                let value = args.get(cursor + 1).ok_or("--output requires a path")?;
+                let value = require_value("--output", &args, cursor)?;
                 output = Some(PathBuf::from(value));
                 cursor += 2;
             }
             "--mode" => {
-                let value = args
-                    .get(cursor + 1)
-                    .ok_or("--mode requires strict or align-by-header")?;
+                let value = require_value("--mode", &args, cursor)?;
                 schema_mode = match value.as_str() {
                     "strict" => CombineSchemaMode::Strict,
                     "align-by-header" => CombineSchemaMode::AlignByHeader,
@@ -397,9 +403,7 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
                 cursor += 2;
             }
             "--header-match" => {
-                let value = args
-                    .get(cursor + 1)
-                    .ok_or("--header-match requires exact or normalized")?;
+                let value = require_value("--header-match", &args, cursor)?;
                 header_match = match value.as_str() {
                     "exact" => HeaderMatchMode::Exact,
                     "normalized" => HeaderMatchMode::Normalized,
@@ -413,9 +417,7 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
                 cursor += 2;
             }
             "--header" => {
-                let value = args
-                    .get(cursor + 1)
-                    .ok_or("--header requires first-row or none")?;
+                let value = require_value("--header", &args, cursor)?;
                 has_header = match value.as_str() {
                     "first-row" => true,
                     "none" => false,
@@ -434,11 +436,8 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
                 cursor += 1;
             }
             "--source-file-column-name" => {
-                let value = args
-                    .get(cursor + 1)
-                    .ok_or("--source-file-column-name requires a column name")?;
                 include_source_col = true;
-                source_col_name = value.clone();
+                source_col_name = require_value("--source-file-column-name", &args, cursor)?;
                 cursor += 2;
             }
             "--sort-natural" => {
@@ -446,21 +445,42 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
                 cursor += 1;
             }
             "--delimiter" => {
-                let value = args
-                    .get(cursor + 1)
-                    .ok_or("--delimiter requires a character")?;
-                delimiter = Some(parse_delimiter(value)?);
+                let value = require_value("--delimiter", &args, cursor)?;
+                delimiter = Some(parse_delimiter(&value)?);
                 cursor += 2;
             }
             "--encoding" => {
-                let value = args.get(cursor + 1).ok_or("--encoding requires a value")?;
-                encoding = parse_encoding(value)?;
+                let value = require_value("--encoding", &args, cursor)?;
+                encoding = parse_encoding(&value)?;
                 cursor += 2;
+            }
+            flag if flag.starts_with("--folder=") => {
+                folder = Some(PathBuf::from(flag.trim_start_matches("--folder=")));
+                cursor += 1;
+            }
+            flag if flag.starts_with("--glob=") => {
+                glob = flag.trim_start_matches("--glob=").to_owned();
+                cursor += 1;
+            }
+            flag if flag.starts_with("--output=") => {
+                output = Some(PathBuf::from(flag.trim_start_matches("--output=")));
+                cursor += 1;
             }
             flag if flag.starts_with("--source-file-column=") => {
                 include_source_col = true;
                 source_col_name = flag.trim_start_matches("--source-file-column=").to_owned();
                 cursor += 1;
+            }
+            flag if flag.starts_with("--source-file-column-name=") => {
+                include_source_col = true;
+                source_col_name = flag
+                    .trim_start_matches("--source-file-column-name=")
+                    .to_owned();
+                cursor += 1;
+            }
+            "--" => {
+                files.extend(args[cursor + 1..].iter().map(PathBuf::from));
+                break;
             }
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown combine option {flag:?}").into());
@@ -483,6 +503,7 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
     }
 
     let mut relative_root: Option<PathBuf> = None;
+    let mut expansion_guard: Option<CombineExpansionGuard> = None;
     let expansion_report = if let Some(root) = folder {
         let report = expand_combine_folder(CombineFolderOptions {
             root,
@@ -491,6 +512,11 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
             destination: output.clone(),
         })?;
         relative_root = Some(report.root.clone());
+        expansion_guard = Some(CombineExpansionGuard {
+            root: report.root.clone(),
+            glob: report.glob.clone(),
+            max_depth: report.max_depth,
+        });
         files = report.selected.clone();
         Some(report)
     } else {
@@ -500,8 +526,13 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
         None
     };
 
-    if let (Some(out), Some(root)) = (output.as_deref(), relative_root.as_deref()) {
-        check_combine_destination_against_expansion(out, root, &glob, max_depth)?;
+    if let (Some(out), Some(guard)) = (output.as_deref(), expansion_guard.as_ref()) {
+        check_combine_destination_against_expansion(
+            out,
+            &guard.root,
+            &guard.glob,
+            guard.max_depth,
+        )?;
     }
 
     let options = CombineOptions {
@@ -513,6 +544,7 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
             column_name: source_col_name,
         }),
         relative_root,
+        expansion_guard,
     };
 
     let plan = check_combine_files_with_encoding(files, options, encoding)?
@@ -530,6 +562,7 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
     println!("columns={}", plan.columns);
     println!("data_rows={}", plan.data_rows);
     println!("output_bytes={}", plan.output_bytes);
+    println!("output_delimiter=0x{:02x}", plan.delimiter);
     println!("reserialized={}", plan.drift.reserialized);
     if let Some(ref exp) = expansion_report {
         println!("entries_examined={}", exp.entries_examined);
@@ -550,12 +583,19 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
     }
     println!("files_with_drift={}", plan.drift.files_with_drift);
     for entry in &plan.drift.entries {
+        let mapped: Vec<String> = entry
+            .normalized_mappings
+            .iter()
+            .map(|m| format!("{}->{}", m.input_header, m.mapped_to))
+            .collect();
         println!(
-            "drift={}\tadded={}\tmissing={}\treordered={}",
+            "drift={}\tadded={}\tmissing={}\treordered={}\tmapped={}\tdelimiter=0x{:02x}",
             entry.display_name,
             entry.added_columns.join(","),
             entry.missing_columns.join(","),
-            entry.reordered
+            entry.reordered,
+            mapped.join(","),
+            entry.delimiter
         );
     }
     if plan.drift.truncated_entries > 0 {
@@ -8256,6 +8296,20 @@ mod tests {
         fs::write(shards.join("part2.csv"), "a,b\n2,y\n").unwrap();
         fs::write(shards.join("._part2.csv"), "appledouble").unwrap();
         fs::write(shards.join("part3.csv.gz"), b"\x1f\x8b\x08\x00").unwrap();
+
+        // Missing option value before another flag must fail rather than creating `--source-file-column`.
+        let missing_out_err = combine_command(vec![
+            shards.join("part2.csv").display().to_string(),
+            shards.join("part10.csv").display().to_string(),
+            "--output".into(),
+            "--source-file-column".into(),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            missing_out_err.contains("--output requires a value"),
+            "unexpected error: {missing_out_err}"
+        );
 
         // Destination matching folder glob must be rejected.
         let bad = combine_command(vec![

@@ -9908,11 +9908,28 @@ fn combine_v2_folder_align_drift_report_and_accessibility_semantics(cx: &mut Tes
     cx.update(|cx| {
         controller.update(cx, |c, cx| {
             c.combine_expand_folder(dir.path().to_path_buf(), "*.csv".to_owned(), 0, cx);
-            c.combine_set_schema_mode(quarry_core::CombineSchemaMode::AlignByHeader, cx);
-            c.combine_set_source_file_column(true, "_source_file".to_owned(), cx);
-            c.combine_start_check(cx);
         });
     });
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).combine();
+        !wf.busy() && wf.paths.len() == 2
+    });
+
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.combine_set_schema_mode(quarry_core::CombineSchemaMode::AlignByHeader, cx);
+        });
+    });
+
+    // Drive the actual source-column checkbox and Check Files button through the GPUI dialog.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("combine-source-file-toggle", cx);
+        window.render_frame(cx);
+        window.click("combine-check", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
 
     wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
         let wf = controller.read(cx).combine();
