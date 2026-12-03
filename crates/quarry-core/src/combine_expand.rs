@@ -1,6 +1,7 @@
 //! Frozen, bounded folder and glob expansion for Combine Files v2.
 use std::cmp::Ordering;
 use std::collections::{HashSet, VecDeque};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -208,14 +209,23 @@ pub fn expand_combine_folder_cancellable(
     }
 
     let mut visited_dirs: HashSet<DirId> = HashSet::new();
+    #[cfg(unix)]
+    let (root_fd, root_id) = open_root_dir_fd(&canonical_root)?;
+    #[cfg(not(unix))]
     let root_id = dir_identity(&canonical_root);
     if let Some(ref id) = root_id {
         #[allow(clippy::clone_on_copy)]
         visited_dirs.insert(id.clone());
     }
 
-    let mut queue: VecDeque<(PathBuf, String, usize, Option<DirId>)> = VecDeque::new();
-    queue.push_back((canonical_root.clone(), String::new(), 0, root_id));
+    let mut queue: VecDeque<QueuedDir> = VecDeque::new();
+    queue.push_back(QueuedDir {
+        path: canonical_root.clone(),
+        rel_components: Vec::new(),
+        rel_prefix: String::new(),
+        depth: 0,
+        expected_id: root_id,
+    });
 
     let mut entries_examined = 0_usize;
     let mut exclusions = Vec::new();
@@ -249,70 +259,112 @@ pub fn expand_combine_folder_cancellable(
             }
         };
 
-    while let Some((dir_path, rel_prefix, depth, expected_dir_id)) = queue.pop_front() {
+    while let Some(QueuedDir {
+        path: dir_path,
+        rel_components,
+        rel_prefix,
+        depth,
+        expected_id: expected_dir_id,
+    }) = queue.pop_front()
+    {
         if is_cancelled() {
             return Ok(None);
         }
-        // Re-verify queued subdirectories are still real (non-symlink) directories with
-        // unchanged identity immediately before enumerating entries.
-        if depth > 0 {
-            let sym_now = match fs::symlink_metadata(&dir_path) {
-                Ok(m) => m,
-                Err(error) => {
+
+        // Bind enumeration directly to a verified, `O_NOFOLLOW | O_DIRECTORY` descriptor on Unix
+        // so queued subdirectories cannot be swapped for symlinks before enumeration.
+        #[cfg(unix)]
+        let opened_sub_fd = if depth == 0 {
+            None
+        } else {
+            match open_verified_dir_fd(&root_fd, &rel_components, expected_dir_id) {
+                Ok(fd) => Some(fd),
+                Err((reason, detail)) => {
+                    push_exclusion(dir_path, rel_prefix, reason, detail);
+                    continue;
+                }
+            }
+        };
+        #[cfg(unix)]
+        let dir_fd = opened_sub_fd
+            .as_ref()
+            .map_or(rustix::fd::AsFd::as_fd(&root_fd), rustix::fd::AsFd::as_fd);
+
+        #[cfg(unix)]
+        let mut dir_entries = match read_dir_entries_from_fd(
+            dir_fd,
+            &dir_path,
+            &mut entries_examined,
+            &is_cancelled,
+        )? {
+            Some(entries) => entries,
+            None => return Ok(None),
+        };
+
+        #[cfg(not(unix))]
+        let mut dir_entries = {
+            if depth > 0 {
+                let sym_now = match fs::symlink_metadata(&dir_path) {
+                    Ok(m) => m,
+                    Err(error) => {
+                        push_exclusion(
+                            dir_path,
+                            rel_prefix,
+                            CombineExclusionReason::NotRegularFile,
+                            format!("excluded: directory changed before traversal ({error})"),
+                        );
+                        continue;
+                    }
+                };
+                if sym_now.file_type().is_symlink() || !sym_now.is_dir() {
                     push_exclusion(
                         dir_path,
                         rel_prefix,
-                        CombineExclusionReason::NotRegularFile,
-                        format!("excluded: directory changed before traversal ({error})"),
+                        CombineExclusionReason::SymlinkDirectory,
+                        "excluded: directory replaced by symlink during traversal".to_owned(),
                     );
                     continue;
                 }
-            };
-            if sym_now.file_type().is_symlink() || !sym_now.is_dir() {
-                push_exclusion(
-                    dir_path,
-                    rel_prefix,
-                    CombineExclusionReason::SymlinkDirectory,
-                    "excluded: directory replaced by symlink during traversal".to_owned(),
-                );
-                continue;
+                if expected_dir_id.is_some() && dir_identity(&dir_path) != expected_dir_id {
+                    push_exclusion(
+                        dir_path,
+                        rel_prefix,
+                        CombineExclusionReason::SymlinkDirectory,
+                        "excluded: directory identity changed during traversal".to_owned(),
+                    );
+                    continue;
+                }
             }
-            if expected_dir_id.is_some() && dir_identity(&dir_path) != expected_dir_id {
-                push_exclusion(
-                    dir_path,
-                    rel_prefix,
-                    CombineExclusionReason::SymlinkDirectory,
-                    "excluded: directory identity changed during traversal".to_owned(),
-                );
-                continue;
-            }
-        }
-        let read_dir = fs::read_dir(&dir_path).map_err(|error| QuarryError::CombineFile {
-            path: dir_path.clone(),
-            record: None,
-            reason: format!("Could not read directory: {error}"),
-        })?;
-        let mut dir_entries: Vec<(PathBuf, String)> = Vec::new();
-        for entry in read_dir {
-            if is_cancelled() {
-                return Ok(None);
-            }
-            entries_examined += 1;
-            if entries_examined > MAX_COMBINE_EXAMINED_ENTRIES {
-                return Err(QuarryError::InvalidOption(
-                    "folder expansion exceeded the 100,000-entry limit; narrow the folder or recursion depth",
-                ));
-            }
-            let entry = entry.map_err(|error| QuarryError::CombineFile {
+            let read_dir = fs::read_dir(&dir_path).map_err(|error| QuarryError::CombineFile {
                 path: dir_path.clone(),
                 record: None,
-                reason: format!("Could not read directory entry: {error}"),
+                reason: format!("Could not read directory: {error}"),
             })?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            dir_entries.push((entry.path(), name));
-        }
+            let mut entries: Vec<(PathBuf, OsString, String)> = Vec::new();
+            for entry in read_dir {
+                if is_cancelled() {
+                    return Ok(None);
+                }
+                entries_examined += 1;
+                if entries_examined > MAX_COMBINE_EXAMINED_ENTRIES {
+                    return Err(QuarryError::InvalidOption(
+                        "folder expansion exceeded the 100,000-entry limit; narrow the folder or recursion depth",
+                    ));
+                }
+                let entry = entry.map_err(|error| QuarryError::CombineFile {
+                    path: dir_path.clone(),
+                    record: None,
+                    reason: format!("Could not read directory entry: {error}"),
+                })?;
+                let raw_name = entry.file_name();
+                let name = raw_name.to_string_lossy().into_owned();
+                entries.push((entry.path(), raw_name, name));
+            }
+            entries
+        };
+
         // Deterministic traversal order across filesystems.
-        dir_entries.sort_by(|(pa, na), (pb, nb)| {
+        dir_entries.sort_by(|(pa, _, na), (pb, _, nb)| {
             compare_natural_nfc_strings(
                 na,
                 pa.as_os_str().as_encoded_bytes(),
@@ -321,7 +373,7 @@ pub fn expand_combine_folder_cancellable(
             )
         });
 
-        for (entry_path, name) in dir_entries {
+        for (entry_path, raw_name, name) in dir_entries {
             let rel_path = if rel_prefix.is_empty() {
                 name.clone()
             } else {
@@ -347,8 +399,12 @@ pub fn expand_combine_folder_cancellable(
                 continue;
             }
 
-            let sym_meta = match fs::symlink_metadata(&entry_path) {
-                Ok(m) => m,
+            #[cfg(unix)]
+            let entry_kind = classify_dir_entry_unix(dir_fd, &raw_name);
+            #[cfg(not(unix))]
+            let entry_kind = classify_dir_entry_fallback(&entry_path);
+
+            match entry_kind {
                 Err(error) => {
                     push_exclusion(
                         entry_path,
@@ -358,10 +414,7 @@ pub fn expand_combine_folder_cancellable(
                     );
                     continue;
                 }
-            };
-
-            if sym_meta.file_type().is_symlink() {
-                match fs::metadata(&entry_path) {
+                Ok(EntryKind::Symlink) => match fs::metadata(&entry_path) {
                     Ok(target_meta) if target_meta.is_dir() => {
                         push_exclusion(
                             entry_path,
@@ -398,35 +451,52 @@ pub fn expand_combine_folder_cancellable(
                         push_exclusion(entry_path, rel_path, reason, detail);
                         continue;
                     }
-                }
-            } else if sym_meta.is_dir() {
-                if depth < options.max_depth {
-                    if let Some(id) = dir_identity(&entry_path) {
-                        #[allow(clippy::clone_on_copy)]
-                        let inserted = visited_dirs.insert(id.clone());
-                        if inserted {
-                            queue.push_back((entry_path, rel_path, depth + 1, Some(id)));
+                },
+                Ok(EntryKind::Directory(dir_id)) => {
+                    if depth < options.max_depth {
+                        let mut child_components = rel_components.clone();
+                        child_components.push(raw_name);
+                        if let Some(id) = dir_id {
+                            #[allow(clippy::clone_on_copy)]
+                            let inserted = visited_dirs.insert(id.clone());
+                            if inserted {
+                                queue.push_back(QueuedDir {
+                                    path: entry_path,
+                                    rel_components: child_components,
+                                    rel_prefix: rel_path,
+                                    depth: depth + 1,
+                                    expected_id: Some(id),
+                                });
+                            } else {
+                                push_exclusion(
+                                    entry_path,
+                                    rel_path,
+                                    CombineExclusionReason::SymlinkDirectory,
+                                    "excluded: repeated directory mount/link".to_owned(),
+                                );
+                            }
                         } else {
-                            push_exclusion(
-                                entry_path,
-                                rel_path,
-                                CombineExclusionReason::SymlinkDirectory,
-                                "excluded: repeated directory mount/link".to_owned(),
-                            );
+                            queue.push_back(QueuedDir {
+                                path: entry_path,
+                                rel_components: child_components,
+                                rel_prefix: rel_path,
+                                depth: depth + 1,
+                                expected_id: None,
+                            });
                         }
-                    } else {
-                        queue.push_back((entry_path, rel_path, depth + 1, None));
                     }
+                    continue;
                 }
-                continue;
-            } else if !sym_meta.is_file() {
-                push_exclusion(
-                    entry_path,
-                    rel_path,
-                    CombineExclusionReason::NotRegularFile,
-                    CombineExclusionReason::NotRegularFile.label().to_owned(),
-                );
-                continue;
+                Ok(EntryKind::RegularFile) => {}
+                Ok(EntryKind::Other) => {
+                    push_exclusion(
+                        entry_path,
+                        rel_path,
+                        CombineExclusionReason::NotRegularFile,
+                        CombineExclusionReason::NotRegularFile.label().to_owned(),
+                    );
+                    continue;
+                }
             }
 
             if is_cancelled() {
@@ -484,14 +554,30 @@ pub fn expand_combine_folder_cancellable(
                     });
                 }
             };
-            if crate::compressed::compressed_file_problem(&mut file, &entry_path, "Combine Files")
+            // Check both the matched entry path and resolved canonical target path so a symlink
+            // like `link.csv -> real.csv.gz` is excluded consistently during expansion.
+            let compressed_entry =
+                crate::compressed::compressed_file_problem(&mut file, &entry_path, "Combine Files")
+                    .map_err(|error| QuarryError::CombineFile {
+                        path: entry_path.clone(),
+                        record: None,
+                        reason: error.to_string(),
+                    })?
+                    .is_some();
+            let compressed_target = !compressed_entry
+                && canonical != entry_path
+                && crate::compressed::compressed_file_problem(
+                    &mut file,
+                    &canonical,
+                    "Combine Files",
+                )
                 .map_err(|error| QuarryError::CombineFile {
                     path: entry_path.clone(),
                     record: None,
                     reason: error.to_string(),
                 })?
-                .is_some()
-            {
+                .is_some();
+            if compressed_entry || compressed_target {
                 push_exclusion(
                     entry_path,
                     rel_path,
@@ -543,6 +629,10 @@ pub fn expand_combine_folder_cancellable(
             pb.as_os_str().as_encoded_bytes(),
         )
     });
+
+    if is_cancelled() {
+        return Ok(None);
+    }
 
     Ok(Some(CombineExpansionReport {
         root: canonical_root,
@@ -676,11 +766,181 @@ type DirId = (u64, u64);
 #[cfg(not(unix))]
 type DirId = PathBuf;
 
+struct QueuedDir {
+    path: PathBuf,
+    rel_components: Vec<OsString>,
+    rel_prefix: String,
+    depth: usize,
+    expected_id: Option<DirId>,
+}
+
 #[cfg(unix)]
-fn dir_identity(path: &Path) -> Option<DirId> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = fs::metadata(path).ok()?;
-    Some((meta.dev(), meta.ino()))
+type DirEntryItem = (PathBuf, OsString, String);
+
+enum EntryKind {
+    Symlink,
+    Directory(Option<DirId>),
+    RegularFile,
+    Other,
+}
+
+#[cfg(unix)]
+fn open_root_dir_fd(
+    canonical_root: &Path,
+) -> Result<(rustix::fd::OwnedFd, Option<DirId>), QuarryError> {
+    use rustix::fs::{Mode, OFlags, fstat, open};
+    let fd = open(
+        canonical_root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| {
+        let error = std::io::Error::from(err);
+        QuarryError::CombineFile {
+            path: canonical_root.to_path_buf(),
+            record: None,
+            reason: format!("Could not open folder: {error}"),
+        }
+    })?;
+    let id = fstat(&fd).ok().map(|stat| {
+        #[allow(clippy::unnecessary_cast)]
+        (stat.st_dev as u64, stat.st_ino as u64)
+    });
+    Ok((fd, id))
+}
+
+#[cfg(unix)]
+fn open_verified_dir_fd(
+    root_fd: &rustix::fd::OwnedFd,
+    rel_components: &[OsString],
+    expected_dir_id: Option<DirId>,
+) -> Result<rustix::fd::OwnedFd, (CombineExclusionReason, String)> {
+    use rustix::fd::AsFd;
+    use rustix::fs::{Mode, OFlags, fstat, openat};
+    let mut current: Option<rustix::fd::OwnedFd> = None;
+    for comp in rel_components {
+        let parent_fd = current.as_ref().map_or(root_fd.as_fd(), AsFd::as_fd);
+        match openat(
+            parent_fd,
+            comp.as_os_str(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(next) => current = Some(next),
+            Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+                return Err((
+                    CombineExclusionReason::SymlinkDirectory,
+                    "excluded: directory replaced by symlink during traversal".to_owned(),
+                ));
+            }
+            Err(err) => {
+                let io_err = std::io::Error::from(err);
+                return Err((
+                    CombineExclusionReason::NotRegularFile,
+                    format!("excluded: directory changed before traversal ({io_err})"),
+                ));
+            }
+        }
+    }
+    let dir_fd = current.expect("depth > 0 has non-empty rel_components");
+    let stat = fstat(&dir_fd).map_err(|err| {
+        let io_err = std::io::Error::from(err);
+        (
+            CombineExclusionReason::NotRegularFile,
+            format!("excluded: directory changed before traversal ({io_err})"),
+        )
+    })?;
+    #[allow(clippy::unnecessary_cast)]
+    let actual_id = (stat.st_dev as u64, stat.st_ino as u64);
+    if let Some(expected) = expected_dir_id
+        && actual_id != expected
+    {
+        return Err((
+            CombineExclusionReason::SymlinkDirectory,
+            "excluded: directory identity changed during traversal".to_owned(),
+        ));
+    }
+    Ok(dir_fd)
+}
+
+#[cfg(unix)]
+fn read_dir_entries_from_fd(
+    dir_fd: rustix::fd::BorrowedFd<'_>,
+    dir_path: &Path,
+    entries_examined: &mut usize,
+    is_cancelled: &impl Fn() -> bool,
+) -> Result<Option<Vec<DirEntryItem>>, QuarryError> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut dir = rustix::fs::Dir::read_from(dir_fd).map_err(|err| {
+        let error = std::io::Error::from(err);
+        QuarryError::CombineFile {
+            path: dir_path.to_path_buf(),
+            record: None,
+            reason: format!("Could not read directory: {error}"),
+        }
+    })?;
+    let mut entries = Vec::new();
+    while let Some(entry) = dir.read() {
+        if is_cancelled() {
+            return Ok(None);
+        }
+        let entry = entry.map_err(|err| {
+            let error = std::io::Error::from(err);
+            QuarryError::CombineFile {
+                path: dir_path.to_path_buf(),
+                record: None,
+                reason: format!("Could not read directory entry: {error}"),
+            }
+        })?;
+        let bytes = entry.file_name().to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        *entries_examined += 1;
+        if *entries_examined > MAX_COMBINE_EXAMINED_ENTRIES {
+            return Err(QuarryError::InvalidOption(
+                "folder expansion exceeded the 100,000-entry limit; narrow the folder or recursion depth",
+            ));
+        }
+        let raw_name = OsString::from_vec(bytes.to_vec());
+        let name = raw_name.to_string_lossy().into_owned();
+        entries.push((dir_path.join(&raw_name), raw_name, name));
+    }
+    Ok(Some(entries))
+}
+
+#[cfg(unix)]
+fn classify_dir_entry_unix(
+    dir_fd: rustix::fd::BorrowedFd<'_>,
+    raw_name: &OsString,
+) -> Result<EntryKind, std::io::Error> {
+    use rustix::fs::{AtFlags, FileType, statat};
+    let stat = statat(dir_fd, raw_name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(std::io::Error::from)?;
+    Ok(match FileType::from_raw_mode(stat.st_mode) {
+        FileType::Symlink => EntryKind::Symlink,
+        FileType::Directory => {
+            #[allow(clippy::unnecessary_cast)]
+            let id = (stat.st_dev as u64, stat.st_ino as u64);
+            EntryKind::Directory(Some(id))
+        }
+        FileType::RegularFile => EntryKind::RegularFile,
+        _ => EntryKind::Other,
+    })
+}
+
+#[cfg(not(unix))]
+fn classify_dir_entry_fallback(entry_path: &Path) -> Result<EntryKind, std::io::Error> {
+    let sym_meta = fs::symlink_metadata(entry_path)?;
+    Ok(if sym_meta.file_type().is_symlink() {
+        EntryKind::Symlink
+    } else if sym_meta.is_dir() {
+        EntryKind::Directory(dir_identity(entry_path))
+    } else if sym_meta.is_file() {
+        EntryKind::RegularFile
+    } else {
+        EntryKind::Other
+    })
 }
 
 #[cfg(not(unix))]
@@ -1098,5 +1358,33 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expand_folder_excludes_symlink_pointing_to_compressed_extension_file() {
+        use std::os::unix::fs::symlink;
+        let dir = tempdir().unwrap();
+        let target_dir = tempdir().unwrap();
+        let good = dir.path().join("good.csv");
+        let fake_gz = target_dir.path().join("archive.csv.gz");
+        fs::write(&good, "id\n1\n").unwrap();
+        // Plain bytes with a `.gz` target name: `compressed_file_problem` rejects `.gz` targets.
+        fs::write(&fake_gz, "id\n2\n").unwrap();
+        symlink(&fake_gz, dir.path().join("alias.csv")).unwrap();
+
+        let report = expand_combine_folder(CombineFolderOptions {
+            root: dir.path().to_path_buf(),
+            glob: "*.csv".to_owned(),
+            max_depth: 0,
+            destination: None,
+        })
+        .unwrap();
+        assert_eq!(report.selected.len(), 1);
+        assert!(report.selected[0].ends_with("good.csv"));
+        assert_eq!(report.compressed_excluded, 1);
+        assert!(report.exclusions.iter().any(|e| {
+            e.relative_path == "alias.csv" && e.reason == CombineExclusionReason::Compressed
+        }));
     }
 }

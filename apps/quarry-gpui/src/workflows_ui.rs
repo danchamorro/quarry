@@ -6,6 +6,8 @@
 //! - About Quarry
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use crate::operations::DialogAnchor;
 use gpui_kit::component::{
@@ -359,9 +361,13 @@ pub fn open_combine_dialog(
 
     let open_output_cb = std::rc::Rc::new(on_open_output);
     let on_closed = std::rc::Rc::new(on_closed);
+    let dialog_open = Arc::new(AtomicBool::new(true));
     let anchor = DialogAnchor::new(cx);
     window.open_dialog(cx, move |dialog, _, cx| {
         let on_closed = on_closed.clone();
+        let dialog_open_body = dialog_open.clone();
+        let dialog_open_dest = dialog_open.clone();
+        let dialog_open_close = dialog_open.clone();
         let state_body = state.clone();
         let controller_footer = controller.clone();
         let open_output = open_output_cb.clone();
@@ -396,7 +402,7 @@ pub fn open_combine_dialog(
                 let include_source_file = wf.include_source_file;
                 let frozen_expansion = wf.frozen_expansion.clone();
                 let folder_root = frozen_expansion.as_ref().map(|g| g.root.clone());
-                let problem_path = wf.problem_path.clone();
+                let problem_index = wf.problem_index;
                 let expansion_report = wf.expansion_report.clone();
                 let plan_drift = wf.plan.as_ref().map(|p| p.drift.clone());
                 let plan_columns = wf.plan.as_ref().map(|p| p.columns);
@@ -479,11 +485,15 @@ pub fn open_combine_dialog(
                 let page_start = current_page * MAX_VISIBLE_COMBINE_PATHS;
                 let page_end = (page_start + MAX_VISIBLE_COMBINE_PATHS).min(paths.len());
                 let visible_paths = &paths[page_start..page_end];
-                let problem_page = problem_path
-                    .as_deref()
-                    .and_then(|prob| paths.iter().position(|p| p == prob))
+                let problem_page = problem_index
+                    .filter(|&idx| idx < paths.len())
                     .map(|idx| idx / MAX_VISIBLE_COMBINE_PATHS)
                     .filter(|&p| p != current_page);
+                let dialog_open_files = dialog_open_body.clone();
+                let dialog_open_folder = dialog_open_body.clone();
+                let can_clear = !paths.is_empty()
+                    || frozen_expansion.is_some()
+                    || expansion_report.is_some();
 
                 let body = div()
                     .id("combine-dialog-scroll")
@@ -526,8 +536,12 @@ pub fn open_combine_dialog(
                                                     prompt: Some("Select files to combine".into()),
                                                 });
                                                 let c_add = c_add.clone();
+                                                let dialog_open_files = dialog_open_files.clone();
                                                 cx.spawn(async move |cx| {
-                                                    if let Ok(Ok(Some(chosen))) = sel.await {
+                                                    if let Ok(Ok(Some(chosen))) = sel.await
+                                                        && dialog_open_files
+                                                            .load(AtomicOrdering::Acquire)
+                                                    {
                                                         cx.update(|cx| {
                                                             c_add.update(cx, |c, cx| {
                                                                 c.combine_add_paths(chosen, cx);
@@ -561,8 +575,12 @@ pub fn open_combine_dialog(
                                                     ),
                                                 });
                                                 let c_add_folder = c_add_folder.clone();
+                                                let dialog_open_folder =
+                                                    dialog_open_folder.clone();
                                                 cx.spawn(async move |cx| {
                                                     if let Ok(Ok(Some(chosen))) = sel.await
+                                                        && dialog_open_folder
+                                                            .load(AtomicOrdering::Acquire)
                                                         && let Some(dir) = chosen.into_iter().next()
                                                     {
                                                         cx.update(|cx| {
@@ -594,7 +612,7 @@ pub fn open_combine_dialog(
                                             .label("Clear")
                                             .ghost()
                                             .small()
-                                            .disabled(busy || paths.is_empty())
+                                            .disabled(busy || !can_clear)
                                             .on_click(move |_, _, cx| {
                                                 c_clear.update(cx, |c, cx| {
                                                     c.combine_clear_paths(cx);
@@ -800,7 +818,7 @@ pub fn open_combine_dialog(
                                                         .disabled(current_page == 0)
                                                         .on_click(move |_, _, cx| {
                                                             page_prev.update(cx, |p, cx| {
-                                                                *p = p.saturating_sub(1);
+                                                                *p = current_page.saturating_sub(1);
                                                                 cx.notify();
                                                             });
                                                         }),
@@ -813,7 +831,7 @@ pub fn open_combine_dialog(
                                                         .disabled(current_page + 1 >= total_pages)
                                                         .on_click(move |_, _, cx| {
                                                             page_next.update(cx, |p, cx| {
-                                                                *p = (*p + 1)
+                                                                *p = (current_page + 1)
                                                                     .min(total_pages - 1);
                                                                 cx.notify();
                                                             });
@@ -1052,15 +1070,17 @@ pub fn open_combine_dialog(
                                 if let Some(ref sc) = drift.source_file_column {
                                     all_cols.push(sc.clone());
                                 }
-                                let cols_preview = if all_cols.len() <= 12 {
-                                    all_cols.join(", ")
-                                } else {
-                                    format!(
-                                        "{}, … (+{} more)",
-                                        all_cols[..12].join(", "),
-                                        all_cols.len() - 12
-                                    )
-                                };
+                                let cols_preview =
+                                    if all_cols.len() <= 12 && all_cols.len() >= total_cols {
+                                        all_cols.join(", ")
+                                    } else {
+                                        let shown = all_cols.len().min(12);
+                                        format!(
+                                            "{}, … (+{} more)",
+                                            all_cols[..shown].join(", "),
+                                            total_cols.saturating_sub(shown)
+                                        )
+                                    };
                                 format!(
                                     "Schema report — {total_cols} output columns: {cols_preview}"
                                 )
@@ -1069,7 +1089,9 @@ pub fn open_combine_dialog(
                             if drift.mixed_delimiters {
                                 notes.push("Mixed delimiters will be re-serialized.".to_owned());
                             }
-                            if drift.source_file_uses_relative_paths {
+                            if drift.source_file_column.is_some()
+                                && drift.source_file_uses_relative_paths
+                            {
                                 notes.push(
                                     "Source column uses relative paths due to duplicate filenames."
                                         .to_owned(),
@@ -1133,8 +1155,11 @@ pub fn open_combine_dialog(
                                                         if entry.reordered {
                                                             parts.push("reordered".to_owned());
                                                         }
-                                                        if !entry.normalized_mappings.is_empty() {
-                                                            let maps: Vec<String> = entry
+                                                        if !entry.normalized_mappings.is_empty()
+                                                            || entry.truncated_normalized_mappings
+                                                                > 0
+                                                        {
+                                                            let mut maps: Vec<String> = entry
                                                                 .normalized_mappings
                                                                 .iter()
                                                                 .map(|m| {
@@ -1144,6 +1169,15 @@ pub fn open_combine_dialog(
                                                                     )
                                                                 })
                                                                 .collect();
+                                                            if entry.truncated_normalized_mappings
+                                                                > 0
+                                                            {
+                                                                maps.push(format!(
+                                                                    "… (+{} more)",
+                                                                    entry
+                                                                        .truncated_normalized_mappings
+                                                                ));
+                                                            }
                                                             parts.push(format!(
                                                                 "matched: {}",
                                                                 maps.join(", ")
@@ -1278,8 +1312,11 @@ pub fn open_combine_dialog(
                                 let sel =
                                     cx.prompt_for_new_path(&default_dir, Some("combined.csv"));
                                 let c_dest = c_dest.clone();
+                                let dialog_open_dest = dialog_open_dest.clone();
                                 cx.spawn(async move |cx| {
-                                    if let Ok(Ok(Some(path))) = sel.await {
+                                    if let Ok(Ok(Some(path))) = sel.await
+                                        && dialog_open_dest.load(AtomicOrdering::Acquire)
+                                    {
                                         cx.update(|cx| {
                                             c_dest.update(cx, |c, cx| {
                                                 c.combine_prepare_destination(path, cx);
@@ -1315,6 +1352,7 @@ pub fn open_combine_dialog(
                     }),
             )
             .on_close(move |_, window, cx| {
+                dialog_open_close.store(false, AtomicOrdering::Release);
                 on_closed(window, cx);
             })
     });

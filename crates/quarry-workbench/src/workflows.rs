@@ -58,6 +58,7 @@ pub struct CombineWorkflow {
     pub result: Option<CombineSummary>,
     pub message: Option<String>,
     pub problem_path: Option<PathBuf>,
+    pub problem_index: Option<usize>,
     pub cancel_requested: bool,
 }
 
@@ -86,6 +87,7 @@ impl Default for CombineWorkflow {
             result: None,
             message: None,
             problem_path: None,
+            problem_index: None,
             cancel_requested: false,
         }
     }
@@ -130,6 +132,7 @@ impl CombineWorkflow {
         self.result = None;
         self.message = None;
         self.problem_path = None;
+        self.problem_index = None;
     }
 
     pub fn add_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
@@ -308,6 +311,7 @@ impl CombineWorkflow {
         self.folder_max_depth = clamped_depth;
         self.message = None;
         self.problem_path = None;
+        self.problem_index = None;
         self.cancel_requested = false;
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_worker = Arc::clone(&cancel);
@@ -330,6 +334,16 @@ impl CombineWorkflow {
             QuarryError::CombineFile { path, .. } => Some(path.clone()),
             _ => None,
         };
+        self.problem_index = self.problem_path.as_deref().and_then(|prob| {
+            self.paths.iter().position(|p| p == prob).or_else(|| {
+                let prob_canon = prob.canonicalize().ok();
+                self.paths.iter().position(|p| {
+                    p.canonicalize().ok().as_ref().is_some_and(|pc| {
+                        pc.as_path() == prob || prob_canon.as_ref().is_some_and(|canon| canon == pc)
+                    })
+                })
+            })
+        });
         self.message = Some(Diagnostic::from_error(&error).details());
     }
 
@@ -488,8 +502,12 @@ impl CombineWorkflow {
             .is_some_and(|(handle, _)| handle.is_finished())
         {
             changed = true;
-            let (handle, _) = self.expanding.take().unwrap();
+            let (handle, cancel) = self.expanding.take().unwrap();
+            let cancelled = self.cancel_requested || cancel.load(AtomicOrdering::Acquire);
             match handle.join() {
+                Ok(Ok(Some(_))) | Ok(Ok(None)) | Ok(Err(_)) if cancelled => {
+                    self.message = Some("Folder expansion cancelled.".into());
+                }
                 Ok(Ok(Some(report))) => self.apply_expansion_report(report),
                 Ok(Ok(None)) => {
                     self.message = Some("Folder expansion cancelled.".into());
@@ -2421,6 +2439,29 @@ mod tests {
         assert_eq!(wf.paths.len(), 2);
         assert!(wf.frozen_expansion.is_some());
         assert!(wf.plan.is_some());
+
+        // Cancelling a replacement expansion even after its worker finishes must discard the
+        // report and preserve the previous selection, frozen guard, and checked plan intact.
+        let other_dir = tempfile::tempdir().unwrap();
+        std::fs::write(other_dir.path().join("other1.csv"), "k\n1\n").unwrap();
+        std::fs::write(other_dir.path().join("other2.csv"), "k\n2\n").unwrap();
+        let prev_paths = wf.paths.clone();
+        let prev_guard = wf.frozen_expansion.clone();
+        wf.start_expand_folder(other_dir.path().to_path_buf(), "*.csv".to_owned(), 0);
+        while wf
+            .expanding
+            .as_ref()
+            .is_some_and(|(handle, _)| !handle.is_finished())
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        wf.cancel();
+        assert!(wf.poll());
+        assert!(!wf.busy());
+        assert_eq!(wf.paths, prev_paths);
+        assert_eq!(wf.frozen_expansion, prev_guard);
+        assert!(wf.plan.is_some());
+        assert_eq!(wf.message.as_deref(), Some("Folder expansion cancelled."));
 
         // Saving outside the folder succeeds end-to-end.
         let out_path = out_dir.path().join("combined.csv");

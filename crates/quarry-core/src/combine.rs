@@ -127,6 +127,7 @@ pub struct CombineFileDrift {
     pub added_columns: Vec<String>,
     pub missing_columns: Vec<String>,
     pub normalized_mappings: Vec<NormalizedHeaderMapping>,
+    pub truncated_normalized_mappings: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -758,6 +759,7 @@ pub fn check_combine_files_with_encoding(
         let mut strict_header: Option<Vec<Vec<u8>>> = None;
         let mut strict_width: Option<usize> = None;
         let mut union_headers: Vec<Vec<u8>> = Vec::new();
+        let mut union_header_origins: Vec<usize> = Vec::new();
         let mut union_headers_utf8_bytes: usize = 0;
         let mut union_keys: HashMap<Vec<u8>, usize> = HashMap::new();
         let mut total_rows = 0_u64;
@@ -960,6 +962,7 @@ pub fn check_combine_files_with_encoding(
                                         }
                                         let new_idx = union_headers.len();
                                         union_headers.push(field.to_vec());
+                                        union_header_origins.push(index);
                                         union_keys.insert(key, new_idx);
                                         if index > 0 {
                                             file_added_columns_total += 1;
@@ -1105,13 +1108,20 @@ pub fn check_combine_files_with_encoding(
             && options.has_header
         {
             let sc_key = header_key(sc_name.as_bytes(), options.header_match);
-            if let Some(existing) = output_headers
+            if let Some((col_idx, existing)) = output_headers
                 .iter()
-                .find(|h| header_key(h, options.header_match) == sc_key)
+                .enumerate()
+                .find(|(_, h)| header_key(h, options.header_match) == sc_key)
             {
+                let origin_idx = match options.schema_mode {
+                    CombineSchemaMode::Strict => 0,
+                    CombineSchemaMode::AlignByHeader => {
+                        union_header_origins.get(col_idx).copied().unwrap_or(0)
+                    }
+                };
                 let existing_text = truncate_display_label(existing, MAX_DRIFT_LABEL_BYTES);
                 return Err(QuarryError::CombineFile {
-                    path: file_stats[0].input.path.clone(),
+                    path: file_stats[origin_idx].input.path.clone(),
                     record: Some(1),
                     reason: format!(
                         "Input headers already contain '{existing_text}', which collides with the source file column '{sc_name}'. Choose a different source column name or disable the source file column."
@@ -1121,10 +1131,20 @@ pub fn check_combine_files_with_encoding(
         }
 
         let source_file_column_bytes = source_column_name.as_ref().map(|s| s.as_bytes().to_vec());
-        let union_header_strings: Vec<String> = output_headers
-            .iter()
-            .map(|h| truncate_display_label(h, MAX_DRIFT_LABEL_BYTES))
-            .collect();
+        // Charge `source_file_column` and retained `union_headers` display strings against the
+        // global drift-report text budget before retaining per-file entries.
+        let mut drift_text_bytes = source_column_name.as_ref().map_or(0, String::len);
+        let union_header_budget = MAX_DRIFT_REPORT_TEXT_BYTES / 2;
+        let mut union_header_strings: Vec<String> = Vec::new();
+        for header in &output_headers {
+            let label = truncate_display_label(header, MAX_DRIFT_LABEL_BYTES);
+            if drift_text_bytes.saturating_add(label.len()) <= union_header_budget {
+                drift_text_bytes = drift_text_bytes.saturating_add(label.len());
+                union_header_strings.push(label);
+            } else {
+                break;
+            }
+        }
         if let Some(ref sc_bytes) = source_file_column_bytes
             && options.has_header
         {
@@ -1201,9 +1221,9 @@ pub fn check_combine_files_with_encoding(
         let mut drift_entries = Vec::new();
         let mut files_with_drift = 0_usize;
         let mut truncated_entries = 0_usize;
-        let mut drift_text_bytes = 0_usize;
         if options.schema_mode == CombineSchemaMode::AlignByHeader {
-            let union_len = union_header_strings.len();
+            let base_output_headers = &output_headers[..base_columns];
+            let union_len = base_output_headers.len();
             for stat in &file_stats {
                 let missing_count = union_len.saturating_sub(stat.input.column_map.len());
                 let has_drift = stat.reordered
@@ -1220,10 +1240,19 @@ pub fn check_combine_files_with_encoding(
                         if missing_count > 0 {
                             let present: HashSet<usize> =
                                 stat.input.column_map.iter().copied().collect();
-                            for (u, name) in union_header_strings.iter().enumerate() {
+                            for (u, raw_header) in base_output_headers.iter().enumerate() {
                                 if !present.contains(&u) {
                                     if missing_columns.len() < MAX_DRIFT_COLUMNS_PER_FILE {
-                                        missing_columns.push(name.clone());
+                                        let label = union_header_strings
+                                            .get(u)
+                                            .cloned()
+                                            .unwrap_or_else(|| {
+                                                truncate_display_label(
+                                                    raw_header,
+                                                    MAX_DRIFT_LABEL_BYTES,
+                                                )
+                                            });
+                                        missing_columns.push(label);
                                     } else {
                                         let rem =
                                             missing_count.saturating_sub(missing_columns.len());
@@ -1238,6 +1267,9 @@ pub fn check_combine_files_with_encoding(
                             let rem = stat.added_columns_total - added_columns.len();
                             added_columns.push(format!("… (+{rem} more)"));
                         }
+                        let truncated_normalized_mappings = stat
+                            .normalized_mappings_total
+                            .saturating_sub(stat.normalized_mappings.len());
                         let entry_bytes = stat.input.source_label.len()
                             + added_columns.iter().map(String::len).sum::<usize>()
                             + missing_columns.iter().map(String::len).sum::<usize>()
@@ -1246,16 +1278,23 @@ pub fn check_combine_files_with_encoding(
                                 .iter()
                                 .map(|m| m.input_header.len() + m.mapped_to.len())
                                 .sum::<usize>();
-                        drift_text_bytes = drift_text_bytes.saturating_add(entry_bytes);
-                        drift_entries.push(CombineFileDrift {
-                            path: stat.input.path.clone(),
-                            display_name: stat.input.source_label.clone(),
-                            delimiter: stat.input.delimiter,
-                            reordered: stat.reordered,
-                            added_columns,
-                            missing_columns,
-                            normalized_mappings: stat.normalized_mappings.clone(),
-                        });
+                        if drift_text_bytes.saturating_add(entry_bytes)
+                            <= MAX_DRIFT_REPORT_TEXT_BYTES
+                        {
+                            drift_text_bytes = drift_text_bytes.saturating_add(entry_bytes);
+                            drift_entries.push(CombineFileDrift {
+                                path: stat.input.path.clone(),
+                                display_name: stat.input.source_label.clone(),
+                                delimiter: stat.input.delimiter,
+                                reordered: stat.reordered,
+                                added_columns,
+                                missing_columns,
+                                normalized_mappings: stat.normalized_mappings.clone(),
+                                truncated_normalized_mappings,
+                            });
+                        } else {
+                            truncated_entries += 1;
+                        }
                     } else {
                         truncated_entries += 1;
                     }
@@ -2516,5 +2555,61 @@ mod tests {
                 .contains("is ambiguous across distinct input paths"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn source_column_collision_reports_originating_file_and_tracks_truncated_mappings() {
+        let dir = tempfile::tempdir().unwrap();
+        let p1 = dir.path().join("first.csv");
+        let p2 = dir.path().join("second.csv");
+        fs::write(&p1, "id,name\n1,Alice\n").unwrap();
+        fs::write(&p2, "id,_source_file\n2,oops\n").unwrap();
+
+        let err = check_combine_files(
+            vec![p1.clone(), p2.clone()],
+            CombineOptions {
+                schema_mode: CombineSchemaMode::AlignByHeader,
+                source_file_column: Some(SourceFileColumnOptions::default()),
+                ..CombineOptions::default()
+            },
+        )
+        .unwrap()
+        .wait()
+        .unwrap_err();
+        match err {
+            QuarryError::CombineFile { path, .. } => {
+                assert_eq!(path, p2.canonicalize().unwrap());
+            }
+            other => panic!("expected CombineFile error on second file, got {other:?}"),
+        }
+
+        // Verify truncated_normalized_mappings reports overflow beyond MAX_DRIFT_COLUMNS_PER_FILE.
+        let count = MAX_DRIFT_COLUMNS_PER_FILE + 6;
+        let h1: Vec<String> = (0..count).map(|i| format!("col_{i}")).collect();
+        let h2: Vec<String> = (0..count).map(|i| format!("COL_{i}")).collect();
+        let row: Vec<&str> = (0..count).map(|_| "1").collect();
+        let m1 = dir.path().join("m1.csv");
+        let m2 = dir.path().join("m2.csv");
+        fs::write(&m1, format!("{}\n{}\n", h1.join(","), row.join(","))).unwrap();
+        fs::write(&m2, format!("{}\n{}\n", h2.join(","), row.join(","))).unwrap();
+
+        let plan = check_combine_files(
+            vec![m1, m2],
+            CombineOptions {
+                schema_mode: CombineSchemaMode::AlignByHeader,
+                header_match: HeaderMatchMode::Normalized,
+                ..CombineOptions::default()
+            },
+        )
+        .unwrap()
+        .wait()
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan.drift.entries.len(), 1);
+        assert_eq!(
+            plan.drift.entries[0].normalized_mappings.len(),
+            MAX_DRIFT_COLUMNS_PER_FILE
+        );
+        assert_eq!(plan.drift.entries[0].truncated_normalized_mappings, 6);
     }
 }

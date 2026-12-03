@@ -583,11 +583,17 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
     }
     println!("files_with_drift={}", plan.drift.files_with_drift);
     for entry in &plan.drift.entries {
-        let mapped: Vec<String> = entry
+        let mut mapped: Vec<String> = entry
             .normalized_mappings
             .iter()
             .map(|m| format!("{}->{}", m.input_header, m.mapped_to))
             .collect();
+        if entry.truncated_normalized_mappings > 0 {
+            mapped.push(format!(
+                "...(+{} more)",
+                entry.truncated_normalized_mappings
+            ));
+        }
         println!(
             "drift={}\tadded={}\tmissing={}\treordered={}\tmapped={}\tdelimiter=0x{:02x}",
             entry.display_name,
