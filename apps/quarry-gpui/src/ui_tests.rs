@@ -9883,3 +9883,127 @@ async fn in_app_updates_failed_background_check_advances_throttle(cx: &mut TestA
         );
     });
 }
+
+#[gpui_kit::test]
+fn combine_v2_folder_align_drift_report_and_accessibility_semantics(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("part10.csv"), "b;a;c\n10;x;z\n").unwrap();
+    std::fs::write(dir.path().join("part2.csv"), "a,b\n2,y\n").unwrap();
+    std::fs::write(dir.path().join("._part2.csv"), "appledouble").unwrap();
+    std::fs::write(dir.path().join("part3.csv.gz"), b"\x1f\x8b\x08\x00").unwrap();
+
+    let controller = init_test_app(cx);
+    let (handle, view) = open_test_window(cx, &controller);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("welcome-combine", cx);
+        window.render_frame(cx);
+        assert!(window.find("combine-add-folder").visible());
+        assert!(window.find("combine-sort-natural").visible());
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.combine_expand_folder(dir.path().to_path_buf(), "*.csv".to_owned(), 0, cx);
+            c.combine_set_schema_mode(quarry_core::CombineSchemaMode::AlignByHeader, cx);
+            c.combine_set_source_file_column(true, "_source_file".to_owned(), cx);
+            c.combine_start_check(cx);
+        });
+    });
+
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).combine();
+        !wf.busy() && wf.plan.is_some()
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("combine-file-list").visible());
+        assert!(window.find("combine-exclusions-region").visible());
+        assert!(window.find("combine-exclusions-list").visible());
+        assert!(window.find("combine-drift-region").visible());
+        assert!(window.find("combine-drift-list").visible());
+
+        let snap = snapshots(window);
+        assert!(
+            snap.iter().any(|el| {
+                el.role() == Some(gpui_kit::Role::List)
+                    && el.label() == Some("Selected files to combine")
+            }),
+            "selected files must expose Role::List semantics"
+        );
+        assert!(
+            snap.iter().any(|el| {
+                el.role() == Some(gpui_kit::Role::List) && el.label() == Some("Excluded entries")
+            }),
+            "exclusions report must expose Role::List semantics"
+        );
+        assert!(
+            snap.iter().any(|el| {
+                el.role() == Some(gpui_kit::Role::ListItem)
+                    && el.label().is_some_and(|l| {
+                        l.contains("part3.csv.gz") && l.contains("excluded: compressed")
+                    })
+            }),
+            "compressed exclusion must be announced as a Role::ListItem"
+        );
+        assert!(
+            snap.iter().any(|el| {
+                el.role() == Some(gpui_kit::Role::Region)
+                    && el.label() == Some("Combine schema drift report")
+            }),
+            "schema drift report must expose Role::Region semantics"
+        );
+        assert!(
+            snap.iter().any(|el| {
+                el.role() == Some(gpui_kit::Role::List)
+                    && el.label() == Some("Schema drift by file")
+            }),
+            "schema drift items must expose Role::List semantics"
+        );
+        assert!(
+            snap.iter().any(|el| {
+                el.role() == Some(gpui_kit::Role::ListItem)
+                    && el
+                        .label()
+                        .is_some_and(|l| l.contains("part10.csv") && l.contains("reordered"))
+            }),
+            "per-file drift entry must expose Role::ListItem semantics"
+        );
+    })
+    .unwrap();
+
+    // Destination inside expanded folder matching `*.csv` is rejected.
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.combine_prepare_destination(dir.path().join("combined.csv"), cx);
+        });
+    });
+    assert!(cx.update(|cx| controller.read(cx).combine().destination.is_none()));
+
+    // Writing to a sibling directory produces the exact aligned union + `_source_file`.
+    let out_path = out_dir.path().join("combined.csv");
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| {
+            c.combine_prepare_destination(out_path.clone(), cx);
+        });
+    });
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).combine();
+        !wf.busy() && wf.space.is_some()
+    });
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| c.combine_start_write(cx));
+    });
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        let wf = controller.read(cx).combine();
+        !wf.busy() && wf.result.is_some()
+    });
+    assert_eq!(
+        std::fs::read_to_string(&out_path).unwrap(),
+        "a,b,c,_source_file\n2,y,,part2.csv\nx,10,z,part10.csv\n"
+    );
+}

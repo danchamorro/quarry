@@ -4,14 +4,17 @@
 use crate::compressed::{COMPRESSED_DESTINATION, DecompressionSlot, DecompressionSlots};
 use crate::{CapturedDocument, DelimiterMode, Document, DocumentId, DocumentProbe, FailedOpen};
 use quarry_core::{
-    CombineJob, CombineOptions, CombinePlan, CombineProgress, CombineSummary, CompressedOpenConfig,
+    CombineExpansionReport, CombineFolderOptions, CombineJob, CombineOptions, CombinePlan,
+    CombineProgress, CombineSchemaMode, CombineSummary, CompressedOpenConfig,
     CompressedRawDecompressJob, CompressedSourceGuard, DecompressedCopy, Diagnostic, Encoding,
-    HeaderMode, InspectionEdits, InspectionJob, InspectionOptions, InspectionProgress,
-    InspectionReport, InspectionStatus, JoinCase, JoinConfig, JoinFormat, JoinHeader, JoinInput,
-    JoinJob, JoinMode, JoinOutputColumn, JoinOutputOptions, JoinPlan, JoinProgress, JoinSource,
-    JoinSummary, QuarryError, RecoveryJob, RecoverySummary, Session, SourcePreview, StorageSpace,
-    WorkingCopyCleanup, analyze_join_with_working, check_combine_files_with_encoding,
-    check_storage, read_join_header_with_format, read_join_working_header,
+    HeaderMatchMode, HeaderMode, InspectionEdits, InspectionJob, InspectionOptions,
+    InspectionProgress, InspectionReport, InspectionStatus, JoinCase, JoinConfig, JoinFormat,
+    JoinHeader, JoinInput, JoinJob, JoinMode, JoinOutputColumn, JoinOutputOptions, JoinPlan,
+    JoinProgress, JoinSource, JoinSummary, MAX_COMBINE_RECURSION_DEPTH, QuarryError, RecoveryJob,
+    RecoverySummary, Session, SourceFileColumnOptions, SourcePreview, StorageSpace,
+    WorkingCopyCleanup, analyze_join_with_working, check_combine_destination_against_expansion,
+    check_combine_files_with_encoding, check_storage, expand_combine_folder,
+    read_join_header_with_format, read_join_working_header, sort_combine_paths_naturally,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -22,12 +25,20 @@ use std::thread::{self, JoinHandle};
 // Combine Files workflow
 // =============================================================================
 
-/// UI-neutral controller for strict exact-schema multi-file combination.
+/// UI-neutral controller for multi-file combination (Strict default + AlignByHeader v2).
 pub struct CombineWorkflow {
     pub paths: Vec<PathBuf>,
     pub has_header: bool,
     pub delimiter: DelimiterMode,
     pub encoding: Option<Encoding>,
+    pub schema_mode: CombineSchemaMode,
+    pub header_match: HeaderMatchMode,
+    pub include_source_file: bool,
+    pub source_file_column_name: String,
+    pub folder_root: Option<PathBuf>,
+    pub folder_glob: String,
+    pub folder_max_depth: usize,
+    pub expansion_report: Option<CombineExpansionReport>,
     pub plan: Option<CombinePlan>,
     checking: Option<CombineJob<CombinePlan>>,
     writing: Option<CombineJob<CombineSummary>>,
@@ -47,6 +58,14 @@ impl Default for CombineWorkflow {
             has_header: true,
             delimiter: DelimiterMode::Auto,
             encoding: None,
+            schema_mode: CombineSchemaMode::Strict,
+            header_match: HeaderMatchMode::Exact,
+            include_source_file: false,
+            source_file_column_name: SourceFileColumnOptions::default().column_name,
+            folder_root: None,
+            folder_glob: "*.csv".to_owned(),
+            folder_max_depth: 0,
+            expansion_report: None,
             plan: None,
             checking: None,
             writing: None,
@@ -98,6 +117,13 @@ impl CombineWorkflow {
         let mut changed = false;
         for path in paths {
             if !self.paths.contains(&path) {
+                if let Some(root) = self.folder_root.as_deref() {
+                    let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    if !canon.starts_with(root) {
+                        self.folder_root = None;
+                        self.expansion_report = None;
+                    }
+                }
                 self.paths.push(path);
                 changed = true;
             }
@@ -133,12 +159,117 @@ impl CombineWorkflow {
         if self.busy() {
             return;
         }
-        if self.delimiter != delimiter || self.has_header != has_header || self.encoding != encoding
+        let effective_header = if self.schema_mode == CombineSchemaMode::AlignByHeader {
+            true
+        } else {
+            has_header
+        };
+        if self.delimiter != delimiter
+            || self.has_header != effective_header
+            || self.encoding != encoding
         {
             self.delimiter = delimiter;
-            self.has_header = has_header;
+            self.has_header = effective_header;
             self.encoding = encoding;
             self.invalidate();
+        }
+    }
+
+    pub fn set_schema_mode(&mut self, schema_mode: CombineSchemaMode) {
+        if self.busy() || self.schema_mode == schema_mode {
+            return;
+        }
+        self.schema_mode = schema_mode;
+        if schema_mode == CombineSchemaMode::AlignByHeader {
+            self.has_header = true;
+        }
+        self.invalidate();
+    }
+
+    pub fn set_header_match(&mut self, header_match: HeaderMatchMode) {
+        if self.busy() || self.header_match == header_match {
+            return;
+        }
+        self.header_match = header_match;
+        self.invalidate();
+    }
+
+    pub fn set_source_file_column(&mut self, enabled: bool, column_name: String) {
+        if self.busy() {
+            return;
+        }
+        if self.include_source_file != enabled || self.source_file_column_name != column_name {
+            self.include_source_file = enabled;
+            self.source_file_column_name = column_name;
+            self.invalidate();
+        }
+    }
+
+    pub fn set_folder_query(&mut self, glob: String, max_depth: usize) {
+        if self.busy() {
+            return;
+        }
+        self.folder_glob = glob;
+        self.folder_max_depth = max_depth.min(MAX_COMBINE_RECURSION_DEPTH);
+    }
+
+    pub fn clear_paths(&mut self) {
+        if self.busy() {
+            return;
+        }
+        self.paths.clear();
+        self.folder_root = None;
+        self.expansion_report = None;
+        self.invalidate();
+    }
+
+    pub fn sort_paths_naturally(&mut self) {
+        if self.busy() || self.paths.len() < 2 {
+            return;
+        }
+        let before = self.paths.clone();
+        sort_combine_paths_naturally(&mut self.paths, self.folder_root.as_deref());
+        if self.paths != before {
+            self.invalidate();
+        }
+    }
+
+    /// Expands a folder once using bounded glob/depth rules and freezes the sorted match list.
+    pub fn expand_folder(&mut self, root: PathBuf, glob: String, max_depth: usize) {
+        if self.busy() {
+            return;
+        }
+        let clamped_depth = max_depth.min(MAX_COMBINE_RECURSION_DEPTH);
+        let effective_glob = if glob.trim().is_empty() {
+            "*.csv".to_owned()
+        } else {
+            glob.trim().to_owned()
+        };
+        self.folder_glob = effective_glob.clone();
+        self.folder_max_depth = clamped_depth;
+        self.invalidate();
+        match expand_combine_folder(CombineFolderOptions {
+            root,
+            glob: effective_glob,
+            max_depth: clamped_depth,
+            destination: None,
+        }) {
+            Ok(report) => {
+                self.paths = report.selected.clone();
+                self.folder_root = Some(report.root.clone());
+                let matched = report.selected.len();
+                self.expansion_report = Some(report);
+                if matched < 2 {
+                    self.message = Some(format!(
+                        "Folder expansion matched {matched} file(s); select at least 2 files to combine."
+                    ));
+                }
+            }
+            Err(error) => {
+                self.expansion_report = None;
+                self.folder_root = None;
+                self.record_error(error);
+            }
         }
     }
 
@@ -160,11 +291,22 @@ impl CombineWorkflow {
         }
         self.invalidate();
         self.cancel_requested = false;
+        let source_file_column = if self.include_source_file {
+            Some(SourceFileColumnOptions {
+                column_name: self.source_file_column_name.clone(),
+            })
+        } else {
+            None
+        };
         match check_combine_files_with_encoding(
             self.paths.clone(),
             CombineOptions {
                 delimiter: self.delimiter.delimiter(),
                 has_header: self.has_header,
+                schema_mode: self.schema_mode,
+                header_match: self.header_match,
+                source_file_column,
+                relative_root: self.folder_root.clone(),
             },
             self.encoding,
         ) {
@@ -185,6 +327,19 @@ impl CombineWorkflow {
             self.space = None;
             self.destination = None;
             self.message = Some(COMPRESSED_DESTINATION.into());
+            return;
+        }
+        if let Some(root) = self.folder_root.as_deref()
+            && let Err(error) = check_combine_destination_against_expansion(
+                &destination,
+                root,
+                &self.folder_glob,
+                self.folder_max_depth,
+            )
+        {
+            self.space = None;
+            self.destination = None;
+            self.record_error(error);
             return;
         }
         if is_protected(&destination) {
@@ -2127,5 +2282,84 @@ mod tests {
         wf.configure_for_path(path);
         assert!(!wf.header_offset_unsupported());
         assert!(wf.message.is_none());
+    }
+
+    #[test]
+    fn combine_workflow_expands_folder_aligns_headers_and_rejects_glob_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("part10.csv"), "b,a,c\n10,x,z\n").unwrap();
+        std::fs::write(dir.path().join("part2.csv"), "a,b\n2,y\n").unwrap();
+        std::fs::write(dir.path().join("._part2.csv"), "appledouble").unwrap();
+        std::fs::write(dir.path().join("part3.csv.gz"), b"\x1f\x8b\x08\x00").unwrap();
+
+        let mut wf = CombineWorkflow::default();
+        wf.expand_folder(dir.path().to_path_buf(), "*.csv".to_owned(), 0);
+        assert_eq!(wf.paths.len(), 2);
+        assert!(wf.paths[0].ends_with("part2.csv"));
+        assert!(wf.paths[1].ends_with("part10.csv"));
+        let exp = wf.expansion_report.as_ref().expect("expansion report");
+        assert_eq!(exp.apple_double_skipped, 1);
+        assert_eq!(exp.compressed_excluded, 1);
+
+        wf.set_schema_mode(CombineSchemaMode::AlignByHeader);
+        wf.set_source_file_column(true, "_source_file".to_owned());
+        wf.start_check(true);
+        for _ in 0..200 {
+            wf.poll();
+            if !wf.busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(wf.message.is_none(), "unexpected error: {:?}", wf.message);
+        let plan = wf.plan.as_ref().expect("combine plan");
+        assert_eq!(plan.drift.union_headers, vec!["a", "b", "c"]);
+        assert_eq!(
+            plan.drift.source_file_column.as_deref(),
+            Some("_source_file")
+        );
+        assert_eq!(plan.drift.files_with_drift, 2);
+
+        // Destination matching the folder expansion glob must be rejected immediately.
+        wf.prepare_destination(dir.path().join("combined.csv"), |_| false);
+        assert!(wf.destination.is_none());
+        assert!(
+            wf.message
+                .as_deref()
+                .is_some_and(|m| m.contains("matches this folder expansion pattern")),
+            "expected glob alias error, got {:?}",
+            wf.message
+        );
+
+        // Saving outside the folder succeeds end-to-end.
+        let out_path = out_dir.path().join("combined.csv");
+        wf.prepare_destination(out_path.clone(), |_| false);
+        for _ in 0..200 {
+            wf.poll();
+            if !wf.busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(wf.space.is_some());
+        wf.start_write(true, |_| false);
+        for _ in 0..200 {
+            wf.poll();
+            if !wf.busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            wf.result.is_some(),
+            "expected write result: {:?}",
+            wf.message
+        );
+        let written = std::fs::read_to_string(&out_path).unwrap();
+        assert_eq!(
+            written,
+            "a,b,c,_source_file\n2,y,,part2.csv\nx,10,z,part10.csv\n"
+        );
     }
 }

@@ -219,18 +219,23 @@ Open a document (or a `Verified` section) and choose **File → Split File…** 
 
 ### Combine files
 
-Use **File → Combine Files…** (also available with no file open) to stack the rows from two or more matching files into one new file.
+Use **File → Combine Files…** (also available with no file open on the welcome screen, or via `quarry combine` on the CLI) to stack rows from two or more files into one new file.
 
-1. Click **+ Add Files…** and select the files. Add more files if needed.
-2. Use **↑**, **↓**, and **×** to set the output order or remove inputs.
-3. Leave **First row is header** checked when every file has a header. For headerless files, uncheck it so every first row remains data. Choose the delimiter (or leave **Auto** to detect it independently in each input) and encoding.
-4. Click **Check Files**. Quarry scans all records in the background and reports the matching file, column, and data-row counts. Click **Cancel Job** to stop early.
-5. Click **Choose Output…**, select a new file name, review output size and available space, then click **Combine**.
-6. When complete, click **Open Combined File** to inspect or edit the result.
+1. Add inputs in either of two ways:
+   - Click **+ Add Files…** to pick individual files, or
+   - Set **Folder glob** (default `*.csv`) and **Recursion** depth (default **Current folder (0)**, up to **16 subfolders**) and click **+ Add Folder…** to expand a directory once into a frozen, naturally sorted list (`part2.csv` before `part10.csv`, normalized over Unicode NFC so macOS and Linux sort identically).
+2. Use **↑**, **↓**, **×**, **Sort Naturally**, or **Clear** to review and freeze the exact input order.
+3. Choose the **Schema mode**:
+   - **Strict (exact schema)** *(default)*: preserves raw record bytes across files with identical delimiters, column counts, and exact header names/order. Headerless files (**First row is header** unchecked) are allowed in Strict mode only.
+   - **Align by header (union)**: aligns files whose columns were added, removed, or reordered into first-seen union column order (missing cells become empty) and allows mixed delimiters across inputs. Every input must have a header row, non-duplicate headers within each file, and consistent per-file row widths (ragged rows are rejected with file and 1-based row number). Choose **Exact header match** (default, after BOM stripping) or **Trim & ignore case** to normalize whitespace/case and display every normalized mapping in the drift report. Output records are re-serialized rather than byte-copied.
+4. Optionally check **Add source column** (default `_source_file`, customizable) to append the originating file label to every row. Labels default to filenames and automatically switch to `/`-separated relative paths if two inputs share a basename. If the chosen column name collides with an input header, Quarry stops and asks you to rename or disable it.
+5. Choose the delimiter (**Auto** detects each input independently) and encoding, then click **Check Files**. Quarry scans all records in the background and displays the file/column/row/size summary plus the **Folder expansion exclusions** and **Schema drift report** (bounded to 200 per-file items). Click **Cancel Job** to stop early.
+6. Click **Choose Output…**, select a new file name (outside a matching folder-expansion glob), review output size and available space, then click **Combine**.
+7. When complete, click **Open Combined File** to inspect or edit the result.
 
-All files must have the same encoding, delimiter, and number of columns in every record. Choose an explicit encoding in Combine Files for legacy or BOM-less UTF-16 inputs; convert mixed encodings to UTF-8 first. For files with headers, the decoded column names must match exactly in the same order, including case and spaces. Quarry identifies the input and record when a mismatch or malformed record is found. Empty files and repeated selection of the same path are rejected; header-only files are allowed.
+**Folder expansion safety rules:** Folder expansion runs once under the chosen root, examining at most 100,000 entries and selecting at most 10,000 files. Dotfiles (including `.DS_Store`), AppleDouble (`._*`) metadata files, symlinked directories (including symlink loops), non-regular files, and compressed files (`.gz`, `.zst`, or compressed magic bytes, flagged as `excluded: compressed`) are skipped and surfaced in the exclusion report. Symlinked regular files are resolved, duplicate canonical paths or hardlink `(dev, ino)` identities are rejected, and destinations that alias an input or match the active folder glob are rejected.
 
-With headers enabled, the output contains one header and every data row in the selected file order, including duplicates. Without headers, every row remains data. Values, quoting, and record endings are preserved; an unterminated record receives a line ending to keep the next file separate (`CRLF` when needed to preserve a trailing carriage return in the last field, otherwise `LF`). Encoding BOMs from subsequent inputs are omitted. The 64 MiB record and 65,536-column limits apply. A missing field is an incompatible row; an explicitly empty field is preserved.
+All inputs must share the same encoding; choose an explicit encoding in Combine Files for legacy or BOM-less UTF-16 inputs, or convert mixed encodings to UTF-8 first. Empty files and duplicate inputs are rejected; header-only files are allowed. The 64 MiB record and 65,536-column limits apply.
 
 Combining reads the selected **saved files on disk**. It leaves every input and the current document unchanged; unsaved edits in an open document are not included. Save those edits first if they should be combined. The output must be a new file: an existing destination is never overwritten. Cancellation or failure removes unpublished output. Changes to an input after the file check require checking again.
 
@@ -853,6 +858,7 @@ quarry duplicates orders.csv --all-fields --header first-row --output unique.csv
 | `quarry sort-save-as <SRC> <DST>` | Multi-threaded external sort (`--column N --order asc\|desc` or `--mode shuffle\|reverse`, `--mode text\|natural\|number\|date\|characters\|words\|shuffle\|reverse`, `--ignore-case` for `text`/`natural` only, `--date-format ymd\|mdy\|dmy\|datetime\|rfc3339`, `--seed`, `--delimiter`, `--header`, `--temp-dir`, `--threads`, `--memory-budget`) |
 | `quarry suggest-date-format <FILE>` | Sample bounded rows/bytes to suggest matching date formats (`--column N`, `--max-rows`, `--max-bytes`, `--delimiter`, `--header`) |
 | `quarry duplicates <FILE>` | Count duplicates by default, or remove them with `--output FILE` (`--columns 1,2` or `--all-fields`, `--match-case`, `--delimiter`, `--header`, `--temp-dir`, `--threads`, `--memory-budget`) |
+| `quarry combine (<FILE>... \| --folder DIR)` | Validate inputs and print exclusions/schema drift, or write a new combined file with `--output FILE` (`--glob '*.csv'`, `--max-depth 0..16`, `--mode strict\|align-by-header`, `--header-match exact\|normalized`, `--header first-row\|none`, `--source-file-column`, `--source-file-column-name NAME`, `--sort-natural`, `--delimiter`, `--encoding`) |
 | `quarry clear-index-cache` | Remove persistent sidecar index cache files (`--index-cache-dir DIRECTORY`) |
 | `quarry generate` | Generate synthetic delimited test fixtures (`--size`, `--columns`, `--delimiter`, `--output FILE`, `--seed`) |
 | `quarry --version` / `-V` / `version` | Print the installed CLI version |
