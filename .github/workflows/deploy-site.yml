@@ -59,39 +59,43 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          EXPECTED_TITLE="$(python3 -c '
-          import pathlib, re
-          html = pathlib.Path("site/index.html").read_text(encoding="utf-8")
-          m = re.search(r"<title>(.*?)</title>", html, re.DOTALL)
-          assert m, "missing <title> in site/index.html"
-          print(m.group(1).strip())
-          ')"
+          endpoints=(
+            "/:site/index.html"
+            "/macos/:site/macos/index.html"
+            "/omarchy/:site/omarchy/index.html"
+            "/llms.txt:site/llms.txt"
+            "/sitemap.xml:site/sitemap.xml"
+            "/robots.txt:site/robots.txt"
+          )
 
           for attempt in 1 2 3 4 5 6; do
             all_ok=true
-            for url in \
-              "https://quarrycsv.com/" \
-              "https://quarrycsv.com/macos/" \
-              "https://quarrycsv.com/omarchy/" \
-              "https://quarrycsv.com/llms.txt" \
-              "https://quarrycsv.com/sitemap.xml" \
-              "https://quarrycsv.com/robots.txt"; do
+            for entry in "${endpoints[@]}"; do
+              path="${entry%%:*}"
+              local_file="${entry#*:}"
+              url="https://quarrycsv.com${path}"
+              expected_sha="$(sha256sum "$local_file" | awk '{print $1}')"
               body_file="$(mktemp)"
-              code="$(curl -sS -o "$body_file" -w '%{http_code}' "${url}?verify=${COMMIT_SHA}&try=${attempt}")"
-              echo "[attempt ${attempt}] ${url} -> HTTP ${code}"
-              if [[ "$code" != "200" ]]; then
+
+              if ! code="$(curl -sS --max-time 20 -o "$body_file" -w '%{http_code}' "${url}?verify=${COMMIT_SHA}&try=${attempt}")"; then
+                echo "[attempt ${attempt}] ${url} -> curl transport error"
                 all_ok=false
-              elif [[ "$url" == "https://quarrycsv.com/" ]]; then
-                if grep -q "window.location.replace" "$body_file" || ! grep -Fq "$EXPECTED_TITLE" "$body_file"; then
-                  echo "[attempt ${attempt}] homepage body does not match expected title or still redirects"
-                  all_ok=false
-                fi
+                rm -f "$body_file"
+                continue
               fi
+
+              actual_sha="$(sha256sum "$body_file" | awk '{print $1}')"
               rm -f "$body_file"
+
+              echo "[attempt ${attempt}] ${url} -> HTTP ${code} sha256=${actual_sha:0:12}"
+              if [[ "$code" != "200" || "$actual_sha" != "$expected_sha" ]]; then
+                echo "[attempt ${attempt}] mismatch for ${url}: expected HTTP 200 and sha256=${expected_sha:0:12}"
+                all_ok=false
+              fi
             done
 
             if [[ "$all_ok" == "true" ]]; then
-              echo "All live endpoints verified with fresh content."
+              echo "All live endpoints verified byte-for-byte against checked-out site/."
               exit 0
             fi
             sleep 10

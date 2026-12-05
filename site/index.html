@@ -790,10 +790,11 @@
 
               <figure class="code-figure">
                 <div class="code-bar">
-                  <figcaption id="code-mac-verify">Verify macOS .dmg checksum</figcaption>
+                  <figcaption id="code-mac-verify">Verify macOS checksum (.dmg or .zip)</figcaption>
                   <button type="button" class="copy-btn" data-copy-target="cmd-mac-verify">Copy</button>
                 </div>
-                <pre role="region" aria-labelledby="code-mac-verify" tabindex="0"><code id="cmd-mac-verify">grep '\.dmg$' SHA256SUMS-macos-arm64.txt | shasum -a 256 -c -</code></pre>
+                <pre role="region" aria-labelledby="code-mac-verify" tabindex="0"><code id="cmd-mac-verify">FILE="Quarry-v0.2.0-beta.9-macos-arm64.dmg" # or .zip
+awk -v file="$FILE" 'substr($0, 67) == file' SHA256SUMS-macos-arm64.txt | shasum -a 256 -c -</code></pre>
               </figure>
             </div>
 

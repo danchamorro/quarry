@@ -75,10 +75,26 @@
       });
     };
 
+    menu.addEventListener("click", (event) => {
+      const link = event.target instanceof Element ? event.target.closest('a[href^="#"]') : null;
+      if (!link || header.classList.contains("is-wide")) return;
+      if (supportsPopover && menu.matches(":popover-open") && typeof menu.hidePopover === "function") {
+        try {
+          menu.hidePopover();
+        } catch {
+          /* ignore if already closed */
+        }
+      } else if (!supportsPopover) {
+        setFallbackOpen(false);
+      }
+    });
+
     if ("ResizeObserver" in window) {
       const ro = new ResizeObserver(() => updateNavLayout(false));
       ro.observe(header);
       ro.observe(menu);
+    } else {
+      window.addEventListener("resize", () => updateNavLayout(false));
     }
     window.addEventListener("load", () => updateNavLayout(true));
     if (document.fonts?.ready) {

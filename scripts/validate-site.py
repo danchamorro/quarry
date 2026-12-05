@@ -53,8 +53,19 @@ def main() -> int:
     )
     local_ref_re = re.compile(r'(?:src|href)="(/[^"#?]*)"')
     srcset_re = re.compile(r'srcset="([^"]+)"')
-    tag_ver_re = re.compile(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
+    tag_ver_re = re.compile(r"v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)")
     seen_versions: set[str] = set()
+
+    def collect_jsonld_versions(obj: object) -> None:
+        if isinstance(obj, dict):
+            sv = obj.get("softwareVersion")
+            if isinstance(sv, str) and sv.strip():
+                seen_versions.add(sv.strip().lstrip("v"))
+            for val in obj.values():
+                collect_jsonld_versions(val)
+        elif isinstance(obj, list):
+            for item in obj:
+                collect_jsonld_versions(item)
 
     for page in ("index.html", "macos/index.html", "omarchy/index.html", "404.html"):
         html = (site / page).read_text(encoding="utf-8")
@@ -68,7 +79,7 @@ def main() -> int:
                 print(f"error: missing JSON-LD in site/{page}", file=sys.stderr)
                 return 1
             for block in blocks:
-                json.loads(block)
+                collect_jsonld_versions(json.loads(block))
             seen_versions.update(tag_ver_re.findall(html))
 
         for rel in local_ref_re.findall(html):

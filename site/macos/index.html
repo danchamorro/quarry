@@ -446,10 +446,11 @@
 
               <figure class="code-figure">
                 <div class="code-bar">
-                  <figcaption id="mac-sha-cap">Verify SHA-256 checksum in Terminal</figcaption>
+                  <figcaption id="mac-sha-cap">Verify SHA-256 checksum (.dmg or .zip)</figcaption>
                   <button type="button" class="copy-btn" data-copy-target="mac-sha-cmd">Copy</button>
                 </div>
-                <pre role="region" aria-labelledby="mac-sha-cap" tabindex="0"><code id="mac-sha-cmd">grep '\.dmg$' SHA256SUMS-macos-arm64.txt | shasum -a 256 -c -</code></pre>
+                <pre role="region" aria-labelledby="mac-sha-cap" tabindex="0"><code id="mac-sha-cmd">FILE="Quarry-v0.2.0-beta.9-macos-arm64.dmg" # or .zip
+awk -v file="$FILE" 'substr($0, 67) == file' SHA256SUMS-macos-arm64.txt | shasum -a 256 -c -</code></pre>
               </figure>
             </div>
 

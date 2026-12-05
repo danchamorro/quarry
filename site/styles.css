@@ -1281,9 +1281,15 @@ kbd {
   gap: 2rem 3rem;
 }
 
-@media (min-width: 760px) {
+@media (min-width: 640px) {
   .footer-grid {
-    grid-template-columns: minmax(16rem, 1.4fr) repeat(3, minmax(9rem, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 960px) {
+  .footer-grid {
+    grid-template-columns: minmax(15rem, 1.4fr) repeat(3, minmax(8.5rem, 1fr));
   }
 }
 
