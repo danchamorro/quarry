@@ -64,6 +64,7 @@
             "@id": "https://quarrycsv.com/omarchy/#webpage",
             "url": "https://quarrycsv.com/omarchy/",
             "name": "Native CSV Editor for Omarchy & Linux Wayland — Quarry",
+            "dateModified": "2026-12-05",
             "isPartOf": {
               "@id": "https://quarrycsv.com/#website"
             },
@@ -92,32 +93,6 @@
             ]
           },
           {
-            "@type": "SoftwareApplication",
-            "@id": "https://quarrycsv.com/#software",
-            "name": "Quarry",
-            "url": "https://quarrycsv.com/",
-            "applicationCategory": "DeveloperApplication",
-            "applicationSubCategory": "CSV and TSV Editor",
-            "operatingSystem": "Omarchy Linux (Hyprland Wayland), Linux (x86_64, arm64), Ubuntu, Debian",
-            "softwareRequirements": "Wayland or X11 with Vulkan; Ubuntu/Debian .deb requires glibc 2.39+ (Ubuntu 24.04 LTS or newer)",
-            "softwareVersion": "0.2.0-beta.9",
-            "datePublished": "2026-12-02",
-            "license": [
-              "https://opensource.org/licenses/MIT",
-              "https://opensource.org/licenses/Apache-2.0"
-            ],
-            "isAccessibleForFree": true,
-            "offers": {
-              "@type": "Offer",
-              "price": "0",
-              "priceCurrency": "USD"
-            },
-            "downloadUrl": "https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9",
-            "releaseNotes": "https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9",
-            "screenshot": "https://quarrycsv.com/images/quarry-omarchy-wayland-1200.png",
-            "codeRepository": "https://github.com/danchamorro/quarry"
-          },
-          {
             "@type": "FAQPage",
             "mainEntity": [
               {
@@ -125,7 +100,7 @@
                 "name": "Does Quarry run natively on Wayland and Hyprland in Omarchy?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Quarry runs directly on Wayland under Hyprland with zero XWayland blur (verified xwayland: false). It supports crisp fractional display scaling (1.2x, 1.5x, 2.0x) and keeps a compact in-window menu bar without duplicate window buttons when tiled."
+                  "text": "Yes. Quarry runs directly on Wayland under Hyprland with zero XWayland blur (verified xwayland: false). It supports crisp fractional display scaling (1.2×, 1.5×, 2.0×) and keeps a compact in-window menu bar without duplicate window buttons when tiled."
                 }
               },
               {
@@ -133,7 +108,7 @@
                 "name": "How does live Omarchy theme sync work in Quarry?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Select View -> Theme -> Omarchy inside Quarry to follow your active Omarchy system theme automatically. Quarry watches your local Omarchy theme directories within a hardened symlink allowlist and 64 KiB cap and reloads colors live without restarting."
+                  "text": "Select View → Theme → Omarchy inside Quarry to follow your active Omarchy system theme automatically. Quarry watches your local Omarchy theme directories within a hardened symlink allowlist and 64 KiB cap and reloads colors live without restarting."
                 }
               },
               {
@@ -141,12 +116,12 @@
                 "name": "How do I install Quarry on Omarchy Linux today? Is there an AUR package?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Today you can install the official x86_64 or arm64 Linux .tar.gz bundle via ./install.sh without sudo, or build from source with ./scripts/linux-app.sh install. The installer adds quarry-gpui, the quarry CLI, app icon, and Walker/XDG desktop launcher into ~/.local; publishing a quarry-bin AUR package is next on the roadmap."
+                  "text": "Install the official x86_64 or arm64 Linux .tar.gz bundle via ./install.sh without sudo, or build from source with ./scripts/linux-app.sh install. The installer adds quarry-gpui, the quarry CLI, app icon, and Walker/XDG desktop launcher into ~/.local. No official AUR package is published yet."
                 }
               },
               {
                 "@type": "Question",
-                "name": "Does Quarry also work on Ubuntu, Debian, GNOME, and KDE?",
+                "name": "Does Quarry also work on Ubuntu, Debian, and GNOME?",
                 "acceptedAnswer": {
                   "@type": "Answer",
                   "text": "Yes. Official releases ship native .deb packages (quarry-editor) for Ubuntu 24.04 LTS+ and Debian systems with glibc 2.39+ (x86_64 and arm64) that resolve libxkbcommon-x11-0 and Vulkan/Wayland dependencies automatically. On floating Wayland desktops such as Ubuntu GNOME, Quarry displays an integrated titlebar with draggable window controls."
@@ -157,7 +132,7 @@
                 "name": "How do in-app updates work on Linux while staying offline by default?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Quarry makes zero unsolicited network calls on first launch and contains zero HTTP or TLS crates in its release dependency graph. If you opt in or run Quarry -> Check for Updates, Quarry verifies an Ed25519-signed latest.json manifest from updates.quarrycsv.com and shows a non-blocking banner with Download, Release Notes, and a SHA-256-verified Copy Update Command for .tar.gz or .deb installs."
+                  "text": "Quarry makes zero unsolicited network calls on first launch and contains zero HTTP or TLS crates in its release dependency graph. If you opt in or run Quarry → Check for Updates…, Quarry verifies an Ed25519-signed latest.json manifest from updates.quarrycsv.com and shows a non-blocking banner with Download, Release Notes, and a SHA-256-verified Copy Update Command for .tar.gz or .deb installs."
                 }
               }
             ]
@@ -213,7 +188,7 @@
           <div class="hero-copy">
             <h1>Native CSV &amp; TSV editor for Omarchy &amp; Linux Wayland.</h1>
             <p class="hero-lead">
-              A free, open-source, GPU-accelerated large-file CSV editor and CLI built in <strong>Rust + GPUI</strong>.
+              A free, open-source, GPU-rendered large-file CSV editor and CLI built in <strong>Rust + GPUI</strong>.
               Runs natively on Wayland and Hyprland (<code>xwayland: false</code>) with
               <strong>live Omarchy theme sync</strong>, crisp fractional scaling, multi-gigabyte speed, and zero
               telemetry.
@@ -293,7 +268,7 @@
                 <span class="ledger-tag ledger-tag--time">xwayland: false · 1.2&times; / 1.5&times; / 2.0&times;</span>
               </div>
               <p class="ledger-body">
-                Verified as a native Wayland client on Hyprland, Ubuntu GNOME, and KDE. Text and grid lines stay razor
+                Verified as a native Wayland client on Hyprland (Omarchy) and Ubuntu GNOME. Text and grid lines stay razor
                 sharp at fractional display scales with zero XWayland blur. Under Hyprland/Omarchy, Quarry keeps a clean
                 tiling-friendly layout without duplicate window buttons; on floating Wayland desktops such as GNOME, it
                 shows adaptive client-side window controls automatically.
@@ -348,7 +323,7 @@
           <div class="section-header">
             <h2>Install Quarry on Omarchy &amp; Linux</h2>
             <p>
-              Choose the universal <code>.tar.gz</code> user installer for Omarchy / Arch / Fedora, the native
+              Choose the universal <code>.tar.gz</code> user installer for Omarchy / Arch and other Linux desktops, the native
               <code>.deb</code> package for Ubuntu 24.04+ &amp; Debian (glibc 2.39+), or build directly from source.
             </p>
           </div>
@@ -481,7 +456,7 @@ cd quarry
         <div class="container">
           <div class="section-header">
             <h2>Omarchy &amp; Linux frequently asked questions</h2>
-            <p>Common questions about Wayland, Hyprland, live theme sync, AUR plans, and updates.</p>
+            <p>Common questions about Wayland, Hyprland, live theme sync, package options, and updates.</p>
           </div>
 
           <div class="faq-list">
@@ -512,17 +487,17 @@ cd quarry
               <summary>How do I install Quarry on Omarchy Linux today? Is there an AUR package?</summary>
               <div class="faq-answer">
                 <p>
-                  Today you can install the official <code>x86_64</code> or <code>arm64</code> Linux
+                  Install the official <code>x86_64</code> or <code>arm64</code> Linux
                   <code>.tar.gz</code> bundle via <code>./install.sh</code> without <code>sudo</code>, or build from
                   source with <code>./scripts/linux-app.sh install</code>. The installer adds
                   <code>quarry-gpui</code>, the <code>quarry</code> CLI, app icon, and Walker/XDG desktop launcher into
-                  <code>~/.local</code>; publishing a <code>quarry-bin</code> AUR package is next on the roadmap.
+                  <code>~/.local</code>. No official AUR package is published yet.
                 </p>
               </div>
             </details>
 
             <details>
-              <summary>Does Quarry also work on Ubuntu, Debian, GNOME, and KDE?</summary>
+              <summary>Does Quarry also work on Ubuntu, Debian, and GNOME?</summary>
               <div class="faq-answer">
                 <p>
                   Yes. Official releases ship native <code>.deb</code> packages (<code>quarry-editor</code>) for Ubuntu
@@ -564,7 +539,7 @@ cd quarry
               <span>Quarry</span>
             </a>
             <p>
-              Free, open-source, GPU-accelerated CSV &amp; TSV editor and CLI in Rust + GPUI. Dual-licensed under MIT OR
+              Free, open-source, GPU-rendered CSV &amp; TSV editor and CLI in Rust + GPUI. Dual-licensed under MIT OR
               Apache-2.0.
             </p>
           </div>

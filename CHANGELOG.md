@@ -19,6 +19,7 @@ GitHub pull requests.
 
 ### Changed
 
+- Tightened `quarrycsv.com` SEO, structured data, and copy across `/`, `/macos/`, `/omarchy/`, `llms.txt`, and `sitemap.xml`—deduplicating the `SoftwareApplication` JSON-LD graph with `sameAs` links, aligning all FAQ answers verbatim with the visible text and `v0.2.0-beta.9` release capabilities, adding HSTS and preview-subdomain `noindex` headers, removing the unused `site/favicon.png`, and linking `https://quarrycsv.com` from `README.md`. (#279)
 - Replaced the JavaScript GitHub redirect in `site/index.html` with the full Quarry product landing page and updated `site/robots.txt` and `site/_headers` with sitemap discovery, security headers, Content-Security-Policy, `pages.dev` noindex rules, and explicit cache lifetimes. (#277)
 
 ## [2026-12-03]

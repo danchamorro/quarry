@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Free Native CSV Editor for Mac (Apple Silicon) — Quarry</title>
+    <title>Free Open-Source CSV Editor for Mac (Apple Silicon) — Quarry</title>
     <meta
       name="description"
       content="Free, open-source, signed and notarized CSV editor for Mac (Apple Silicon). Open large multi-GB CSV &amp; TSV files natively with Metal GPUI and zero telemetry."
@@ -26,7 +26,7 @@
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Quarry" />
     <meta property="og:url" content="https://quarrycsv.com/macos/" />
-    <meta property="og:title" content="Free Native CSV Editor for Mac (Apple Silicon) — Quarry" />
+    <meta property="og:title" content="Free Open-Source CSV Editor for Mac (Apple Silicon) — Quarry" />
     <meta
       property="og:description"
       content="Free, open-source, signed and notarized CSV editor for Mac (Apple Silicon). Open large multi-GB CSV &amp; TSV files natively with Metal GPUI and zero telemetry."
@@ -44,7 +44,7 @@
     <!-- X / Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:url" content="https://quarrycsv.com/macos/" />
-    <meta name="twitter:title" content="Free Native CSV Editor for Mac (Apple Silicon) — Quarry" />
+    <meta name="twitter:title" content="Free Open-Source CSV Editor for Mac (Apple Silicon) — Quarry" />
     <meta
       name="twitter:description"
       content="Free, open-source, signed and notarized Rust + GPUI CSV editor for Apple Silicon Macs. Open multi-GB CSVs natively with zero telemetry."
@@ -63,7 +63,8 @@
             "@type": "WebPage",
             "@id": "https://quarrycsv.com/macos/#webpage",
             "url": "https://quarrycsv.com/macos/",
-            "name": "Free Native CSV Editor for Mac (Apple Silicon) — Quarry",
+            "name": "Free Open-Source CSV Editor for Mac (Apple Silicon) — Quarry",
+            "dateModified": "2026-12-05",
             "isPartOf": {
               "@id": "https://quarrycsv.com/#website"
             },
@@ -92,34 +93,6 @@
             ]
           },
           {
-            "@type": "SoftwareApplication",
-            "@id": "https://quarrycsv.com/#software",
-            "name": "Quarry",
-            "url": "https://quarrycsv.com/",
-            "applicationCategory": "DeveloperApplication",
-            "applicationSubCategory": "CSV and TSV Editor",
-            "operatingSystem": "macOS (Apple Silicon arm64), Linux (x86_64, arm64), Omarchy (Wayland)",
-            "softwareVersion": "0.2.0-beta.9",
-            "datePublished": "2026-12-02",
-            "license": [
-              "https://opensource.org/licenses/MIT",
-              "https://opensource.org/licenses/Apache-2.0"
-            ],
-            "isAccessibleForFree": true,
-            "offers": {
-              "@type": "Offer",
-              "price": "0",
-              "priceCurrency": "USD"
-            },
-            "downloadUrl": "https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-macos-arm64.dmg",
-            "releaseNotes": "https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9",
-            "screenshot": [
-              "https://quarrycsv.com/images/quarry-macos-dark-1200.png",
-              "https://quarrycsv.com/images/quarry-macos-light-1200.png"
-            ],
-            "codeRepository": "https://github.com/danchamorro/quarry"
-          },
-          {
             "@type": "FAQPage",
             "mainEntity": [
               {
@@ -127,7 +100,7 @@
                 "name": "Is Quarry signed and notarized for macOS Gatekeeper?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Official Mac .dmg and .zip releases on GitHub are Developer ID signed, Apple-notarized, and stapled. Every download also ships with SHA-256 checksums and GitHub SLSA build-provenance attestations so Gatekeeper accepts it cleanly."
+                  "text": "Yes. The official Mac .dmg and the Quarry.app bundle inside the .zip release on GitHub are Developer ID signed, Apple-notarized, and stapled, so Gatekeeper accepts them cleanly. Every download also ships with SHA-256 checksums and GitHub SLSA build-provenance attestations for independent verification."
                 }
               },
               {
@@ -151,7 +124,7 @@
                 "name": "How do updates work on Mac without telemetry?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Quarry stays completely offline on first launch and collects zero analytics or system profiles (SUEnableSystemProfiling is disabled). On second launch or via Quarry -> Check for Updates, packaged builds offer optional Sparkle 2 updates verified with EdDSA signatures and Developer ID checks against static feeds at updates.quarrycsv.com."
+                  "text": "Quarry stays completely offline on first launch and collects zero analytics or system profiles (SUEnableSystemProfiling is disabled). On second launch or via Quarry → Check for Updates…, packaged builds offer optional Sparkle 2 updates verified with EdDSA signatures and Developer ID checks against static feeds at updates.quarrycsv.com."
                 }
               },
               {
@@ -159,7 +132,7 @@
                 "name": "Can I install Quarry on Mac via Homebrew?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Install Quarry on Apple Silicon Macs from the official Homebrew tap with: brew install --cask danchamorro/quarry/quarry. The cask installs the Developer ID signed and Apple-notarized .dmg from GitHub Releases and supports brew upgrade --cask quarry as well as optional in-app Sparkle 2 updates."
+                  "text": "Yes. Install Quarry on Apple Silicon Macs from the official Homebrew tap with brew install --cask danchamorro/quarry/quarry. The cask installs the Developer ID signed and Apple-notarized .dmg from GitHub Releases and supports brew upgrade --cask quarry as well as optional in-app Sparkle 2 updates."
                 }
               }
             ]
@@ -374,7 +347,7 @@
               </div>
               <p class="ledger-body">
                 Integrates with the native macOS system menu bar, Finder <em>Open With</em> routing across multiple
-                windows inside a single process (verified with 200 open files under 155 MiB RSS and 8 open file
+                windows inside a single process (verified with 200 open files under 155 MiB RSS and 8 numeric file
                 descriptors), native <code>kqueue</code> Live Watch Mode, and per-window <code>accesskit_macos</code>
                 accessibility trees.
               </p>
@@ -509,9 +482,10 @@ open /Applications/Quarry.app</code></pre>
               <summary>Is Quarry signed and notarized for macOS Gatekeeper?</summary>
               <div class="faq-answer">
                 <p>
-                  Yes. Official Mac <code>.dmg</code> and <code>.zip</code> releases on GitHub are Developer ID signed,
-                  Apple-notarized, and stapled. Every download also ships with SHA-256 checksums and GitHub SLSA
-                  build-provenance attestations so Gatekeeper accepts it cleanly.
+                  Yes. The official Mac <code>.dmg</code> and the <code>Quarry.app</code> bundle inside the
+                  <code>.zip</code> release on GitHub are Developer ID signed, Apple-notarized, and stapled, so
+                  Gatekeeper accepts them cleanly. Every download also ships with SHA-256 checksums and GitHub SLSA
+                  build-provenance attestations for independent verification.
                 </p>
               </div>
             </details>
@@ -581,7 +555,7 @@ open /Applications/Quarry.app</code></pre>
               <span>Quarry</span>
             </a>
             <p>
-              Free, open-source, GPU-accelerated CSV &amp; TSV editor and CLI in Rust + GPUI. Dual-licensed under MIT OR
+              Free, open-source, GPU-rendered CSV &amp; TSV editor and CLI in Rust + GPUI. Dual-licensed under MIT OR
               Apache-2.0.
             </p>
           </div>

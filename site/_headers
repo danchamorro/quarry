@@ -1,4 +1,5 @@
 /*
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
@@ -6,6 +7,9 @@
   Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests
 
 https://quarry-site.pages.dev/*
+  X-Robots-Tag: noindex
+
+https://:version.quarry-site.pages.dev/*
   X-Robots-Tag: noindex
 
 /
@@ -36,9 +40,6 @@ https://quarry-site.pages.dev/*
   Cache-Control: public, max-age=86400
 
 /favicon-48.png
-  Cache-Control: public, max-age=86400
-
-/favicon.png
   Cache-Control: public, max-age=86400
 
 /apple-touch-icon.png
