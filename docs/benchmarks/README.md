@@ -18,6 +18,7 @@ For a performance comparison, start with the [dataset setup and reproduction com
 - [Packaging cutover](2026-11-23-phase4b3-gpui-cutover-verification.md) covers installation, rollback, and platform integration for the GPUI transition.
 - [Word-wrap measurements](2026-11-26-phase5a6-adaptive-word-wrap.md) compare layout cost across file sizes and long cells.
 - [Interactive exploration and regex verification](2026-11-29-phase6-exploration-benchmarks.md) records public-dataset regex vs. literal throughput, split latency attribution, Python oracle parity, Hover-to-Peek, and 10 MiB Cell Inspector timings.
+- [Homebrew cask verification](2026-12-05-homebrew-cask-verification.md) records the `v0.2.0-beta.9` Apple Silicon VM audit, clean install, Gatekeeper launch, and uninstall checks for `danchamorro/homebrew-quarry`.
 
 ## Earlier measurements with distinct coverage
 
