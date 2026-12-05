@@ -9,6 +9,17 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-12-05]
+
+### Added
+
+- Built the indexable static website for `https://quarrycsv.com` in `site/` with dedicated overview (`/`), Mac Apple Silicon (`/macos/`), and Omarchy & Linux Wayland (`/omarchy/`) pages, optimized WebP/PNG screenshots, self-hosted `IBM Plex Sans` and `JetBrains Mono` fonts, `SoftwareApplication` / `FAQPage` / `BreadcrumbList` JSON-LD structured data, `llms.txt`, `sitemap.xml`, and a responsive `404.html` page. (#277)
+- Added automated Cloudflare Pages deployment for `site/` (`.github/workflows/deploy-site.yml`) and static site validation (`scripts/validate-site.py`) in CI so `site/**`-only pull requests validate HTML, JSON-LD, local links, and sitemap integrity without running the full Rust build matrix. (#277)
+
+### Changed
+
+- Replaced the JavaScript GitHub redirect in `site/index.html` with the full Quarry product landing page and updated `site/robots.txt` and `site/_headers` with sitemap discovery, security headers, Content-Security-Policy, `pages.dev` noindex rules, and explicit cache lifetimes. (#277)
+
 ## [2026-12-03]
 
 ### Added
