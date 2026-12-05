@@ -41,6 +41,56 @@ jobs:
       - name: Validate static site integrity
         run: python3 scripts/validate-site.py
 
+      - name: Stage regular site files without following symlinks
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, shutil, stat
+
+          site = pathlib.Path("site")
+          if site.is_symlink() or not site.is_dir():
+              raise SystemExit("error: site/ must be a regular directory")
+          site_real = site.resolve(strict=True)
+          stage = pathlib.Path(os.environ["RUNNER_TEMP"]) / "site-stage"
+          if stage.exists():
+              shutil.rmtree(stage)
+          stage.mkdir(parents=True, mode=0o700)
+
+          open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+          for root, dirs, files in os.walk(site, followlinks=False):
+              root_path = pathlib.Path(root)
+              if root_path.is_symlink() or not root_path.resolve(strict=True).is_relative_to(site_real):
+                  raise SystemExit(f"error: unsafe directory {root_path}")
+              rel_root = root_path.relative_to(site)
+              dest_dir = stage / rel_root
+              dest_dir.mkdir(parents=True, exist_ok=True)
+
+              for name in dirs:
+                  d = root_path / name
+                  if stat.S_ISLNK(os.lstat(d).st_mode) or not d.resolve(strict=True).is_relative_to(site_real):
+                      raise SystemExit(f"error: symlink or out-of-tree directory rejected: {d}")
+
+              for name in files:
+                  src = root_path / name
+                  st = os.lstat(src)
+                  if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                      raise SystemExit(f"error: symlink or non-regular file rejected: {src}")
+                  if not src.resolve(strict=True).is_relative_to(site_real):
+                      raise SystemExit(f"error: file escapes site root: {src}")
+                  fd = os.open(src, open_flags)
+                  try:
+                      if not stat.S_ISREG(os.fstat(fd).st_mode):
+                          raise SystemExit(f"error: opened non-regular file: {src}")
+                      fin = os.fdopen(fd, "rb")
+                      fd = -1
+                      with fin, open(dest_dir / name, "wb") as fout:
+                          shutil.copyfileobj(fin, fout)
+                  finally:
+                      if fd >= 0:
+                          os.close(fd)
+
+          print(f"Staged regular site files safely into {stage}.")
+          PY
+
       - name: Install integrity-locked Wrangler CLI
         run: npm ci --prefix scripts/cloudflare-pages --ignore-scripts --no-audit --no-fund
 
@@ -49,7 +99,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          ./scripts/cloudflare-pages/node_modules/.bin/wrangler pages deploy site \
+          ./scripts/cloudflare-pages/node_modules/.bin/wrangler pages deploy "$RUNNER_TEMP/site-stage" \
             --project-name quarry-site \
             --branch main \
             --commit-dirty=true

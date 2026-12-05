@@ -4,15 +4,57 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
+import stat
 import sys
 import xml.etree.ElementTree as ET
+
+
+def reject_symlinks_and_escapes(site: pathlib.Path) -> str | None:
+    if site.is_symlink() or not site.is_dir():
+        return f"site root must be a regular directory (not a symlink): {site}"
+
+    site_real = site.resolve(strict=True)
+    for root, dirs, files in os.walk(site, followlinks=False):
+        root_path = pathlib.Path(root)
+        if root_path.is_symlink():
+            return f"symlink directory rejected: {root_path}"
+        if not root_path.resolve(strict=True).is_relative_to(site_real):
+            return f"directory escapes site root: {root_path}"
+
+        for name in dirs:
+            entry = root_path / name
+            st = os.lstat(entry)
+            if stat.S_ISLNK(st.st_mode):
+                return f"symlink directory rejected: {entry.relative_to(site)}"
+            if not stat.S_ISDIR(st.st_mode):
+                return f"non-directory entry rejected: {entry.relative_to(site)}"
+            if not entry.resolve(strict=True).is_relative_to(site_real):
+                return f"directory escapes site root: {entry.relative_to(site)}"
+
+        for name in files:
+            entry = root_path / name
+            st = os.lstat(entry)
+            if stat.S_ISLNK(st.st_mode):
+                return f"symlink file rejected: {entry.relative_to(site)}"
+            if not stat.S_ISREG(st.st_mode):
+                return f"non-regular file rejected: {entry.relative_to(site)}"
+            if not entry.resolve(strict=True).is_relative_to(site_real):
+                return f"file escapes site root: {entry.relative_to(site)}"
+
+    return None
 
 
 def main() -> int:
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     site = repo_root / "site"
+
+    symlink_err = reject_symlinks_and_escapes(site)
+    if symlink_err:
+        print(f"error: {symlink_err}", file=sys.stderr)
+        return 1
 
     required = [
         "index.html",
