@@ -275,7 +275,7 @@
               <li><span class="fact-dot fact-dot--amber" aria-hidden="true"></span>MIT OR Apache-2.0 (free &amp; open source)</li>
               <li><span class="fact-dot fact-dot--blue" aria-hidden="true"></span>Up to 29.22 GiB/s SIMD indexing (Apple M3 Max, warm cache)</li>
               <li><span class="fact-dot fact-dot--teal" aria-hidden="true"></span>Zero telemetry · offline by default</li>
-              <li><span class="fact-dot fact-dot--plum" aria-hidden="true"></span>Signed Mac .dmg &amp; Linux .deb / .tar.gz</li>
+              <li><span class="fact-dot fact-dot--plum" aria-hidden="true"></span>Signed Mac .dmg &amp; Homebrew · Linux .deb / .tar.gz</li>
             </ul>
           </div>
 
@@ -764,9 +764,19 @@
             <div class="install-block">
               <h3>macOS (Apple Silicon)</h3>
               <p>
-                Developer ID signed, Apple-notarized, and stapled. Drag <strong>Quarry</strong> into
-                <strong>Applications</strong> and launch.
+                Developer ID signed, Apple-notarized, and stapled. Install via the official
+                <a href="https://github.com/danchamorro/homebrew-quarry">Homebrew tap</a> or drag
+                <strong>Quarry</strong> into <strong>Applications</strong>.
               </p>
+
+              <figure class="code-figure">
+                <figcaption class="code-bar">
+                  <span id="code-mac-brew">Install with Homebrew (Apple Silicon)</span>
+                  <button type="button" class="copy-btn" data-copy-target="cmd-mac-brew">Copy</button>
+                </figcaption>
+                <pre role="region" aria-labelledby="code-mac-brew" tabindex="0"><code id="cmd-mac-brew">brew install --cask danchamorro/quarry/quarry</code></pre>
+              </figure>
+
               <div class="download-links">
                 <a
                   class="btn btn-primary btn-sm"

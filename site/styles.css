@@ -1117,7 +1117,8 @@ kbd {
   border-block-end: 1px solid var(--border-subtle);
 }
 
-.code-bar figcaption {
+.code-bar figcaption,
+figcaption.code-bar > span {
   font-family: var(--font-mono);
   font-size: 0.78125rem;
   color: var(--text-tertiary);

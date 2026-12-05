@@ -56,6 +56,16 @@ Prebuilt releases for **macOS (Apple Silicon)** and **Linux / Ubuntu / Omarchy (
 
 ### macOS (Apple Silicon)
 
+**Homebrew (official tap):**
+
+```bash
+brew install --cask danchamorro/quarry/quarry
+```
+
+The [Homebrew tap](https://github.com/danchamorro/homebrew-quarry) installs the Developer ID signed, Apple-notarized `.dmg` from GitHub Releases and supports `brew upgrade --cask quarry` as well as optional in-app Sparkle 2 updates.
+
+**Direct download (`.dmg` or `.zip`):**
+
 1. Download **`Quarry-v0.2.0-beta.9-macos-arm64.dmg`** (or `.zip`) from [GitHub Releases](https://github.com/danchamorro/quarry/releases/tag/v0.2.0-beta.9).
 2. Open the `.dmg` and drag **Quarry** into **Applications** (or if you downloaded the `.zip`, extract it and move `Quarry.app` into **Applications**).
 3. Launch **Quarry**—official releases are Developer ID signed, Apple-notarized, and stapled.

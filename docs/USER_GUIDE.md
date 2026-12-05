@@ -71,7 +71,7 @@ This guide covers all user-facing features shipped through **v0.2.0-beta.9** (an
 
 ### 1. Install and open Quarry
 
-Follow [Download & Install](../README.md#download--install) for a prebuilt macOS `.dmg`, Debian/Ubuntu `.deb`, or Linux/Omarchy `.tar.gz` archive, or follow [Build from Source](../README.md#build-from-source) in the README.
+Follow [Download & Install](../README.md#download--install) to install via the official macOS Homebrew tap (`brew install --cask danchamorro/quarry/quarry`), a prebuilt macOS `.dmg`, a Debian/Ubuntu `.deb`, or a Linux/Omarchy `.tar.gz` archive, or follow [Build from Source](../README.md#build-from-source) in the README.
 
 - For macOS packaging, updates, and rollback, see the [macOS packaging guide](MACOS_PACKAGING.md).
 - For Linux `.deb` packages, Wayland/Hyprland builds, GNOME titlebar controls, and Omarchy theme sync, see the [Linux & Omarchy guide](LINUX_AND_OMARCHY.md).

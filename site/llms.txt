@@ -11,12 +11,13 @@ Headless benchmarks on bare-metal Apple M3 Max (warm OS page cache, `--threads 8
 ## Site Pages
 
 - [Quarry Overview](https://quarrycsv.com/): Product overview, screenshots, verified multi-GB benchmarks, architectural comparison, downloads, and FAQ.
-- [CSV Editor for Mac (Apple Silicon)](https://quarrycsv.com/macos/): Developer ID signed, Apple-notarized, and stapled `.dmg`/`.zip` downloads, Metal GPUI architecture, APFS CoW splice-save, and optional Sparkle 2 updates.
+- [CSV Editor for Mac (Apple Silicon)](https://quarrycsv.com/macos/): Official Homebrew tap (`brew install --cask danchamorro/quarry/quarry`), Developer ID signed, Apple-notarized, and stapled `.dmg`/`.zip` downloads, Metal GPUI architecture, APFS CoW splice-save, and optional Sparkle 2 updates.
 - [CSV Editor for Omarchy & Linux](https://quarrycsv.com/omarchy/): Native Wayland (`xwayland: false`) on Hyprland/GNOME/KDE, live Omarchy theme sync, fractional scaling, `.tar.gz` user install (`./install.sh`), and Ubuntu/Debian `.deb` (`quarry-editor`, glibc 2.39+) packages.
 
 ## Documentation
 
 - [GitHub Releases](https://github.com/danchamorro/quarry/releases): Official signed macOS and Linux downloads with SHA-256 checksums and GitHub SLSA build-provenance attestations.
+- [Homebrew Tap](https://github.com/danchamorro/homebrew-quarry): Official macOS (Apple Silicon) Homebrew cask tap (`brew install --cask danchamorro/quarry/quarry`).
 - [User Guide](https://github.com/danchamorro/quarry/blob/main/docs/USER_GUIDE.md): Complete desktop workflows, shortcuts, Query Bar expressions, and `quarry` CLI subcommand reference.
 - [Linux & Omarchy Guide](https://github.com/danchamorro/quarry/blob/main/docs/LINUX_AND_OMARCHY.md): Wayland/Hyprland ergonomics, live Omarchy theme sync, `.deb` packaging, and Arch/Ubuntu source builds.
 - [macOS Packaging Guide](https://github.com/danchamorro/quarry/blob/main/docs/MACOS_PACKAGING.md): Signing, notarization, verification, rollback, and local builds.
