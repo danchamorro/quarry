@@ -1,0 +1,101 @@
+name: Deploy Site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "scripts/validate-site.py"
+      - ".github/workflows/deploy-site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quarry-site-production
+  cancel-in-progress: false
+
+jobs:
+  deploy-site:
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Require Cloudflare Pages secrets
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [[ -z "$CF_TOKEN" || -z "$CF_ACCOUNT" ]]; then
+            echo "error: missing required Cloudflare secrets in the 'release' environment (CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID)." >&2
+            exit 1
+          fi
+
+      - name: Validate static site integrity
+        run: python3 scripts/validate-site.py
+
+      - name: Install integrity-locked Wrangler CLI
+        run: npm ci --prefix scripts/cloudflare-pages --ignore-scripts --no-audit --no-fund
+
+      - name: Deploy site/ to Cloudflare Pages (quarry-site)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          ./scripts/cloudflare-pages/node_modules/.bin/wrangler pages deploy site \
+            --project-name quarry-site \
+            --branch main \
+            --commit-dirty=true
+
+      - name: Verify live production endpoints and fresh content
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          EXPECTED_TITLE="$(python3 -c '
+          import pathlib, re
+          html = pathlib.Path("site/index.html").read_text(encoding="utf-8")
+          m = re.search(r"<title>(.*?)</title>", html, re.DOTALL)
+          assert m, "missing <title> in site/index.html"
+          print(m.group(1).strip())
+          ')"
+
+          for attempt in 1 2 3 4 5 6; do
+            all_ok=true
+            for url in \
+              "https://quarrycsv.com/" \
+              "https://quarrycsv.com/macos/" \
+              "https://quarrycsv.com/omarchy/" \
+              "https://quarrycsv.com/llms.txt" \
+              "https://quarrycsv.com/sitemap.xml" \
+              "https://quarrycsv.com/robots.txt"; do
+              body_file="$(mktemp)"
+              code="$(curl -sS -o "$body_file" -w '%{http_code}' "${url}?verify=${COMMIT_SHA}&try=${attempt}")"
+              echo "[attempt ${attempt}] ${url} -> HTTP ${code}"
+              if [[ "$code" != "200" ]]; then
+                all_ok=false
+              elif [[ "$url" == "https://quarrycsv.com/" ]]; then
+                if grep -q "window.location.replace" "$body_file" || ! grep -Fq "$EXPECTED_TITLE" "$body_file"; then
+                  echo "[attempt ${attempt}] homepage body does not match expected title or still redirects"
+                  all_ok=false
+                fi
+              fi
+              rm -f "$body_file"
+            done
+
+            if [[ "$all_ok" == "true" ]]; then
+              echo "All live endpoints verified with fresh content."
+              exit 0
+            fi
+            sleep 10
+          done
+
+          echo "error: live endpoint verification did not converge within 6 attempts." >&2
+          exit 1

@@ -28,6 +28,7 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      site: ${{ steps.filter.outputs.site }}
     steps:
       - name: Classify changed paths
         id: filter
@@ -40,49 +41,56 @@ jobs:
           set -euo pipefail
           if [[ "$EVENT_NAME" != "pull_request" ]]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "site=true" >> "$GITHUB_OUTPUT"
             echo "Push event — running full CI."
             exit 0
           fi
 
           if ! entries="$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "site=true" >> "$GITHUB_OUTPUT"
             echo "Could not list PR files — defaulting to full CI."
             exit 0
           fi
 
           if [[ -z "$entries" ]]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "site=true" >> "$GITHUB_OUTPUT"
             echo "Empty PR file list — defaulting to full CI."
             exit 0
           fi
 
-          docs_regex='^(docs/|README\.md$|CHANGELOG\.md$|\.github/ISSUE_TEMPLATE/)'
+          docs_regex='^(docs/|site/|README\.md$|CHANGELOG\.md$|\.github/ISSUE_TEMPLATE/)'
           code_changed=false
+          site_changed=false
           file_count=0
           while IFS=$'\t' read -r path prev_path; do
             [[ -n "$path" ]] || continue
             file_count=$((file_count + 1))
+            if [[ "$path" == site/* || "$prev_path" == site/* ]]; then
+              site_changed=true
+            fi
             if [[ ! "$path" =~ $docs_regex ]]; then
               code_changed=true
               echo "Non-doc change detected: $path"
-              break
             fi
             if [[ -n "$prev_path" && ! "$prev_path" =~ $docs_regex ]]; then
               code_changed=true
               echo "Non-doc rename source detected: $prev_path -> $path"
-              break
             fi
           done <<< "$entries"
 
           # GitHub's PR files endpoint caps at 3000 entries; fail safe to full CI.
           if (( file_count >= 3000 )); then
             code_changed=true
+            site_changed=true
             echo "PR touched >= 3000 files — defaulting to full CI."
           fi
 
           echo "code=${code_changed}" >> "$GITHUB_OUTPUT"
+          echo "site=${site_changed}" >> "$GITHUB_OUTPUT"
           if [[ "$code_changed" == "false" ]]; then
-            echo "Docs-only PR — skipping Rust build and test matrix."
+            echo "Docs/site-only PR — skipping Rust build and test matrix."
           fi
 
   test:
@@ -102,9 +110,18 @@ jobs:
           echo "error: detect-changes did not succeed cleanly (result=${DETECT_RESULT}, code=${DETECT_CODE})." >&2
           exit 1
 
-      - name: Skip Rust checks on docs-only PR
+      - name: Skip Rust checks on docs/site-only PR
         if: needs.detect-changes.result == 'success' && needs.detect-changes.outputs.code == 'false'
-        run: echo "Docs-only PR — required CI/test check satisfied without Rust builds."
+        run: echo "Docs/site-only PR — required CI/test check satisfied without Rust builds."
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: needs.detect-changes.result == 'success' && needs.detect-changes.outputs.code == 'false' && needs.detect-changes.outputs.site == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Validate static site integrity (site-only PR)
+        if: needs.detect-changes.result == 'success' && needs.detect-changes.outputs.code == 'false' && needs.detect-changes.outputs.site == 'true'
+        run: python3 scripts/validate-site.py
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: needs.detect-changes.result == 'success' && needs.detect-changes.outputs.code == 'true'
@@ -127,6 +144,8 @@ jobs:
           rustc -vV
           host_target="$(rustc -vV | sed -n 's/^host: //p')"
           echo "target=${host_target}" >> "$GITHUB_OUTPUT"
+      - if: needs.detect-changes.result == 'success' && needs.detect-changes.outputs.code == 'true'
+        run: python3 scripts/validate-site.py
       - if: needs.detect-changes.result == 'success' && needs.detect-changes.outputs.code == 'true'
         run: cargo fmt --all -- --check
       - if: needs.detect-changes.result == 'success' && needs.detect-changes.outputs.code == 'true'
