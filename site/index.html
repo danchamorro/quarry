@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Quarry — Free Large-File CSV &amp; TSV Editor for Mac &amp; Omarchy</title>
+    <title>Quarry CSV — Large-File CSV &amp; TSV Editor for Mac &amp; Omarchy</title>
     <meta
       name="description"
       content="Free, open-source Rust + GPUI CSV &amp; TSV editor and CLI for Mac (Apple Silicon) and Omarchy / Linux Wayland. Opens multi-GB CSVs natively with zero telemetry."
@@ -26,7 +26,7 @@
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Quarry" />
     <meta property="og:url" content="https://quarrycsv.com/" />
-    <meta property="og:title" content="Quarry — Free Large-File CSV &amp; TSV Editor for Mac &amp; Omarchy" />
+    <meta property="og:title" content="Quarry CSV — Large-File CSV &amp; TSV Editor for Mac &amp; Omarchy" />
     <meta
       property="og:description"
       content="Free, open-source Rust + GPUI CSV &amp; TSV editor and CLI for Mac (Apple Silicon) and Omarchy / Linux Wayland. Opens multi-GB CSVs natively with zero telemetry."
@@ -38,13 +38,13 @@
     <meta property="og:image:height" content="640" />
     <meta
       property="og:image:alt"
-      content="Quarry — GPU-accelerated CSV &amp; TSV editor for multi-GB files on Mac and Omarchy Wayland."
+      content="Quarry CSV — GPU-rendered CSV &amp; TSV editor for multi-GB files on Mac and Omarchy Wayland."
     />
 
     <!-- X / Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:url" content="https://quarrycsv.com/" />
-    <meta name="twitter:title" content="Quarry — Free Large-File CSV &amp; TSV Editor for Mac &amp; Omarchy" />
+    <meta name="twitter:title" content="Quarry CSV — Large-File CSV &amp; TSV Editor for Mac &amp; Omarchy" />
     <meta
       name="twitter:description"
       content="Free, open-source Rust + GPUI CSV &amp; TSV editor and CLI for Mac (Apple Silicon) and Omarchy / Linux Wayland. Multi-GB streaming, zero telemetry."
@@ -52,7 +52,7 @@
     <meta name="twitter:image" content="https://quarrycsv.com/og-card.png" />
     <meta
       name="twitter:image:alt"
-      content="Quarry — GPU-accelerated CSV &amp; TSV editor for multi-GB files on Mac and Omarchy Wayland."
+      content="Quarry CSV — GPU-rendered CSV &amp; TSV editor for multi-GB files on Mac and Omarchy Wayland."
     />
 
     <script type="application/ld+json">
@@ -62,7 +62,8 @@
           {
             "@type": "WebSite",
             "@id": "https://quarrycsv.com/#website",
-            "name": "Quarry",
+            "name": "Quarry CSV",
+            "alternateName": "Quarry",
             "url": "https://quarrycsv.com/",
             "publisher": {
               "@type": "Person",
@@ -71,16 +72,37 @@
             }
           },
           {
+            "@type": "WebPage",
+            "@id": "https://quarrycsv.com/#webpage",
+            "url": "https://quarrycsv.com/",
+            "name": "Quarry CSV — Large-File CSV & TSV Editor for Mac & Omarchy",
+            "dateModified": "2026-12-05",
+            "isPartOf": {
+              "@id": "https://quarrycsv.com/#website"
+            },
+            "about": {
+              "@id": "https://quarrycsv.com/#software"
+            },
+            "mainEntity": {
+              "@id": "https://quarrycsv.com/#software"
+            }
+          },
+          {
             "@type": "SoftwareApplication",
             "@id": "https://quarrycsv.com/#software",
             "name": "Quarry",
-            "alternateName": "Quarry CSV Editor",
+            "alternateName": ["Quarry CSV", "Quarry CSV Editor"],
             "url": "https://quarrycsv.com/",
+            "sameAs": [
+              "https://github.com/danchamorro/quarry",
+              "https://github.com/danchamorro/homebrew-quarry"
+            ],
             "applicationCategory": "DeveloperApplication",
             "applicationSubCategory": "CSV and TSV Editor",
             "operatingSystem": "macOS (Apple Silicon), Linux (x86_64, arm64), Omarchy (Wayland)",
             "softwareVersion": "0.2.0-beta.9",
             "datePublished": "2026-12-02",
+            "dateModified": "2026-12-05",
             "license": [
               "https://opensource.org/licenses/MIT",
               "https://opensource.org/licenses/Apache-2.0"
@@ -102,9 +124,9 @@
             ],
             "codeRepository": "https://github.com/danchamorro/quarry",
             "programmingLanguage": "Rust",
-            "description": "Free, open-source, GPU-accelerated CSV & TSV desktop editor and CLI written in Rust + GPUI for Mac (Apple Silicon) and Linux / Omarchy (Wayland). Handles multi-gigabyte files with bounded memory, SIMD structural indexing (up to 29.22 GiB/s on Apple M3 Max, warm cache), and zero telemetry.",
+            "description": "Free, open-source, GPU-rendered CSV & TSV desktop editor and CLI written in Rust + GPUI for Mac (Apple Silicon) and Linux / Omarchy (Wayland). Handles multi-gigabyte files with bounded memory, SIMD structural indexing (up to 29.22 GiB/s on Apple M3 Max, warm cache), and zero telemetry.",
             "featureList": [
-              "GPU-accelerated Rust + GPUI native desktop UI with zero Electron or Chromium",
+              "GPU-rendered Rust + GPUI native desktop UI with zero Electron or Chromium",
               "Parallel SIMD structural indexing (up to 29.22 GiB/s on Apple M3 Max, warm cache)",
               "Bounded out-of-core sorting, deduplication, and partitioned hash-join",
               "Inline SQL-like Query Bar with exact decimals and bounded regex",
@@ -121,7 +143,7 @@
                 "name": "What is Quarry?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Quarry is a free, open-source, GPU-accelerated CSV and TSV editor and CLI built in native Rust + GPUI for Mac (Apple Silicon) and Linux / Omarchy (Wayland). It opens, filters, edits, sorts, deduplicates, splits, combines, and joins multi-gigabyte delimited files without loading the entire file into RAM."
+                  "text": "Quarry is a free, open-source, GPU-rendered CSV and TSV editor and CLI built in native Rust + GPUI for Mac (Apple Silicon) and Linux / Omarchy (Wayland). It opens, filters, edits, sorts, deduplicates, splits, combines, and joins multi-gigabyte delimited files without loading the entire file into RAM."
                 }
               },
               {
@@ -137,7 +159,7 @@
                 "name": "How large of a CSV file can Quarry open?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Quarry opens multi-gigabyte CSV files with tens of millions to 100M+ rows using parallel positional I/O and bounded out-of-core disk spilling past a configurable 300 MB threshold. Public benchmarks cover a 9.10 GiB (132M-row) weather dataset and an 11.84 GiB (28.7M-row) Hacker News dataset within 194 MiB peak RSS across sort, dedupe, and replace-all workloads, and Open Section slices multi-terabyte files (verified on a 20 TiB sparse file) with guarded copy-on-write splice-save."
+                  "text": "Quarry opens multi-gigabyte CSV files with tens of millions to 100M+ rows using parallel positional I/O and bounded out-of-core disk spilling past a configurable 300 MB threshold. Public benchmarks cover a 9.10 GiB (132M-row) weather dataset and an 11.84 GiB (28.7M-row) Hacker News dataset within 194 MiB peak RSS across sort, dedupe, and replace-all workloads, and Open Section… slices multi-terabyte files (verified on a 20 TiB sparse file) with guarded copy-on-write splice-save."
                 }
               },
               {
@@ -145,7 +167,7 @@
                 "name": "Does Quarry work natively on Mac (Apple Silicon)?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Official Mac releases ship as Developer ID signed, Apple-notarized, and stapled Apple Silicon (.dmg and .zip) downloads with Metal GPU rendering, native macOS menus, AccessKit accessibility, APFS copy-on-write section splice-save, and optional Sparkle 2 updates. Intel Macs are not yet supported by prebuilt desktop packages (the core engine and CLI build on Intel macOS in CI)."
+                  "text": "Yes. Official Mac releases ship with a Developer ID signed, Apple-notarized, and stapled Apple Silicon .dmg (and Quarry.app inside the .zip) with Metal GPU rendering, native macOS menus, AccessKit accessibility, APFS copy-on-write section splice-save, and optional Sparkle 2 updates. Intel Macs are not yet supported by prebuilt desktop packages (the core engine and CLI build on Intel macOS in CI). See the CSV editor for Mac guide."
                 }
               },
               {
@@ -153,7 +175,7 @@
                 "name": "Does Quarry support Omarchy Linux and native Wayland?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Quarry runs natively on Wayland and Hyprland on Omarchy, Ubuntu GNOME, and KDE with zero XWayland blur, crisp fractional scaling (1.2x, 1.5x, 2.0x), and live Omarchy theme sync via View -> Theme -> Omarchy. It integrates with XDG desktop portals and Linux AT-SPI accessibility."
+                  "text": "Yes. Quarry runs natively on Wayland under Hyprland (Omarchy) and Ubuntu GNOME with zero XWayland blur, crisp fractional scaling (1.2×, 1.5×, 2.0×), and live Omarchy theme sync via View → Theme → Omarchy. It integrates with XDG desktop portals and Linux AT-SPI accessibility. See the CSV editor for Omarchy guide."
                 }
               },
               {
@@ -166,10 +188,10 @@
               },
               {
                 "@type": "Question",
-                "name": "Can Quarry open compressed .csv.gz and .csv.zst files?",
+                "name": "Can Quarry open compressed .csv.gz files?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Quarry opens read-only gzip-compressed files (.csv.gz, .tsv.gz) directly in v0.2.0-beta.9 and adds read-only Zstandard (.csv.zst, .tsv.zst, .zstd) support with integrity disclosure on main (available when building from source today and shipping in the next beta release)."
+                  "text": "Yes. Quarry opens read-only gzip-compressed files (.csv.gz, .tsv.gz) directly in v0.2.0-beta.9 with streaming decompression and bounded memory."
                 }
               },
               {
@@ -177,7 +199,7 @@
                 "name": "Does Quarry include a command-line interface (CLI)?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Quarry ships a native headless CLI (quarry) backed by the same streaming Rust engine for opening, inspecting, searching, filtering, sorting, deduplicating, replacing, transforming columns, and exporting delimited files (plus quarry combine on main). Multi-file Split File and Join Files workflows run in the desktop app."
+                  "text": "Yes. Quarry ships a native headless CLI (quarry) backed by the same streaming Rust engine for opening, inspecting, searching, filtering, sorting, deduplicating, replacing, transforming columns, and exporting delimited files. Multi-file Split File and Join Files workflows run in the desktop app."
                 }
               }
             ]
@@ -231,7 +253,7 @@
       <section class="hero">
         <div class="container">
           <div class="hero-copy">
-            <h1>Free, open-source, GPU-accelerated CSV &amp; TSV editor for Mac and Omarchy / Linux.</h1>
+            <h1>Free, open-source, GPU-rendered CSV &amp; TSV editor for Mac and Omarchy / Linux.</h1>
             <p class="hero-lead">
               Quarry is a native <strong>Rust + GPUI</strong> large-file CSV editor and CLI built to open, filter, edit,
               sort, deduplicate, split, combine, and join multi-gigabyte delimited files without Electron overhead,
@@ -466,24 +488,24 @@
                 persisted scratch directory for larger datasets. Perform stable 1–16 column <strong>Sort</strong> (text,
                 exact number, natural, date/time), <strong>Find &amp; Remove Duplicates</strong>,
                 <strong>Clean Columns</strong>, <strong>Split File&hellip;</strong> (by row count or up to 10,000
-                session row bookmarks), <strong>Combine Files&hellip;</strong> (strict in <code>v0.2.0-beta.9</code>;
-                header-aligned union on <code>main</code>), and 4-mode <strong>Join Files&hellip;</strong> backed by
-                partitioned multi-threaded hash-join with automatic sort-merge skew fallback.
+                session row bookmarks), <strong>Combine Files&hellip;</strong> (exact-schema streaming append), and
+                4-mode <strong>Join Files&hellip;</strong> backed by partitioned multi-threaded hash-join with automatic
+                sort-merge skew fallback.
               </p>
             </li>
 
             <li class="ledger-row">
               <div class="ledger-title">
                 <h3>Compressed files, Live Watch &amp; 200-tab workbench</h3>
-                <span class="ledger-tag ledger-tag--time">.csv.gz · .csv.zst · kqueue / inotify</span>
+                <span class="ledger-tag ledger-tag--time">.csv.gz · kqueue / inotify · 200 tabs</span>
               </div>
               <p class="ledger-body">
-                Open read-only <code>.csv.gz</code> directly in <code>v0.2.0-beta.9</code> (with Zstandard
-                <code>.csv.zst</code> support and checksum integrity disclosure landed on <code>main</code> for the
-                upcoming beta). Watch actively appended logs in <strong>Live Watch Mode</strong>
-                (<kbd>Cmd/Ctrl+Shift+L</kbd>) via native <code>kqueue</code> / <code>inotify</code>. Manage up to
-                <strong>200 open tabs</strong> across multiple windows inside a single process with automatic idle-tab
-                dormancy and a strict <code>&lt; 128</code> file-descriptor budget.
+                Open read-only gzip-compressed files (<code>.csv.gz</code>, <code>.tsv.gz</code>) directly in
+                <code>v0.2.0-beta.9</code> with streaming decompression and bounded memory. Watch actively appended logs
+                in <strong>Live Watch Mode</strong> (<kbd>Cmd/Ctrl+Shift+L</kbd>) via native <code>kqueue</code> /
+                <code>inotify</code>. Manage up to <strong>200 open tabs</strong> across multiple windows inside a
+                single process with automatic idle-tab dormancy and a strict <code>&lt; 128</code> file-descriptor
+                budget.
               </p>
             </li>
 
@@ -656,7 +678,7 @@
                   fractional scaling, and official <code>.tar.gz</code> and <code>.deb</code> packages.
                 </p>
                 <ul class="spec-list spec-list--omarchy" role="list">
-                  <li><strong>Native Wayland (<code>xwayland: false</code>)</strong> on Hyprland, GNOME, and KDE</li>
+                  <li><strong>Native Wayland (<code>xwayland: false</code>)</strong> on Hyprland and Ubuntu GNOME</li>
                   <li><strong>Live Omarchy theme sync</strong> via View &rarr; Theme &rarr; Omarchy (instant reload)</li>
                   <li><strong>Fractional scaling</strong> (<code>1.2&times;</code>, <code>1.5&times;</code>, <code>2.0&times;</code>) with zero XWayland blur</li>
                   <li><strong>XDG portals, AT-SPI</strong>, <code>inotify</code> Live Watch, and Btrfs/XFS <code>FICLONE</code> CoW saves</li>
@@ -836,6 +858,12 @@ awk -v file="$FILE" 'substr($0, 67) == file' SHA256SUMS-macos-arm64.txt | shasum
                 </a>
                 <a
                   class="btn btn-secondary btn-sm"
+                  href="https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.deb"
+                >
+                  arm64 .deb
+                </a>
+                <a
+                  class="btn btn-secondary btn-sm"
                   href="https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/SHA256SUMS-linux-x86_64.txt"
                 >
                   SHA256SUMS (x86_64)
@@ -906,7 +934,7 @@ quarry duplicates shipments.csv --columns 1,2 --header first-row --output unique
               <summary>What is Quarry?</summary>
               <div class="faq-answer">
                 <p>
-                  Quarry is a free, open-source, GPU-accelerated CSV and TSV editor and CLI built in native Rust + GPUI
+                  Quarry is a free, open-source, GPU-rendered CSV and TSV editor and CLI built in native Rust + GPUI
                   for Mac (Apple Silicon) and Linux / Omarchy (Wayland). It opens, filters, edits, sorts, deduplicates,
                   splits, combines, and joins multi-gigabyte delimited files without loading the entire file into RAM.
                 </p>
@@ -942,11 +970,11 @@ quarry duplicates shipments.csv --columns 1,2 --header first-row --output unique
               <summary>Does Quarry work natively on Mac (Apple Silicon)?</summary>
               <div class="faq-answer">
                 <p>
-                  Yes. Official Mac releases ship as Developer ID signed, Apple-notarized, and stapled Apple Silicon
-                  (<code>.dmg</code> and <code>.zip</code>) downloads with Metal GPU rendering, native macOS menus,
-                  AccessKit accessibility, APFS copy-on-write section splice-save, and optional Sparkle 2 updates. Intel
-                  Macs are not yet supported by prebuilt desktop packages (the core engine and CLI build on Intel macOS
-                  in CI). See the <a href="/macos/">CSV editor for Mac guide</a>.
+                  Yes. Official Mac releases ship with a Developer ID signed, Apple-notarized, and stapled Apple Silicon
+                  <code>.dmg</code> (and <code>Quarry.app</code> inside the <code>.zip</code>) with Metal GPU rendering,
+                  native macOS menus, AccessKit accessibility, APFS copy-on-write section splice-save, and optional
+                  Sparkle 2 updates. Intel Macs are not yet supported by prebuilt desktop packages (the core engine and
+                  CLI build on Intel macOS in CI). See the <a href="/macos/">CSV editor for Mac guide</a>.
                 </p>
               </div>
             </details>
@@ -955,7 +983,7 @@ quarry duplicates shipments.csv --columns 1,2 --header first-row --output unique
               <summary>Does Quarry support Omarchy Linux and native Wayland?</summary>
               <div class="faq-answer">
                 <p>
-                  Yes. Quarry runs natively on Wayland and Hyprland on Omarchy, Ubuntu GNOME, and KDE with zero
+                  Yes. Quarry runs natively on Wayland under Hyprland (Omarchy) and Ubuntu GNOME with zero
                   XWayland blur, crisp fractional scaling (<code>1.2&times;</code>, <code>1.5&times;</code>,
                   <code>2.0&times;</code>), and live Omarchy theme sync via
                   <strong>View &rarr; Theme &rarr; Omarchy</strong>. It integrates with XDG desktop portals and Linux
@@ -977,13 +1005,11 @@ quarry duplicates shipments.csv --columns 1,2 --header first-row --output unique
             </details>
 
             <details>
-              <summary>Can Quarry open compressed .csv.gz and .csv.zst files?</summary>
+              <summary>Can Quarry open compressed .csv.gz files?</summary>
               <div class="faq-answer">
                 <p>
                   Yes. Quarry opens read-only gzip-compressed files (<code>.csv.gz</code>, <code>.tsv.gz</code>)
-                  directly in <code>v0.2.0-beta.9</code> and adds read-only Zstandard (<code>.csv.zst</code>,
-                  <code>.tsv.zst</code>, <code>.zstd</code>) support with integrity disclosure on <code>main</code>
-                  (available when building from source today and shipping in the next beta release).
+                  directly in <code>v0.2.0-beta.9</code> with streaming decompression and bounded memory.
                 </p>
               </div>
             </details>
@@ -994,8 +1020,8 @@ quarry duplicates shipments.csv --columns 1,2 --header first-row --output unique
                 <p>
                   Yes. Quarry ships a native headless CLI (<code>quarry</code>) backed by the same streaming Rust engine
                   for opening, inspecting, searching, filtering, sorting, deduplicating, replacing, transforming
-                  columns, and exporting delimited files (plus <code>quarry combine</code> on <code>main</code>).
-                  Multi-file Split File and Join Files workflows run in the desktop app.
+                  columns, and exporting delimited files. Multi-file Split File and Join Files workflows run in the
+                  desktop app.
                 </p>
               </div>
             </details>
@@ -1016,7 +1042,7 @@ quarry duplicates shipments.csv --columns 1,2 --header first-row --output unique
               <span>Quarry</span>
             </a>
             <p>
-              Free, open-source, GPU-accelerated CSV &amp; TSV editor and CLI in Rust + GPUI. Dual-licensed under MIT OR
+              Free, open-source, GPU-rendered CSV &amp; TSV editor and CLI in Rust + GPUI. Dual-licensed under MIT OR
               Apache-2.0.
             </p>
           </div>
