@@ -13,6 +13,7 @@ GitHub pull requests.
 
 ### Added
 
+- Published the official macOS Homebrew tap (`danchamorro/homebrew-quarry`) so Apple Silicon Mac users can install and upgrade the signed, notarized desktop app with `brew install --cask danchamorro/quarry/quarry`, and added Homebrew instructions across `quarrycsv.com`, `README.md`, and `docs/USER_GUIDE.md`. (#278)
 - Built the indexable static website for `https://quarrycsv.com` in `site/` with dedicated overview (`/`), Mac Apple Silicon (`/macos/`), and Omarchy & Linux Wayland (`/omarchy/`) pages, optimized WebP/PNG screenshots, self-hosted `IBM Plex Sans` and `JetBrains Mono` fonts, `SoftwareApplication` / `FAQPage` / `BreadcrumbList` JSON-LD structured data, `llms.txt`, `sitemap.xml`, and a responsive `404.html` page. (#277)
 - Added automated Cloudflare Pages deployment for `site/` (`.github/workflows/deploy-site.yml`) and static site validation (`scripts/validate-site.py`) in CI so `site/**`-only pull requests validate HTML, JSON-LD, local links, and sitemap integrity without running the full Rust build matrix. (#277)
 
