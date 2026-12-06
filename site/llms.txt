@@ -29,3 +29,4 @@ Headless benchmarks on bare-metal Apple M3 Max (warm OS page cache, `--threads 8
 - [Changelog](https://github.com/danchamorro/quarry/blob/main/CHANGELOG.md): Release and feature history.
 - [Third-Party License Audit](https://github.com/danchamorro/quarry/blob/main/packaging/licenses/AUDIT.md): Audited third-party notices for shipping macOS and Linux builds.
 - [Issue Tracker](https://github.com/danchamorro/quarry/issues): Public bug reports and roadmap items.
+- [Sponsor Quarry](https://github.com/sponsors/danchamorro): Optional GitHub Sponsors page supporting open-source Quarry development (all features remain free under MIT OR Apache-2.0).
