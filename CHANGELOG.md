@@ -9,19 +9,27 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
-## [2026-12-05]
+## [2026-12-06]
 
 ### Added
 
 - Added an interactive redesign of `https://quarrycsv.com` across `/`, `/macos/`, `/omarchy/`, and `404.html`, featuring a live browser-based Quarry grid hero, an animated benchmark Speed Race, interactive Query Bar filtering with a linear-time regex matcher and CLI mirror, pinned columns with semantic value tinting, a Pretty JSON cell inspector, Command Palette, live Omarchy theme sync preview, and a 20 TiB Open Section boundary ruler. (#280)
 - Added a 40-second 1080p Quarry showcase film on `quarrycsv.com` with both an inline player band and a Hero modal theater viewer served under strict `media-src 'self'` CSP headers. (#280)
+
+### Changed
+
+- Hardened `scripts/validate-site.py` and `site/_headers` to enforce strict CSP cleanliness across HTML and JavaScript modules, reject hidden files in `site/`, add `media-src 'self'` and cache headers for modular scripts and video assets, and verify benchmark claims against source reports in CI and Cloudflare Pages deploys. (#280)
+
+## [2026-12-05]
+
+### Added
+
 - Published the official macOS Homebrew tap (`danchamorro/homebrew-quarry`) so Apple Silicon Mac users can install and upgrade the signed, notarized desktop app with `brew install --cask danchamorro/quarry/quarry`, and added Homebrew instructions across `quarrycsv.com`, `README.md`, and `docs/USER_GUIDE.md`. (#278)
 - Built the indexable static website for `https://quarrycsv.com` in `site/` with dedicated overview (`/`), Mac Apple Silicon (`/macos/`), and Omarchy & Linux Wayland (`/omarchy/`) pages, optimized WebP/PNG screenshots, self-hosted `IBM Plex Sans` and `JetBrains Mono` fonts, `SoftwareApplication` / `FAQPage` / `BreadcrumbList` JSON-LD structured data, `llms.txt`, `sitemap.xml`, and a responsive `404.html` page. (#277)
 - Added automated Cloudflare Pages deployment for `site/` (`.github/workflows/deploy-site.yml`) and static site validation (`scripts/validate-site.py`) in CI so `site/**`-only pull requests validate HTML, JSON-LD, local links, and sitemap integrity without running the full Rust build matrix. (#277)
 
 ### Changed
 
-- Hardened `scripts/validate-site.py` and `site/_headers` to enforce strict CSP cleanliness across HTML and JavaScript modules, reject hidden files in `site/`, add `media-src 'self'` and cache headers for modular scripts and video assets, and verify benchmark claims against source reports in CI and Cloudflare Pages deploys. (#280)
 - Tightened `quarrycsv.com` SEO, structured data, and copy across `/`, `/macos/`, `/omarchy/`, `llms.txt`, and `sitemap.xml`—deduplicating the `SoftwareApplication` JSON-LD graph with `sameAs` links, aligning all FAQ answers verbatim with the visible text and `v0.2.0-beta.9` release capabilities, adding HSTS and preview-subdomain `noindex` headers, removing the unused `site/favicon.png`, and linking `https://quarrycsv.com` from `README.md`. (#279)
 - Replaced the JavaScript GitHub redirect in `site/index.html` with the full Quarry product landing page and updated `site/robots.txt` and `site/_headers` with sitemap discovery, security headers, Content-Security-Policy, `pages.dev` noindex rules, and explicit cache lifetimes. (#277)
 
