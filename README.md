@@ -17,7 +17,8 @@
   <a href="docs/README.md">Docs</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="https://github.com/danchamorro/quarry/issues">Issues</a> ·
-  <a href="https://github.com/danchamorro/quarry/wiki">Wiki</a>
+  <a href="https://github.com/danchamorro/quarry/wiki">Wiki</a> ·
+  <a href="https://github.com/sponsors/danchamorro">Sponsor</a>
 </p>
 
 Quarry opens, searches, filters, cleans, sorts, deduplicates, joins, splices, and edits delimited files that are tens of gigabytes—or terabytes via bounded section windows—without loading the entire file into memory. It is written in native Rust with a GPU-rendered [GPUI](docs/adr/0013-adopt-gpui-desktop-frontend.md) frontend, parallel SIMD structural indexing, bounded out-of-core disk spilling, and atomic file-safety guards.

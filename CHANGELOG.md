@@ -13,6 +13,7 @@ GitHub pull requests.
 
 ### Added
 
+- Added `.github/FUNDING.yml` to enable the GitHub Sponsors button on the repository and added optional Sponsor links to `README.md`, the `quarrycsv.com` footer (`/`, `/macos/`, and `/omarchy/`), and `site/llms.txt`. (#282)
 - Added an interactive redesign of `https://quarrycsv.com` across `/`, `/macos/`, `/omarchy/`, and `404.html`, featuring a live browser-based Quarry grid hero, an animated benchmark Speed Race, interactive Query Bar filtering with a linear-time regex matcher and CLI mirror, pinned columns with semantic value tinting, a Pretty JSON cell inspector, Command Palette, live Omarchy theme sync preview, and a 20 TiB Open Section boundary ruler. (#280)
 - Added a 40-second 1080p Quarry showcase film on `quarrycsv.com` with both an inline player band and a Hero modal theater viewer served under strict `media-src 'self'` CSP headers. (#280)
 
