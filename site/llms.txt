@@ -10,7 +10,7 @@ Headless benchmarks on bare-metal Apple M3 Max (warm OS page cache, `--threads 8
 
 ## Site Pages
 
-- [Quarry Overview](https://quarrycsv.com/): Product overview, screenshots, verified multi-GB benchmarks, architectural comparison, downloads, and FAQ.
+- [Quarry Overview](https://quarrycsv.com/): Interactive browser-based Quarry demos, 40-second 1080p showcase film, verified multi-GB benchmarks, architectural comparison, downloads, and FAQ.
 - [CSV Editor for Mac (Apple Silicon)](https://quarrycsv.com/macos/): Official Homebrew tap (`brew install --cask danchamorro/quarry/quarry`), Developer ID signed, Apple-notarized, and stapled `.dmg`/`.zip` downloads, Metal GPUI architecture, APFS CoW splice-save, and optional Sparkle 2 updates.
 - [CSV Editor for Omarchy & Linux](https://quarrycsv.com/omarchy/): Native Wayland (`xwayland: false`) on Hyprland and Ubuntu GNOME, live Omarchy theme sync, fractional scaling, `.tar.gz` user install (`./install.sh`), and Ubuntu/Debian `.deb` (`quarry-editor`, glibc 2.39+) packages.
 
