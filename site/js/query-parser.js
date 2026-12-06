@@ -68,6 +68,16 @@ function compileLinearRegex(pattern) {
     }
   }
 
+  function decodeClassEscape(esc) {
+    if (esc === "n") return "\n";
+    if (esc === "t") return "\t";
+    if (esc === "r") return "\r";
+    if (/^[A-Za-z0-9]$/.test(esc)) {
+      throw new Error(`Unsupported regex escape "\\${esc}" in character class in the browser demo.`);
+    }
+    return esc;
+  }
+
   function parseClass() {
     i += 1; // consume '['
     let negated = false;
@@ -88,10 +98,13 @@ function compileLinearRegex(pattern) {
         const esc = pattern[i + 1];
         i += 2;
         if ("dDwWsS".includes(esc)) {
+          if (i + 1 < n && pattern[i] === "-" && pattern[i + 1] !== "]") {
+            throw new Error(`Cannot use character class "\\${esc}" as a range endpoint in regex.`);
+          }
           items.push(makeCharMatcher("esc", esc));
           continue;
         }
-        startChar = esc === "n" ? "\n" : esc === "t" ? "\t" : esc === "r" ? "\r" : esc;
+        startChar = decodeClassEscape(esc);
       } else {
         startChar = pattern[i];
         i += 1;
@@ -100,8 +113,12 @@ function compileLinearRegex(pattern) {
         i += 1; // consume '-'
         let endChar;
         if (pattern[i] === "\\" && i + 1 < n) {
-          endChar = pattern[i + 1];
+          const esc = pattern[i + 1];
           i += 2;
+          if ("dDwWsS".includes(esc)) {
+            throw new Error(`Cannot use character class "\\${esc}" as a range endpoint in regex.`);
+          }
+          endChar = decodeClassEscape(esc);
         } else {
           endChar = pattern[i];
           i += 1;
@@ -176,11 +193,35 @@ function compileLinearRegex(pattern) {
         throw new Error("Backreferences are not supported in linear-time regexes.");
       }
       i += 2;
-      const decoded = next === "n" ? "\n" : next === "t" ? "\t" : next === "r" ? "\r" : next;
-      const match = "dDwWsS".includes(next)
-        ? makeCharMatcher("esc", next)
-        : makeCharMatcher("lit", decoded);
-      const id = addState({ type: "char", match, out: -1 });
+      if (next === "b") {
+        const id = addState({ type: "anchorWord", out: -1 });
+        return { start: id, outs: [{ id, field: "out" }] };
+      }
+      if (next === "B") {
+        const id = addState({ type: "anchorNonWord", out: -1 });
+        return { start: id, outs: [{ id, field: "out" }] };
+      }
+      if (next === "A") {
+        const id = addState({ type: "anchorStart", out: -1 });
+        return { start: id, outs: [{ id, field: "out" }] };
+      }
+      if (next === "z") {
+        const id = addState({ type: "anchorEnd", out: -1 });
+        return { start: id, outs: [{ id, field: "out" }] };
+      }
+      if ("dDwWsS".includes(next)) {
+        const id = addState({ type: "char", match: makeCharMatcher("esc", next), out: -1 });
+        return { start: id, outs: [{ id, field: "out" }] };
+      }
+      if (next === "n" || next === "t" || next === "r") {
+        const decoded = next === "n" ? "\n" : next === "t" ? "\t" : "\r";
+        const id = addState({ type: "char", match: makeCharMatcher("lit", decoded), out: -1 });
+        return { start: id, outs: [{ id, field: "out" }] };
+      }
+      if (/^[A-Za-z0-9]$/.test(next)) {
+        throw new Error(`Unsupported regex escape "\\${next}" in the browser demo regex engine.`);
+      }
+      const id = addState({ type: "char", match: makeCharMatcher("lit", next), out: -1 });
       return { start: id, outs: [{ id, field: "out" }] };
     }
     if (ch === "{") {
@@ -253,19 +294,31 @@ function compileLinearRegex(pattern) {
   const matchState = addState({ type: "match" });
   patch(root.outs, matchState);
 
-  function addClosure(set, stateId, pos, len, visited) {
+  function isWordChar(ch) {
+    return ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+  }
+
+  function addClosure(set, stateId, pos, text, visited) {
     if (stateId < 0 || visited.has(stateId)) return;
     visited.add(stateId);
     const st = states[stateId];
     if (st.type === "eps") {
-      addClosure(set, st.out, pos, len, visited);
+      addClosure(set, st.out, pos, text, visited);
     } else if (st.type === "split") {
-      addClosure(set, st.out, pos, len, visited);
-      addClosure(set, st.out1, pos, len, visited);
+      addClosure(set, st.out, pos, text, visited);
+      addClosure(set, st.out1, pos, text, visited);
     } else if (st.type === "anchorStart") {
-      if (pos === 0) addClosure(set, st.out, pos, len, visited);
+      if (pos === 0) addClosure(set, st.out, pos, text, visited);
     } else if (st.type === "anchorEnd") {
-      if (pos === len) addClosure(set, st.out, pos, len, visited);
+      if (pos === text.length) addClosure(set, st.out, pos, text, visited);
+    } else if (st.type === "anchorWord") {
+      if (isWordChar(text[pos - 1]) !== isWordChar(text[pos])) {
+        addClosure(set, st.out, pos, text, visited);
+      }
+    } else if (st.type === "anchorNonWord") {
+      if (isWordChar(text[pos - 1]) === isWordChar(text[pos])) {
+        addClosure(set, st.out, pos, text, visited);
+      }
     } else {
       set.add(stateId);
     }
@@ -277,7 +330,7 @@ function compileLinearRegex(pattern) {
     let current = new Set();
     for (let pos = 0; pos <= len; pos += 1) {
       const visited = new Set();
-      addClosure(current, root.start, pos, len, visited);
+      addClosure(current, root.start, pos, text, visited);
       if (current.has(matchState)) return true;
       if (pos === len) break;
 
@@ -287,7 +340,7 @@ function compileLinearRegex(pattern) {
       for (const sid of current) {
         const st = states[sid];
         if (st.type === "char" && st.match(ch)) {
-          addClosure(next, st.out, pos + 1, len, nextVisited);
+          addClosure(next, st.out, pos + 1, text, nextVisited);
         }
       }
       current = next;
