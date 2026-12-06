@@ -451,12 +451,23 @@ kbd {
    ========================================================================== */
 
 .hero {
-  padding-block: clamp(3.2rem, 7vw, 5.5rem) clamp(3.5rem, 7vw, 5.5rem);
+  padding-block: clamp(2.8rem, 6vw, 4.75rem) clamp(3.5rem, 7vw, 5.5rem);
   border-block-end: 1px solid var(--border-subtle);
 }
 
 .hero-copy {
   max-inline-size: 66rem;
+}
+
+.hero-eyebrow {
+  margin: 0 0 0.85rem;
+  max-inline-size: 78ch;
+  font-family: var(--font-mono);
+  font-size: clamp(0.78rem, 1.15vw, 0.875rem);
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--accent-text);
+  text-wrap: pretty;
 }
 
 .hero-h1 {
