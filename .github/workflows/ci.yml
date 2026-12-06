@@ -67,7 +67,7 @@ jobs:
           while IFS=$'\t' read -r path prev_path; do
             [[ -n "$path" ]] || continue
             file_count=$((file_count + 1))
-            if [[ "$path" == site/* || "$prev_path" == site/* ]]; then
+            if [[ "$path" == site/* || "$prev_path" == site/* || "$path" == "README.md" || "$prev_path" == "README.md" || "$path" == "scripts/validate-site.py" || "$prev_path" == "scripts/validate-site.py" ]]; then
               site_changed=true
             fi
             if [[ ! "$path" =~ $docs_regex ]]; then
