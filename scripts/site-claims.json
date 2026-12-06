@@ -1,0 +1,148 @@
+{
+  "release": {
+    "tag": "v0.2.0-beta.9",
+    "version": "0.2.0-beta.9",
+    "brewCommand": "brew install --cask danchamorro/quarry/quarry"
+  },
+  "standardCaption": "Apple M3 Max · warm OS page cache · --threads 8 · byte-identical to SHA-256 golden output",
+  "benchmarks": {
+    "weather_size_gib": {
+      "value": "9.10",
+      "sourcePattern": "9.10 GiB",
+      "unit": "GiB",
+      "label": "Weather dataset size",
+      "source": "docs/benchmarks/2026-11-21-phase2-engine-benchmarks.md",
+      "contextChecks": [
+        { "file": "site/index.html", "pattern": "9.10 GiB" },
+        { "file": "site/macos/index.html", "pattern": "9.10 GiB" },
+        { "file": "site/js/race.js", "pattern": "9.10 GiB" }
+      ]
+    },
+    "weather_rows": {
+      "value": "131,985,330",
+      "numeric": 131985330,
+      "label": "Weather dataset rows",
+      "source": "docs/benchmarks/2026-11-21-phase2-engine-benchmarks.md",
+      "contextChecks": [
+        { "file": "site/js/race.js", "pattern": "131,985,330 rows" }
+      ]
+    },
+    "weather_index_s": {
+      "value": "0.311",
+      "numeric": 0.311,
+      "unit": "s",
+      "throughput": "29.22 GiB/s",
+      "label": "Full structural index (cold sidecar miss)",
+      "source": "docs/benchmarks/2026-11-21-phase2-engine-benchmarks.md",
+      "contextChecks": [
+        { "file": "site/index.html", "pattern": "0.311 seconds" },
+        { "file": "site/macos/index.html", "pattern": "0.311 s" },
+        { "file": "site/js/race.js", "pattern": "0.311 s" },
+        { "file": "site/js/race.js", "pattern": "29.22 GiB/s" },
+        { "file": "site/macos/index.html", "pattern": "29.22 GiB/s" }
+      ]
+    },
+    "weather_first_100_ms": {
+      "value": "0.787",
+      "numeric": 0.787,
+      "unit": "ms",
+      "label": "First 100 rows (headless CLI bootstrap)",
+      "source": "docs/benchmarks/2026-11-21-phase2-engine-benchmarks.md",
+      "contextChecks": [
+        { "file": "site/js/race.js", "pattern": "0.787 ms" }
+      ]
+    },
+    "weather_seek_100m_ms": {
+      "value": "19.1",
+      "numeric": 19.1,
+      "unit": "ms",
+      "label": "Sidecar cache hit + seek to row 100M",
+      "source": "docs/benchmarks/2026-11-21-phase2-engine-benchmarks.md",
+      "contextChecks": [
+        { "file": "site/js/race.js", "pattern": "19.1 ms" }
+      ]
+    },
+    "weather_find_s": {
+      "value": "0.303",
+      "numeric": 0.303,
+      "unit": "s",
+      "label": "Find (absent literal scan)",
+      "source": "docs/benchmarks/2026-11-21-phase2-engine-benchmarks.md",
+      "contextChecks": [
+        { "file": "site/js/race.js", "pattern": "0.303 s" }
+      ]
+    },
+    "weather_and_filter_s": {
+      "value": "1.086",
+      "numeric": 1.086,
+      "unit": "s",
+      "label": "Multi-column AND filter",
+      "source": "docs/benchmarks/2026-11-21-phase2-engine-benchmarks.md",
+      "contextChecks": [
+        { "file": "site/js/race.js", "pattern": "1.086 s" }
+      ]
+    },
+    "join_18gib_hash_s": {
+      "value": "19.401",
+      "display": "19.40",
+      "numeric": 19.401,
+      "unit": "s",
+      "label": "18 GiB partitioned hash-join",
+      "source": "docs/benchmarks/2026-11-22-phase3-out-of-core-benchmarks.md",
+      "contextChecks": [
+        { "file": "site/js/race.js", "pattern": "19.40 s" }
+      ]
+    },
+    "join_18gib_sort_merge_s": {
+      "value": "96.74",
+      "numeric": 96.74,
+      "unit": "s",
+      "label": "18 GiB sort-merge baseline",
+      "source": "docs/benchmarks/2026-11-22-phase3-out-of-core-benchmarks.md",
+      "contextChecks": [
+        { "file": "site/js/race.js", "pattern": "96.74 s" }
+      ]
+    },
+    "join_18gib_speedup": {
+      "value": "4.99",
+      "display": "4.99×",
+      "label": "18 GiB join speedup vs sort-merge baseline",
+      "source": "docs/benchmarks/2026-11-22-phase3-out-of-core-benchmarks.md",
+      "contextChecks": [
+        { "file": "site/js/race.js", "pattern": "4.99× faster" }
+      ]
+    },
+    "join_18gib_rss_mib": {
+      "value": "16.30",
+      "numeric": 16.3,
+      "unit": "MiB",
+      "squaresTotal": 1131,
+      "label": "18 GiB join peak RSS",
+      "source": "docs/benchmarks/2026-11-22-phase3-out-of-core-benchmarks.md",
+      "contextChecks": [
+        { "file": "site/index.html", "pattern": "16.30 MiB peak RSS" }
+      ]
+    },
+    "open_section_max_tib": {
+      "value": "20",
+      "sourcePattern": "20 TiB",
+      "unit": "TiB",
+      "label": "Open Section verified sparse file",
+      "source": "docs/V1_CLAIM_LEDGER.md",
+      "contextChecks": [
+        { "file": "site/index.html", "pattern": "20 TiB sparse file" },
+        { "file": "site/macos/index.html", "pattern": "20 TiB" }
+      ]
+    },
+    "excel_row_limit": {
+      "value": "1,048,576",
+      "numeric": 1048576,
+      "label": "Documented Microsoft Excel worksheet row limit",
+      "source": "site/index.html",
+      "contextChecks": [
+        { "file": "site/index.html", "pattern": "1,048,576" },
+        { "file": "site/macos/index.html", "pattern": "1,048,576 rows" }
+      ]
+    }
+  }
+}

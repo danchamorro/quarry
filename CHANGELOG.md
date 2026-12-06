@@ -9,6 +9,17 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-12-06]
+
+### Added
+
+- Added an interactive redesign of `https://quarrycsv.com` across `/`, `/macos/`, `/omarchy/`, and `404.html`, featuring a live browser-based Quarry grid hero, an animated benchmark Speed Race, interactive Query Bar filtering with a linear-time regex matcher and CLI mirror, pinned columns with semantic value tinting, a Pretty JSON cell inspector, Command Palette, live Omarchy theme sync preview, and a 20 TiB Open Section boundary ruler. (#280)
+- Added a 40-second 1080p Quarry showcase film on `quarrycsv.com` with both an inline player band and a Hero modal theater viewer served under strict `media-src 'self'` CSP headers. (#280)
+
+### Changed
+
+- Hardened `scripts/validate-site.py` and `site/_headers` to enforce strict CSP cleanliness across HTML and JavaScript modules, reject hidden files in `site/`, add `media-src 'self'` and cache headers for modular scripts and video assets, and verify benchmark claims against source reports in CI and Cloudflare Pages deploys. (#280)
+
 ## [2026-12-05]
 
 ### Added

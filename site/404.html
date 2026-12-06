@@ -19,52 +19,37 @@
         <a class="site-brand" href="/">
           <picture>
             <source srcset="/images/quarry-logo-128.webp" type="image/webp" />
-            <img src="/images/quarry-logo-128.png" alt="" width="28" height="28" />
+            <img src="/images/quarry-logo-128.png" alt="" width="24" height="24" />
           </picture>
           <span>Quarry</span>
         </a>
-
         <nav class="site-nav" aria-label="Primary">
-          <button
-            class="menu-button"
-            type="button"
-            popovertarget="site-menu"
-            popovertargetaction="toggle"
-            aria-controls="site-menu"
-          >
-            <svg class="icon" aria-hidden="true" viewBox="0 0 20 20" fill="none">
-              <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-            </svg>
-            <span>Menu</span>
-          </button>
-
-          <ul id="site-menu" class="site-menu" popover="auto">
-            <li><a href="/">Overview</a></li>
-            <li><a href="/macos/">macOS</a></li>
-            <li><a href="/omarchy/">Omarchy &amp; Linux</a></li>
-            <li><a href="https://github.com/danchamorro/quarry">GitHub</a></li>
-          </ul>
+          <a href="/" class="nav-hide-sm">Overview</a>
+          <a href="/macos/">Mac</a>
+          <a href="/omarchy/">Omarchy</a>
+          <a href="https://github.com/danchamorro/quarry/blob/main/docs/USER_GUIDE.md" class="nav-hide-sm">User Guide</a>
+          <a href="https://github.com/danchamorro/quarry" class="nav-hide-sm">GitHub</a>
         </nav>
       </div>
     </header>
 
-    <main id="main-content" tabindex="-1" class="hero">
-      <div class="container">
-        <div class="hero-copy">
-          <h1>Page not found.</h1>
-          <p class="hero-lead">
-            The page you requested does not exist on <code>quarrycsv.com</code>. Jump back to the main Quarry overview
-            or open the platform install guides below.
-          </p>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="/">Go to Quarry home</a>
-            <a class="btn btn-secondary" href="/macos/">CSV editor for Mac</a>
-            <a class="btn btn-secondary" href="/omarchy/">CSV editor for Omarchy &amp; Linux</a>
+    <main id="main-content" tabindex="-1">
+      <section class="hero">
+        <div class="container">
+          <div class="hero-copy">
+            <h1 class="hero-h1">Page not found.</h1>
+            <p class="hero-sub">
+              The page you requested does not exist on <code>quarrycsv.com</code>. Jump back to the main Quarry
+              overview or open the platform install guides below.
+            </p>
+            <div class="hero-cta-row">
+              <a class="btn btn-primary" href="/">Go to Quarry home</a>
+              <a class="btn btn-secondary" href="/macos/">CSV editor for Mac</a>
+              <a class="btn btn-secondary" href="/omarchy/">CSV editor for Omarchy &amp; Linux</a>
+            </div>
           </div>
         </div>
-      </div>
+      </section>
     </main>
-
-    <script defer src="/site.js"></script>
   </body>
 </html>

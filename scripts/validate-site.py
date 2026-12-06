@@ -25,6 +25,8 @@ def reject_symlinks_and_escapes(site: pathlib.Path) -> str | None:
             return f"directory escapes site root: {root_path}"
 
         for name in dirs:
+            if name.startswith("."):
+                return f"hidden directory rejected inside site/: {(root_path / name).relative_to(site)}"
             entry = root_path / name
             st = os.lstat(entry)
             if stat.S_ISLNK(st.st_mode):
@@ -35,6 +37,8 @@ def reject_symlinks_and_escapes(site: pathlib.Path) -> str | None:
                 return f"directory escapes site root: {entry.relative_to(site)}"
 
         for name in files:
+            if name.startswith("."):
+                return f"hidden file rejected inside site/: {(root_path / name).relative_to(site)}"
             entry = root_path / name
             st = os.lstat(entry)
             if stat.S_ISLNK(st.st_mode):
@@ -62,7 +66,15 @@ def main() -> int:
         "omarchy/index.html",
         "404.html",
         "styles.css",
-        "site.js",
+        "js/main.js",
+        "js/motion.js",
+        "js/dioramas.js",
+        "js/grid.js",
+        "js/query-parser.js",
+        "js/race.js",
+        "data/shipments.js",
+        "media/quarry-showcase-1080p.mp4",
+        "media/quarry-showcase-poster.jpg",
         "llms.txt",
         "sitemap.xml",
         "robots.txt",
@@ -93,7 +105,11 @@ def main() -> int:
     ld_re = re.compile(
         r'<script\s+type="application/ld\+json">(.*?)</script>', re.DOTALL
     )
-    local_ref_re = re.compile(r'(?:src|href)="(/[^"#?]*)"')
+    inline_script_re = re.compile(
+        r'<script(?![^>]*\bsrc=)(?![^>]*\btype="application/ld\+json")[^>]*>', re.IGNORECASE
+    )
+    inline_style_re = re.compile(r'\sstyle\s*=', re.IGNORECASE)
+    local_ref_re = re.compile(r'(?:src|href|poster)="(/[^"#?]*)"')
     srcset_re = re.compile(r'srcset="([^"]+)"')
     tag_ver_re = re.compile(r"v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)")
     seen_versions: set[str] = set()
@@ -113,6 +129,12 @@ def main() -> int:
         html = (site / page).read_text(encoding="utf-8")
         if "window.location.replace" in html:
             print(f"error: unexpected JS redirect in site/{page}", file=sys.stderr)
+            return 1
+        if inline_script_re.search(html):
+            print(f"error: inline <script> violates strict CSP in site/{page}", file=sys.stderr)
+            return 1
+        if inline_style_re.search(html):
+            print(f"error: inline style attribute violates strict CSP in site/{page}", file=sys.stderr)
             return 1
 
         if page != "404.html":
@@ -159,7 +181,55 @@ def main() -> int:
         print("error: site/robots.txt missing Sitemap directive", file=sys.stderr)
         return 1
 
-    print(f"Static site validation passed (release tag: {next(iter(seen_versions))}).")
+    # Ensure JS modules do not inject literal inline style attributes (blocked by strict style-src 'self' CSP)
+    js_inline_style_re = re.compile(r'<[^>]+\sstyle\s*=\s*["\']', re.IGNORECASE)
+    for js_file in sorted((site / "js").glob("*.js")):
+        js_text = js_file.read_text(encoding="utf-8")
+        if js_inline_style_re.search(js_text):
+            print(
+                f"error: generated inline style attribute in {js_file.relative_to(repo_root)} violates strict CSP",
+                file=sys.stderr,
+            )
+            return 1
+
+    # Validate contextual benchmark claims against source docs and rendered site pages/scripts
+    claims_path = repo_root / "scripts" / "site-claims.json"
+    if not claims_path.is_file():
+        print("error: missing scripts/site-claims.json", file=sys.stderr)
+        return 1
+    claims = json.loads(claims_path.read_text(encoding="utf-8"))
+    for key, entry in claims.get("benchmarks", {}).items():
+        src_rel = entry["source"].split("#")[0]
+        src_file = repo_root / src_rel
+        if not src_file.is_file():
+            print(f"error: claim [{key}] references missing source doc {src_rel}", file=sys.stderr)
+            return 1
+        source_needle = str(entry.get("sourcePattern", entry["value"]))
+        if source_needle not in src_file.read_text(encoding="utf-8"):
+            print(
+                f"error: claim [{key}] source pattern {source_needle!r} not found in {src_rel}",
+                file=sys.stderr,
+            )
+            return 1
+        for check in entry.get("contextChecks", []):
+            target_file = repo_root / check["file"]
+            if not target_file.is_file():
+                print(
+                    f"error: claim [{key}] check target missing: {check['file']}",
+                    file=sys.stderr,
+                )
+                return 1
+            if check["pattern"] not in target_file.read_text(encoding="utf-8"):
+                print(
+                    f"error: claim [{key}] pattern {check['pattern']!r} missing in {check['file']}",
+                    file=sys.stderr,
+                )
+                return 1
+
+    print(
+        f"Static site validation passed (release tag: {next(iter(seen_versions))}, "
+        f"{len(claims.get('benchmarks', {}))} verified claims)."
+    )
     return 0
 
 
