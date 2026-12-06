@@ -523,6 +523,57 @@ function tokenize(input) {
   return tokens;
 }
 
+const EXACT_DEC_RE = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
+
+function parseExactDecimal(raw) {
+  const m = EXACT_DEC_RE.exec(raw);
+  if (!m) return null;
+  const signStr = m[1];
+  const intPart = m[2] ?? "";
+  const fracPart = m[3] ?? m[4] ?? "";
+  const expStr = m[5];
+
+  const combined = intPart + fracPart;
+  let firstNonZero = 0;
+  while (firstNonZero < combined.length && combined[firstNonZero] === "0") {
+    firstNonZero += 1;
+  }
+  if (firstNonZero === combined.length) {
+    return { sign: 0, exp: 0n, digits: "0" };
+  }
+  let lastNonZero = combined.length - 1;
+  while (lastNonZero > firstNonZero && combined[lastNonZero] === "0") {
+    lastNonZero -= 1;
+  }
+
+  let expOffset = 0n;
+  if (expStr) {
+    try {
+      expOffset = BigInt(expStr);
+    } catch {
+      return null;
+    }
+  }
+  const exp = BigInt(intPart.length - firstNonZero - 1) + expOffset;
+  return {
+    sign: signStr === "-" ? -1 : 1,
+    exp,
+    digits: combined.slice(firstNonZero, lastNonZero + 1),
+  };
+}
+
+function compareExactDecimals(a, b) {
+  if (a.sign !== b.sign) return a.sign < b.sign ? -1 : 1;
+  if (a.sign === 0) return 0;
+  let mag = 0;
+  if (a.exp !== b.exp) {
+    mag = a.exp < b.exp ? -1 : 1;
+  } else if (a.digits !== b.digits) {
+    mag = a.digits < b.digits ? -1 : 1;
+  }
+  return a.sign === 1 ? mag : -mag;
+}
+
 function buildClausePredicate(col, op, valTok, upperTok = null) {
   const rhs = valTok.value;
 
@@ -558,39 +609,40 @@ function buildClausePredicate(col, op, valTok, upperTok = null) {
     if (valTok.type !== "number" || !upperTok || upperTok.type !== "number") {
       throw new Error(`BETWEEN expects unquoted numeric bounds (e.g. ${col} BETWEEN 1000 AND 20000).`);
     }
-    const lo = Number(valTok.value);
-    const hi = Number(upperTok.value);
-    if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+    const lo = parseExactDecimal(valTok.value);
+    const hi = parseExactDecimal(upperTok.value);
+    if (!lo || !hi) {
       throw new Error(`Expected numeric bounds for ${col} BETWEEN.`);
     }
-    if (lo > hi) {
-      throw new Error(`BETWEEN lower bound (${lo}) must be <= upper bound (${hi}).`);
+    if (compareExactDecimals(lo, hi) > 0) {
+      throw new Error(`BETWEEN lower bound (${valTok.value}) must be <= upper bound (${upperTok.value}).`);
     }
     return (row) => {
       const raw = String(row[col] ?? "").trim();
       if (!raw || raw === "NULL") return false;
-      const cellNum = Number(raw);
-      return Number.isFinite(cellNum) && cellNum >= lo && cellNum <= hi;
+      const cellDec = parseExactDecimal(raw);
+      return Boolean(cellDec && compareExactDecimals(cellDec, lo) >= 0 && compareExactDecimals(cellDec, hi) <= 0);
     };
   }
 
-  // Exact numeric ordering comparison (>, >=, <, <=)
+  // Exact decimal ordering comparison (>, >=, <, <=) — zero IEEE-754 float64 rounding
   if (valTok.type !== "number") {
     throw new Error(`Numeric operator ${op} expects an unquoted number (e.g. ${col} ${op} 10000).`);
   }
-  const rhsNum = Number(rhs);
-  if (!Number.isFinite(rhsNum)) {
+  const rhsDec = parseExactDecimal(rhs);
+  if (!rhsDec) {
     throw new Error(`Expected a number after ${op}, got "${rhs}".`);
   }
   return (row) => {
     const raw = String(row[col] ?? "").trim();
     if (!raw || raw === "NULL") return false;
-    const cellNum = Number(raw);
-    if (!Number.isFinite(cellNum)) return false;
-    if (op === ">") return cellNum > rhsNum;
-    if (op === ">=") return cellNum >= rhsNum;
-    if (op === "<") return cellNum < rhsNum;
-    if (op === "<=") return cellNum <= rhsNum;
+    const cellDec = parseExactDecimal(raw);
+    if (!cellDec) return false;
+    const cmp = compareExactDecimals(cellDec, rhsDec);
+    if (op === ">") return cmp > 0;
+    if (op === ">=") return cmp >= 0;
+    if (op === "<") return cmp < 0;
+    if (op === "<=") return cmp <= 0;
     return false;
   };
 }
@@ -728,7 +780,9 @@ export function compileQuery(expr, validColumns) {
         if (isInclusivePair) {
           const loTok = a.op === ">=" ? a.valTok : b.valTok;
           const hiTok = a.op === "<=" ? a.valTok : b.valTok;
-          if (Number(loTok.value) > Number(hiTok.value)) {
+          const loDec = parseExactDecimal(loTok.value);
+          const hiDec = parseExactDecimal(hiTok.value);
+          if (loDec && hiDec && compareExactDecimals(loDec, hiDec) > 0) {
             throw new Error(`Range lower bound (${loTok.value}) must be <= upper bound (${hiTok.value}).`);
           }
           // Mark folded so a third rule on this column is still rejected
