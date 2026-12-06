@@ -19,6 +19,7 @@ GitHub pull requests.
 
 ### Changed
 
+- Added inline-SVG **Star on GitHub** calls to action in the hero and mid-page banner on `quarrycsv.com`, plus install-section links on `/macos/` and `/omarchy/`, without third-party widgets or trackers. (#284)
 - Updated `quarrycsv.com` across `/`, `/macos/`, `/omarchy/`, and `llms.txt` with inline SVG GitHub and YouTube social icons, links to the Quarry feature demos playlist, a mid-page optional GitHub Sponsors callout, and stricter `scripts/validate-site.py` link and CSP checks. (#283)
 - Updated `README.md` with a top-of-page **Quick download** table for macOS (Homebrew and signed `.dmg`), Ubuntu/Debian (`.deb`), and Omarchy/Linux (`.tar.gz` + `./install.sh`), a link to the YouTube feature demos playlist, and more prominent optional GitHub Sponsors links. (#283)
 - Added `VideoObject` JSON-LD structured data for the 40-second showcase film on `quarrycsv.com`, refreshed `dateModified` and `sitemap.xml` `<lastmod>` dates to `2026-12-06`, and updated `llms.txt` to reflect the interactive demos and showcase film. (#281)
