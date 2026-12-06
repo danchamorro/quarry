@@ -562,18 +562,32 @@ export function initPaletteDiorama(root) {
     return COMMANDS.filter((c) => !lower || c.name.toLowerCase().includes(lower));
   }
 
+  function findRunnableIndex(items, start, delta) {
+    if (items.length === 0) return -1;
+    for (let step = 0; step < items.length; step += 1) {
+      const idx = ((start + step * delta) % items.length + items.length) % items.length;
+      if (items[idx].runnable) return idx;
+    }
+    return -1;
+  }
+
   function closePalette() {
     if (dialog.open) dialog.close();
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
     keyTrigger.classList.remove("is-pressed");
     keyTrigger.focus();
   }
 
   function renderList() {
     const items = getFiltered(input.value);
-    if (activeIdx >= items.length) activeIdx = 0;
+    if (activeIdx < 0 || activeIdx >= items.length || !items[activeIdx]?.runnable) {
+      activeIdx = findRunnableIndex(items, 0, 1);
+    }
     listEl.textContent = "";
 
     if (items.length === 0) {
+      input.removeAttribute("aria-activedescendant");
       const empty = document.createElement("div");
       empty.className = "palette-empty";
       empty.textContent = "No matching commands. Try #total or tint.";
@@ -583,8 +597,11 @@ export function initPaletteDiorama(root) {
 
     items.forEach((cmd, idx) => {
       const btn = document.createElement("button");
+      const optId = `d4-palette-opt-${idx}`;
+      btn.id = optId;
       btn.type = "button";
       btn.className = "palette-item";
+      btn.setAttribute("role", "option");
       if (!cmd.runnable) btn.classList.add("is-desktop-only");
       btn.setAttribute("aria-selected", String(idx === activeIdx));
       btn.disabled = !cmd.runnable;
@@ -600,14 +617,21 @@ export function initPaletteDiorama(root) {
       }
       listEl.appendChild(btn);
     });
+
+    if (dialog.open && activeIdx >= 0) {
+      input.setAttribute("aria-activedescendant", `d4-palette-opt-${activeIdx}`);
+    } else {
+      input.removeAttribute("aria-activedescendant");
+    }
   }
 
   function openPalette() {
     pulseKeycaps();
     input.value = "";
     activeIdx = 0;
-    renderList();
     if (!dialog.open) dialog.show();
+    input.setAttribute("aria-expanded", "true");
+    renderList();
     input.focus();
   }
 
@@ -628,11 +652,17 @@ export function initPaletteDiorama(root) {
       closePalette();
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
-      activeIdx = (activeIdx + 1) % Math.max(1, items.length);
+      if (items.length > 0) {
+        const nextStart = activeIdx >= 0 ? activeIdx + 1 : 0;
+        activeIdx = findRunnableIndex(items, nextStart, 1);
+      }
       renderList();
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      activeIdx = (activeIdx - 1 + Math.max(1, items.length)) % Math.max(1, items.length);
+      if (items.length > 0) {
+        const prevStart = activeIdx >= 0 ? activeIdx - 1 : items.length - 1;
+        activeIdx = findRunnableIndex(items, prevStart, -1);
+      }
       renderList();
     } else if (event.key === "Enter") {
       event.preventDefault();

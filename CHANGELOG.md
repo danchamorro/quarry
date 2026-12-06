@@ -18,7 +18,12 @@ GitHub pull requests.
 
 ### Changed
 
+- Added `VideoObject` JSON-LD structured data for the 40-second showcase film on `quarrycsv.com`, refreshed `dateModified` and `sitemap.xml` `<lastmod>` dates to `2026-12-06`, and updated `llms.txt` to reflect the interactive demos and showcase film. (#281)
 - Hardened `scripts/validate-site.py` and `site/_headers` to enforce strict CSP cleanliness across HTML and JavaScript modules, reject hidden files in `site/`, add `media-src 'self'` and cache headers for modular scripts and video assets, and verify benchmark claims against source reports in CI and Cloudflare Pages deploys. (#280)
+
+### Fixed
+
+- Fixed Command Palette listbox accessibility on `quarrycsv.com` by wiring the search input as an editable combobox (`role="combobox"`, `aria-controls`, `aria-expanded`, `aria-activedescendant`), adding `role="option"` to command items, and skipping disabled desktop-only items during keyboard arrow navigation. (#281)
 
 ## [2026-12-05]
 
