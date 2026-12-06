@@ -94,7 +94,8 @@ function compileLinearRegex(pattern) {
         break;
       }
       let startChar = null;
-      if (pattern[i] === "\\" && i + 1 < n) {
+      if (pattern[i] === "\\") {
+        if (i + 1 >= n) throw new Error("Trailing backslash in character class [...] in regex.");
         const esc = pattern[i + 1];
         i += 2;
         if ("dDwWsS".includes(esc)) {
@@ -106,13 +107,30 @@ function compileLinearRegex(pattern) {
         }
         startChar = decodeClassEscape(esc);
       } else {
+        if (pattern[i] === "[") {
+          throw new Error(
+            "Nested or POSIX character classes (e.g. [[:alpha:]]) are not supported in the browser demo regex engine; escape literal '[' as '\\['."
+          );
+        }
+        const pair = pattern.slice(i, i + 2);
+        if (pair === "&&" || pair === "--" || pair === "~~") {
+          throw new Error(
+            `Character class set operator "${pair}" is not supported in the browser demo regex engine.`
+          );
+        }
         startChar = pattern[i];
         i += 1;
       }
       if (i + 1 < n && pattern[i] === "-" && pattern[i + 1] !== "]") {
+        if (pattern[i + 1] === "-") {
+          throw new Error(
+            'Character class set operator "--" is not supported in the browser demo regex engine.'
+          );
+        }
         i += 1; // consume '-'
         let endChar;
-        if (pattern[i] === "\\" && i + 1 < n) {
+        if (pattern[i] === "\\") {
+          if (i + 1 >= n) throw new Error("Trailing backslash in character class [...] in regex.");
           const esc = pattern[i + 1];
           i += 2;
           if ("dDwWsS".includes(esc)) {
@@ -120,6 +138,11 @@ function compileLinearRegex(pattern) {
           }
           endChar = decodeClassEscape(esc);
         } else {
+          if (pattern[i] === "[") {
+            throw new Error(
+              "Nested or POSIX character classes (e.g. [[:alpha:]]) are not supported in the browser demo regex engine; escape literal '[' as '\\['."
+            );
+          }
           endChar = pattern[i];
           i += 1;
         }
