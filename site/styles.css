@@ -348,7 +348,9 @@ kbd {
 
 .icon-link--sponsor:hover .icon-heart,
 .breath-support a:hover .icon-heart,
-.footer-sponsor-link:hover .icon-heart {
+.footer-sponsor-link:hover .icon-heart,
+.hero-github-link:hover .icon-star,
+.breath-support a:hover .icon-star {
   fill: currentColor;
 }
 
@@ -561,9 +563,18 @@ kbd {
 }
 
 .hero-github-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-block-size: 40px;
   font-size: 0.9rem;
   font-weight: 500;
   margin-inline-start: 0.35rem;
+}
+
+.hero-github-link .icon-star {
+  color: var(--accent-text);
+  flex-shrink: 0;
 }
 
 /* Authored Moment 1 entrance — pure CSS keyframes under .motion so JS failure never hides the hero */
@@ -1920,7 +1931,8 @@ kbd {
   text-decoration-color: var(--accent);
 }
 
-.breath-support .icon-heart {
+.breath-support .icon-heart,
+.breath-support .icon-star {
   display: inline-block;
   vertical-align: -2px;
   margin-inline-start: 0.22rem;
