@@ -882,6 +882,31 @@ export function initSectionRuler(root) {
     });
   }
 
+  function moveHandle(which, rawPct) {
+    const pct = Math.max(0, Math.min(100, rawPct));
+    const prevFrom = fromPct;
+    const prevTo = toPct;
+
+    if (which === "from") {
+      if (exactRangeBytes) {
+        const nextFrom = Math.max(0, Math.min(98, pct));
+        if (nextFrom === prevFrom) return;
+        fromPct = nextFrom;
+        toPct = Math.max(toPct, Math.min(100, fromPct + 2));
+      } else {
+        const nextFrom = Math.max(0, Math.min(pct, Math.max(0, toPct - 2)));
+        if (nextFrom === prevFrom) return;
+        fromPct = nextFrom;
+      }
+    } else {
+      if (exactRangeBytes && pct <= prevTo) return;
+      const nextTo = Math.max(Math.min(100, fromPct + 2), Math.min(100, pct));
+      if (nextTo === prevTo) return;
+      toPct = nextTo;
+    }
+    onMoved();
+  }
+
   function startDrag(which, initialEvent) {
     const targetEl = which === "from" ? fromHandle : toHandle;
     initialEvent.preventDefault();
@@ -890,13 +915,7 @@ export function initSectionRuler(root) {
     const onPointerMove = (event) => {
       const rect = track.getBoundingClientRect();
       const raw = ((event.clientX - rect.left) / rect.width) * 100;
-      const pct = Math.max(0, Math.min(100, raw));
-      if (which === "from") {
-        fromPct = Math.min(pct, toPct - 2);
-      } else {
-        toPct = Math.max(pct, fromPct + 2);
-      }
-      onMoved();
+      moveHandle(which, raw);
     };
 
     const cleanup = () => {
@@ -928,14 +947,10 @@ export function initSectionRuler(root) {
       const step = event.shiftKey ? 5 : 0.5;
       if (event.key === "ArrowRight") {
         event.preventDefault();
-        if (which === "from") fromPct = Math.min(fromPct + step, toPct - 2);
-        else toPct = Math.min(100, toPct + step);
-        onMoved();
+        moveHandle(which, (which === "from" ? fromPct : toPct) + step);
       } else if (event.key === "ArrowLeft") {
         event.preventDefault();
-        if (which === "from") fromPct = Math.max(0, fromPct - step);
-        else toPct = Math.max(fromPct + 2, toPct - step);
-        onMoved();
+        moveHandle(which, (which === "from" ? fromPct : toPct) - step);
       }
     });
   }

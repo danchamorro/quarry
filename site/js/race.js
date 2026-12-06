@@ -455,6 +455,9 @@ export function initSpeedRace(root, { reducedMotion = false } = {}) {
     speedToggle.textContent = joinSpeed === 10 ? "Speed: 10×" : "Speed: Real";
     if (!reducedMotion || rafId !== null) {
       startRace({ instant: false });
+    } else {
+      const w = WORKLOADS.find((x) => x.id === activeId) || WORKLOADS[0];
+      renderInstant(w);
     }
   });
 
