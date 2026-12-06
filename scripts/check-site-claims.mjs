@@ -26,9 +26,9 @@ for (const [key, entry] of Object.entries(claims.benchmarks)) {
     continue;
   }
   const text = fs.readFileSync(srcPath, "utf8");
-  const needle = String(entry.value);
+  const needle = String(entry.sourcePattern ?? entry.value);
   if (!text.includes(needle)) {
-    console.error(`FAIL [${key}]: value "${needle}" not found in ${entry.source}`);
+    console.error(`FAIL [${key}]: source pattern "${needle}" not found in ${entry.source}`);
     failures += 1;
   } else {
     sourceChecked += 1;

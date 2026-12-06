@@ -142,6 +142,7 @@ export function initSpeedRace(root, { reducedMotion = false } = {}) {
     btn.setAttribute("aria-pressed", w.id === activeId ? "true" : "false");
     btn.textContent = w.label;
     btn.addEventListener("click", () => {
+      hasAutoRun = true;
       activeId = w.id;
       tabsEl.querySelectorAll(".race-seg-btn").forEach((b) => {
         b.setAttribute("aria-pressed", b.dataset.workload === activeId ? "true" : "false");
@@ -153,7 +154,7 @@ export function initSpeedRace(root, { reducedMotion = false } = {}) {
 
   function buildDotRow(count, variant) {
     const track = document.createElement("div");
-    track.className = `dot-track dot-track--${variant}`;
+    track.className = count >= 100 ? `dot-track dot-track--${variant} dot-track--dense` : `dot-track dot-track--${variant}`;
     track.style.setProperty("--dots", String(count));
     const dots = [];
     for (let i = 0; i < count; i += 1) {
@@ -439,15 +440,22 @@ export function initSpeedRace(root, { reducedMotion = false } = {}) {
     }
   }
 
-  runBtn.addEventListener("click", () => startRace({ instant: false }));
+  runBtn.addEventListener("click", () => {
+    hasAutoRun = true;
+    startRace({ instant: false });
+  });
   skipBtn.addEventListener("click", () => {
+    hasAutoRun = true;
     const w = WORKLOADS.find((x) => x.id === activeId) || WORKLOADS[0];
     renderInstant(w);
   });
   speedToggle.addEventListener("click", () => {
+    hasAutoRun = true;
     joinSpeed = joinSpeed === 10 ? 1 : 10;
     speedToggle.textContent = joinSpeed === 10 ? "Speed: 10×" : "Speed: Real";
-    startRace({ instant: false });
+    if (!reducedMotion || rafId !== null) {
+      startRace({ instant: false });
+    }
   });
 
   // Render static final state initially so layout is stable before scroll-in

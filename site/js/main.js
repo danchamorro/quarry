@@ -137,18 +137,51 @@ document.querySelectorAll("[data-copy-target]").forEach((btn) => {
   });
 });
 
-// 6. Install OS tabs
+// 6. Install OS tabs (with hash support so Linux CTA opens the Linux tab directly)
 const installTabs = document.querySelectorAll("[data-install-tab]");
 const installPanels = document.querySelectorAll("[data-install-panel]");
+
+function activateInstallTab(key) {
+  let matched = false;
+  installTabs.forEach((t) => {
+    const active = t.dataset.installTab === key;
+    if (active) matched = true;
+    t.setAttribute("aria-selected", String(active));
+  });
+  if (!matched) return false;
+  installPanels.forEach((p) => {
+    p.hidden = p.dataset.installPanel !== key;
+  });
+  return true;
+}
+
 installTabs.forEach((tab) => {
   tab.addEventListener("click", () => {
-    const key = tab.dataset.installTab;
-    installTabs.forEach((t) => t.setAttribute("aria-selected", String(t === tab)));
-    installPanels.forEach((p) => {
-      p.hidden = p.dataset.installPanel !== key;
-    });
+    activateInstallTab(tab.dataset.installTab);
   });
 });
+
+function syncInstallTabFromHash() {
+  const hash = window.location.hash.replace(/^#/, "").toLowerCase();
+  const map = {
+    "install-macos": "macos",
+    "install-mac": "macos",
+    "install-linux": "omarchy",
+    "install-omarchy": "omarchy",
+    "install-ubuntu": "ubuntu",
+    "install-debian": "ubuntu",
+  };
+  const targetTab = map[hash];
+  if (targetTab && activateInstallTab(targetTab)) {
+    const installSection = document.getElementById("install");
+    if (installSection) installSection.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth" });
+  }
+}
+
+if (installTabs.length > 0) {
+  syncInstallTabFromHash();
+  window.addEventListener("hashchange", syncInstallTabFromHash);
+}
 
 // 8. Dark/Light appearance switcher on /macos/
 document.querySelectorAll("[data-stage]").forEach((stage) => {

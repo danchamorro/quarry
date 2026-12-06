@@ -1187,13 +1187,19 @@ kbd {
 /* Theater <dialog> lightbox */
 .film-dialog {
   width: min(1120px, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
   padding: 0;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-strong);
   background: var(--bg-chrome);
   color: var(--text-primary);
   box-shadow: 0 36px 96px rgb(0 0 0 / 0.78);
-  overflow: hidden;
+  overflow: auto;
+}
+
+.film-dialog[open] {
+  display: flex;
+  flex-direction: column;
 }
 
 .film-dialog::backdrop {
@@ -1203,6 +1209,7 @@ kbd {
 
 .film-dialog-head {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
@@ -1216,12 +1223,17 @@ kbd {
 
 .film-dialog-body {
   background: var(--bg-code);
-  aspect-ratio: 16 / 9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
 }
 
 .film-dialog-body video {
   width: 100%;
-  height: 100%;
+  max-height: calc(100dvh - 5.5rem);
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
   display: block;
 }
 
@@ -1352,6 +1364,18 @@ kbd {
   grid-template-columns: repeat(var(--dots, 60), minmax(0, 1fr));
   gap: 2px;
   align-items: center;
+}
+
+@media (max-width: 560px) {
+  .dot-track {
+    gap: 1px;
+  }
+
+  .dot-track[style*="--dots: 132"],
+  .dot-track--dense {
+    grid-template-columns: repeat(66, minmax(0, 1fr));
+    row-gap: 3px;
+  }
 }
 
 .race-dot {
@@ -2277,7 +2301,15 @@ kbd {
 .ruler-handle::before {
   content: "";
   position: absolute;
-  inset: -8px -14px;
+  inset: -8px -10px;
+}
+
+.ruler-handle[data-d6-handle="from"]::before {
+  inset: -8px 0 -8px -16px;
+}
+
+.ruler-handle[data-d6-handle="to"]::before {
+  inset: -8px -16px -8px 0;
 }
 
 .ruler-scale {

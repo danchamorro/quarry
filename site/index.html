@@ -261,7 +261,7 @@
               >
                 Download .dmg (Apple Silicon)
               </a>
-              <a class="btn btn-secondary" href="#install">Linux .deb / .tar.gz</a>
+              <a class="btn btn-secondary" href="#install-omarchy">Linux .deb / .tar.gz</a>
               <button type="button" class="btn btn-secondary btn-film" data-film-open>
                 <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
                   <path d="M2.5 1.5L10.5 6L2.5 10.5V1.5Z" />
@@ -843,9 +843,10 @@
                 <div class="ruler-trust-group">
                   <span class="trust-badge is-speculative" data-d6-badge>Speculative &middot; splice-save blocked</span>
                   <button type="button" class="btn btn-secondary btn-sm" data-d6-verify>Verify Boundary</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-d6-small aria-pressed="false">0 B &rarr; 12 MiB</button>
                 </div>
               </div>
-              <p class="ruler-exact-bytes" data-d6-bytes>Start offset: 3,958,241,860,206 B (+214 B &rarr; next LF)</p>
+              <p class="ruler-exact-bytes" data-d6-bytes>Start offset: 3,958,241,859,778 B (-214 B &rarr; prev LF; end +96 B &rarr; next LF)</p>
 
               <div class="ruler-track" data-d6-track>
                 <div class="ruler-band" data-d6-band></div>
@@ -976,7 +977,8 @@
           <div class="install-panel" role="tabpanel" data-install-panel="macos">
             <p>
               Apple Silicon (<code>arm64</code>) signed, notarized, and stapled. Install via Homebrew above or download
-              <a href="https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-macos-arm64.dmg">Quarry-v0.2.0-beta.9-macos-arm64.dmg</a>
+              <a href="https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-macos-arm64.dmg">Quarry-v0.2.0-beta.9-macos-arm64.dmg</a>,
+              <a href="https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-macos-arm64.zip">Quarry-v0.2.0-beta.9-macos-arm64.zip</a>,
               and
               <a href="https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/SHA256SUMS-macos-arm64.txt">SHA256SUMS-macos-arm64.txt</a>.
             </p>

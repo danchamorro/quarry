@@ -204,9 +204,10 @@ def main() -> int:
         if not src_file.is_file():
             print(f"error: claim [{key}] references missing source doc {src_rel}", file=sys.stderr)
             return 1
-        if str(entry["value"]) not in src_file.read_text(encoding="utf-8"):
+        source_needle = str(entry.get("sourcePattern", entry["value"]))
+        if source_needle not in src_file.read_text(encoding="utf-8"):
             print(
-                f"error: claim [{key}] value {entry['value']!r} not found in {src_rel}",
+                f"error: claim [{key}] source pattern {source_needle!r} not found in {src_rel}",
                 file=sys.stderr,
             )
             return 1

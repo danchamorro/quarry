@@ -384,10 +384,38 @@ function tokenize(input) {
       let str = "";
       let closed = false;
       while (j < n) {
-        if (input[j] === "\\" && j + 1 < n) {
+        if (input[j] === "\\") {
+          if (j + 1 >= n) {
+            throw new Error("Unterminated escape sequence in quoted string.");
+          }
           const esc = input[j + 1];
-          str += esc === "n" ? "\n" : esc === "r" ? "\r" : esc === "t" ? "\t" : esc;
-          j += 2;
+          if (esc === '"') {
+            str += '"';
+            j += 2;
+          } else if (esc === "\\") {
+            str += "\\";
+            j += 2;
+          } else if (esc === "n") {
+            str += "\n";
+            j += 2;
+          } else if (esc === "r") {
+            str += "\r";
+            j += 2;
+          } else if (esc === "t") {
+            str += "\t";
+            j += 2;
+          } else if (esc === "x") {
+            const hex = input.slice(j + 2, j + 4);
+            if (!/^[0-9A-Fa-f]{2}$/.test(hex)) {
+              throw new Error(`Invalid hex escape "\\x${hex}" in quoted string; expected two hex digits.`);
+            }
+            str += String.fromCharCode(parseInt(hex, 16));
+            j += 4;
+          } else {
+            throw new Error(
+              `Unsupported string escape "\\${esc}"; allowed escapes are \\", \\\\, \\n, \\r, \\t, and \\xHH (use /.../ for raw regex literals).`
+            );
+          }
           continue;
         }
         if (input[j] === '"') {
@@ -403,6 +431,43 @@ function tokenize(input) {
       }
       tokens.push({ type: "string", value: str });
       i = j;
+      continue;
+    }
+    if (ch === "[") {
+      let j = i + 1;
+      let name = "";
+      let closed = false;
+      while (j < n) {
+        if (input[j] === "]") {
+          if (j + 1 < n && input[j + 1] === "]") {
+            name += "]";
+            j += 2;
+            continue;
+          }
+          closed = true;
+          j += 1;
+          break;
+        }
+        name += input[j];
+        j += 1;
+      }
+      if (!closed) {
+        throw new Error("Unterminated bracketed column reference '[...]'.");
+      }
+      if (!name) {
+        throw new Error("Empty bracketed column reference '[]'.");
+      }
+      tokens.push({ type: "ident", value: name });
+      i = j;
+      continue;
+    }
+    if (ch === "#") {
+      const idxMatch = input.slice(i).match(/^#([0-9]+)/);
+      if (!idxMatch) {
+        throw new Error(`Expected 1-based column index after '#' at position ${i + 1} (e.g. #3).`);
+      }
+      tokens.push({ type: "colIndex", value: Number(idxMatch[1]), raw: idxMatch[0] });
+      i += idxMatch[0].length;
       continue;
     }
     if (ch === "/") {
@@ -559,12 +624,20 @@ export function compileQuery(expr, validColumns) {
     if (!tok) {
       throw new Error("Expected a column name.");
     }
-    if (tok.type !== "ident") {
+    let col;
+    if (tok.type === "ident") {
+      col = consume().value;
+      if (!colSet.has(col)) {
+        throw new Error(`Unknown column "${col}". Try: ${validColumns.slice(0, 5).join(", ")}.`);
+      }
+    } else if (tok.type === "colIndex") {
+      const idxTok = consume();
+      if (!Number.isInteger(idxTok.value) || idxTok.value < 1 || idxTok.value > validColumns.length) {
+        throw new Error(`Column index ${idxTok.raw} is out of range (1..${validColumns.length}).`);
+      }
+      col = validColumns[idxTok.value - 1];
+    } else {
       throw new Error(`Expected a column name, got "${tok.value}".`);
-    }
-    const col = consume().value;
-    if (!colSet.has(col)) {
-      throw new Error(`Unknown column "${col}". Try: ${validColumns.slice(0, 5).join(", ")}.`);
     }
     const opTok = consume();
     if (!opTok || opTok.type !== "op") {

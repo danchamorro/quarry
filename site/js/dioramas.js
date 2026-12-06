@@ -50,7 +50,12 @@ export function initHeroReplica(root, { reducedMotion = false } = {}) {
   if (drawer) drawer.inert = true;
 
   function updateInspector({ row, col, rowIndex }) {
-    if (!drawerCode || !row || !col) return;
+    if (!drawerCode) return;
+    if (!row || !col) {
+      drawerTitle.textContent = "No matching rows";
+      drawerCode.textContent = "Clear or relax the query filter to inspect a cell.";
+      return;
+    }
     const val = String(row[col.key] ?? "");
     drawerTitle.textContent = `Row ${rowIndex + 1} · ${col.label}`;
     if (val.startsWith("{") || val.startsWith("[")) {
@@ -95,6 +100,14 @@ export function initHeroReplica(root, { reducedMotion = false } = {}) {
     const filtered = currentRows().filter(predicate);
     grid.setRows(filtered);
     syncStatus(filtered.length);
+    const cols = currentCols();
+    const selRowIdx = grid.state.selectedRow;
+    const selColIdx = Math.max(0, Math.min(grid.state.selectedCol, cols.length - 1));
+    updateInspector({
+      row: filtered[selRowIdx] || null,
+      col: cols[selColIdx] || null,
+      rowIndex: selRowIdx,
+    });
   }
 
   function toggleQuery(force) {
@@ -333,6 +346,12 @@ export function initPinTintDiorama(root) {
   let pinned = 2;
   let tinted = true;
 
+  function renderPinReadout(effective) {
+    pinCountEl.textContent = effective < pinned ? `${effective} (max for width)` : String(effective);
+    decBtn.disabled = pinned <= 0;
+    incBtn.disabled = pinned >= 8 || effective < pinned;
+  }
+
   const grid = createQuarryGrid(gridEl, {
     columns: SHIPMENTS_COLUMNS,
     rows: SHIPMENTS_ROWS.slice(0, 14),
@@ -341,13 +360,14 @@ export function initPinTintDiorama(root) {
     tinted,
     selectedRow: 0,
     selectedCol: 4,
+    onPinChange({ effective }) {
+      renderPinReadout(effective);
+    },
   });
 
   function syncPin() {
-    pinCountEl.textContent = String(pinned);
-    decBtn.disabled = pinned <= 0;
-    incBtn.disabled = pinned >= 8;
     grid.setPinned(pinned);
+    renderPinReadout(grid.getEffectivePinnedCount());
   }
 
   decBtn.addEventListener("click", () => {
@@ -723,6 +743,7 @@ export function initSectionRuler(root) {
   const toHandle = root.querySelector('[data-d6-handle="to"]');
   const badgeEl = root.querySelector("[data-d6-badge]");
   const verifyBtn = root.querySelector("[data-d6-verify]");
+  const smallPresetBtn = root.querySelector("[data-d6-small]");
   const fromReadout = root.querySelector("[data-d6-from]");
   const toReadout = root.querySelector("[data-d6-to]");
   const sizeReadout = root.querySelector("[data-d6-size]");
@@ -731,8 +752,10 @@ export function initSectionRuler(root) {
   const MAX_TIB = 20;
   const TIB_BYTES = 1099511627776; // 2^40
   const SYNC_SCAN_LIMIT_BYTES = 16 * 1024 * 1024; // 16 MiB synchronous checkpoint scan limit
+  const SMALL_PRESET_BYTES = 12 * 1024 * 1024; // 12 MiB slice from byte 0 (within 16 MiB sync scan cap)
   let fromPct = 18;
   let toPct = 34;
+  let exactRangeBytes = null; // When set (e.g. small <=16 MiB preset), overrides coarse slider percentages
   let startSnapBackBytes = 214;
   let endSnapFwdBytes = 96;
   let verified = false;
@@ -740,6 +763,7 @@ export function initSectionRuler(root) {
   let verifyTimer = null;
 
   function formatSize(bytes) {
+    if (bytes === 0) return "0 B";
     if (bytes >= TIB_BYTES) return `${(bytes / TIB_BYTES).toFixed(2)} TiB`;
     const gib = bytes / 1024 ** 3;
     if (gib >= 1) return `${gib.toFixed(1)} GiB`;
@@ -753,10 +777,10 @@ export function initSectionRuler(root) {
     toHandle.style.left = `${toPct}%`;
 
     const maxBytes = MAX_TIB * TIB_BYTES;
-    const rawFromBytes = Math.round((fromPct / 100) * maxBytes);
+    const rawFromBytes = exactRangeBytes ? exactRangeBytes.from : Math.round((fromPct / 100) * maxBytes);
     // Per USER_GUIDE.md: Open Section snaps boundaries OUTWARD (start backward to prev LF, end forward to next LF)
     const snappedFromBytes = Math.max(0, rawFromBytes - startSnapBackBytes);
-    const rawToBytes = Math.round((toPct / 100) * maxBytes);
+    const rawToBytes = exactRangeBytes ? exactRangeBytes.to : Math.round((toPct / 100) * maxBytes);
     const snappedToBytes = Math.min(maxBytes, Math.max(snappedFromBytes + 1024, rawToBytes + endSnapFwdBytes));
     const spanBytes = Math.max(0, snappedToBytes - snappedFromBytes);
 
@@ -777,12 +801,18 @@ export function initSectionRuler(root) {
     const autoVerified = snappedFromBytes === 0 && snappedToBytes <= SYNC_SCAN_LIMIT_BYTES;
     const isVerifiedNow = autoVerified || verified;
 
+    if (smallPresetBtn) {
+      smallPresetBtn.setAttribute("aria-pressed", String(Boolean(exactRangeBytes)));
+    }
+
     if (exactBytesEl) {
       const byteStr = snappedFromBytes.toLocaleString("en-US");
       if (snappedFromBytes === 0) {
-        exactBytesEl.textContent = isVerifiedNow
-          ? `Start offset: 0 B · End snapped +${endSnapFwdBytes} B → next LF (verified through end)`
-          : `Start offset: 0 B · End exceeds 16 MiB sync scan cap — run Verify Boundary`;
+        exactBytesEl.textContent = autoVerified
+          ? `Start offset: 0 B · End ${snappedToBytes.toLocaleString("en-US")} B (<= 16 MiB sync scan — auto-verified)`
+          : isVerifiedNow
+            ? `Start offset: 0 B · End snapped +${endSnapFwdBytes} B → next LF (verified through end)`
+            : `Start offset: 0 B · End exceeds 16 MiB sync scan cap — run Verify Boundary`;
       } else {
         exactBytesEl.textContent = `Start offset: ${byteStr} B (-${startSnapBackBytes} B → prev LF; end +${endSnapFwdBytes} B → next LF)`;
       }
@@ -808,12 +838,35 @@ export function initSectionRuler(root) {
 
   function onMoved() {
     clearTimeout(verifyTimer);
+    exactRangeBytes = null;
     verifying = false;
     verified = false;
     // Realistic outward byte-level newline snap deltas (64..340 bytes)
     startSnapBackBytes = fromPct === 0 ? 0 : 64 + Math.round((fromPct * 7919) % 276);
     endSnapFwdBytes = toPct === 100 ? 0 : 48 + Math.round((toPct * 6271) % 220);
     render();
+  }
+
+  if (smallPresetBtn) {
+    smallPresetBtn.addEventListener("click", () => {
+      clearTimeout(verifyTimer);
+      verifying = false;
+      verified = false;
+      if (exactRangeBytes) {
+        exactRangeBytes = null;
+        fromPct = 18;
+        toPct = 34;
+        startSnapBackBytes = 214;
+        endSnapFwdBytes = 96;
+      } else {
+        fromPct = 0;
+        toPct = 0.05;
+        exactRangeBytes = { from: 0, to: SMALL_PRESET_BYTES };
+        startSnapBackBytes = 0;
+        endSnapFwdBytes = 64;
+      }
+      render();
+    });
   }
 
   if (verifyBtn) {
@@ -829,7 +882,11 @@ export function initSectionRuler(root) {
     });
   }
 
-  function bindHandle(el, which) {
+  function startDrag(which, initialEvent) {
+    const targetEl = which === "from" ? fromHandle : toHandle;
+    initialEvent.preventDefault();
+    targetEl.focus();
+
     const onPointerMove = (event) => {
       const rect = track.getBoundingClientRect();
       const raw = ((event.clientX - rect.left) / rect.width) * 100;
@@ -842,16 +899,29 @@ export function initSectionRuler(root) {
       onMoved();
     };
 
-    const onPointerUp = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
     };
 
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+  }
+
+  function pickHandleForPointer(clientX) {
+    const fromRect = fromHandle.getBoundingClientRect();
+    const toRect = toHandle.getBoundingClientRect();
+    const fromCenter = fromRect.left + fromRect.width / 2;
+    const toCenter = toRect.left + toRect.width / 2;
+    // Prefer From on exact tie or when pointer is at/left of the midpoint between centers
+    return Math.abs(clientX - fromCenter) <= Math.abs(clientX - toCenter) ? "from" : "to";
+  }
+
+  function bindHandle(el, which) {
     el.addEventListener("pointerdown", (event) => {
-      event.preventDefault();
-      el.focus();
-      window.addEventListener("pointermove", onPointerMove);
-      window.addEventListener("pointerup", onPointerUp);
+      startDrag(pickHandleForPointer(event.clientX), event);
     });
 
     el.addEventListener("keydown", (event) => {

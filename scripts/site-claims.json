@@ -8,6 +8,7 @@
   "benchmarks": {
     "weather_size_gib": {
       "value": "9.10",
+      "sourcePattern": "9.10 GiB",
       "unit": "GiB",
       "label": "Weather dataset size",
       "source": "docs/benchmarks/2026-11-21-phase2-engine-benchmarks.md",
@@ -124,6 +125,7 @@
     },
     "open_section_max_tib": {
       "value": "20",
+      "sourcePattern": "20 TiB",
       "unit": "TiB",
       "label": "Open Section verified sparse file",
       "source": "docs/V1_CLAIM_LEDGER.md",

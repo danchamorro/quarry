@@ -171,10 +171,12 @@ export function createQuarryGrid(container, options) {
     selectedCol: options.selectedCol ?? 0,
     dimExcept: null,
     onSelect: options.onSelect || null,
+    onPinChange: options.onPinChange || null,
   };
 
   let dividerEl = null;
   let scrollerEl = null;
+  let lastEffectivePinned = -1;
 
   function getColWidth(col) {
     const base = col.width || 120;
@@ -221,6 +223,15 @@ export function createQuarryGrid(container, options) {
     return offsets[lastIdx] + getColWidth(state.columns[lastIdx]) - 2;
   }
 
+  function notifyEffectivePin(effectivePinned) {
+    if (effectivePinned !== lastEffectivePinned) {
+      lastEffectivePinned = effectivePinned;
+      if (state.onPinChange) {
+        state.onPinChange({ requested: state.pinnedCount, effective: effectivePinned });
+      }
+    }
+  }
+
   function syncPinInPlace() {
     const { offsets } = computeLeftOffsets();
     const effectivePinned = computeEffectivePinnedCount(offsets);
@@ -237,6 +248,7 @@ export function createQuarryGrid(container, options) {
       dividerEl.style.opacity = effectivePinned > 0 ? "1" : "0";
       dividerEl.style.transform = `translateX(${Math.max(0, x)}px)`;
     }
+    notifyEffectivePin(effectivePinned);
   }
 
   function render() {
@@ -265,13 +277,16 @@ export function createQuarryGrid(container, options) {
 
     scrollerEl = document.createElement("div");
     scrollerEl.className = "qgrid-scroller";
+    scrollerEl.setAttribute("role", "presentation");
 
     const inner = document.createElement("div");
     inner.className = "qgrid-inner";
     inner.style.minWidth = `${totalWidth}px`;
-    inner.setAttribute("role", "grid");
-    inner.setAttribute("aria-rowcount", String(state.rows.length + 1));
-    inner.setAttribute("aria-colcount", String(state.columns.length + 1));
+    inner.setAttribute("role", "presentation");
+
+    container.setAttribute("role", "grid");
+    container.setAttribute("aria-rowcount", String(state.rows.length + 1));
+    container.setAttribute("aria-colcount", String(state.columns.length + 1));
 
     // Header row
     const headerRow = document.createElement("div");
@@ -380,6 +395,7 @@ export function createQuarryGrid(container, options) {
       container.removeAttribute("aria-activedescendant");
     }
     if (prevScrollLeft > 0) scrollerEl.scrollLeft = prevScrollLeft;
+    notifyEffectivePin(effectivePinned);
   }
 
   function selectCell(rIdx, cIdx, { notify = true, scrollCol = false } = {}) {
@@ -462,6 +478,10 @@ export function createQuarryGrid(container, options) {
     state,
     render,
     selectCell,
+    getEffectivePinnedCount() {
+      const { offsets } = computeLeftOffsets();
+      return computeEffectivePinnedCount(offsets);
+    },
     setRows(rows) {
       state.rows = rows;
       if (state.selectedRow >= rows.length) state.selectedRow = 0;
