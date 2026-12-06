@@ -27,8 +27,8 @@ Quarry opens, searches, filters, cleans, sorts, deduplicates, joins, splices, an
 | Platform | Get Quarry `v0.2.0-beta.9` |
 |---|---|
 | **macOS** (Apple Silicon) | `brew install --cask danchamorro/quarry/quarry` · or [signed `.dmg`](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-macos-arm64.dmg) |
-| **Ubuntu / Debian** (24.04+) | [`.deb` x86_64](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-x86_64.deb) · [`.deb` arm64](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.deb) |
-| **Omarchy / any Linux** | [`.tar.gz` x86_64](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-x86_64.tar.gz) · [`.tar.gz` arm64](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.tar.gz), then `./install.sh` |
+| **Ubuntu 24.04+ / Debian** (glibc 2.39+) | [`.deb` x86_64](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-x86_64.deb) · [`.deb` arm64](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.deb) |
+| **Omarchy / Linux** (glibc 2.39+) | [`.tar.gz` x86_64](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-x86_64.tar.gz) · [`.tar.gz` arm64](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.tar.gz), then `./install.sh` |
 
 Developer ID signed & notarized on macOS, with SHA-256 checksums and SLSA build provenance on every asset. [Full install & verification steps ↓](#download--install) · [All Releases](https://github.com/danchamorro/quarry/releases)
 
