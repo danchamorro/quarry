@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from html.parser import HTMLParser
 import json
 import os
 import pathlib
@@ -49,6 +50,27 @@ def reject_symlinks_and_escapes(site: pathlib.Path) -> str | None:
                 return f"file escapes site root: {entry.relative_to(site)}"
 
     return None
+
+
+class _SiteHtmlInspector(HTMLParser):
+    """Inspect real HTML elements (ignoring comments) for strict CSP and exact hrefs."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.has_inline_style_attr = False
+        self.has_style_tag = False
+        self.hrefs: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        if tag_l == "style":
+            self.has_style_tag = True
+        for name, value in attrs:
+            name_l = name.lower()
+            if name_l == "style":
+                self.has_inline_style_attr = True
+            elif tag_l == "a" and name_l == "href" and value is not None:
+                self.hrefs.add(value.strip())
 
 
 def main() -> int:
@@ -108,7 +130,6 @@ def main() -> int:
     inline_script_re = re.compile(
         r'<script(?![^>]*\bsrc=)(?![^>]*\btype="application/ld\+json")[^>]*>', re.IGNORECASE
     )
-    inline_style_re = re.compile(r'\sstyle\s*=', re.IGNORECASE)
     local_ref_re = re.compile(r'(?:src|href|poster)="(/[^"#?]*)"')
     srcset_re = re.compile(r'srcset="([^"]+)"')
     tag_ver_re = re.compile(r"v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)")
@@ -133,11 +154,27 @@ def main() -> int:
         if inline_script_re.search(html):
             print(f"error: inline <script> violates strict CSP in site/{page}", file=sys.stderr)
             return 1
-        if inline_style_re.search(html):
+        inspector = _SiteHtmlInspector()
+        inspector.feed(html)
+        inspector.close()
+        if inspector.has_inline_style_attr:
             print(f"error: inline style attribute violates strict CSP in site/{page}", file=sys.stderr)
+            return 1
+        if inspector.has_style_tag:
+            print(f"error: inline <style> tag violates strict CSP in site/{page}", file=sys.stderr)
             return 1
 
         if page != "404.html":
+            for required_url in (
+                "https://www.youtube.com/playlist?list=PLQIXHiwSdctM",
+                "https://github.com/sponsors/danchamorro",
+            ):
+                if required_url not in inspector.hrefs:
+                    print(
+                        f"error: missing exact anchor href {required_url} in site/{page}",
+                        file=sys.stderr,
+                    )
+                    return 1
             blocks = ld_re.findall(html)
             if not blocks:
                 print(f"error: missing JSON-LD in site/{page}", file=sys.stderr)
@@ -169,12 +206,52 @@ def main() -> int:
 
     llms_text = (site / "llms.txt").read_text(encoding="utf-8")
     seen_versions.update(tag_ver_re.findall(llms_text))
+    llms_links = set(re.findall(r"\]\((https://[^)\s]+)\)", llms_text))
+    for required_url in (
+        "https://www.youtube.com/playlist?list=PLQIXHiwSdctM",
+        "https://github.com/sponsors/danchamorro",
+    ):
+        if required_url not in llms_links:
+            print(
+                f"error: missing exact Markdown link {required_url} in site/llms.txt",
+                file=sys.stderr,
+            )
+            return 1
     if len(seen_versions) != 1:
         print(
             f"error: inconsistent or missing release tags across site/: {sorted(seen_versions)}",
             file=sys.stderr,
         )
         return 1
+
+    expected_ver = next(iter(seen_versions))
+    readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+    qd_match = re.search(r"(?ms)^## Quick download\n(.*?)(?:^---|\Z)", readme_text)
+    if not qd_match:
+        print("error: missing '## Quick download' section in README.md", file=sys.stderr)
+        return 1
+    qd_section = qd_match.group(1)
+    if f"Get Quarry `v{expected_ver}`" not in qd_section:
+        print(
+            f"error: README.md quick-download heading does not match site release version v{expected_ver}",
+            file=sys.stderr,
+        )
+        return 1
+    release_base = f"https://github.com/danchamorro/quarry/releases/download/v{expected_ver}"
+    expected_readme_links = (
+        f"[signed `.dmg`]({release_base}/Quarry-v{expected_ver}-macos-arm64.dmg)",
+        f"[`.deb` x86_64]({release_base}/Quarry-v{expected_ver}-linux-x86_64.deb)",
+        f"[`.deb` arm64]({release_base}/Quarry-v{expected_ver}-linux-arm64.deb)",
+        f"[`.tar.gz` x86_64]({release_base}/Quarry-v{expected_ver}-linux-x86_64.tar.gz)",
+        f"[`.tar.gz` arm64]({release_base}/Quarry-v{expected_ver}-linux-arm64.tar.gz)",
+    )
+    for expected_md_link in expected_readme_links:
+        if expected_md_link not in qd_section:
+            print(
+                f"error: README.md quick-download table missing exact link {expected_md_link}",
+                file=sys.stderr,
+            )
+            return 1
 
     robots_text = (site / "robots.txt").read_text(encoding="utf-8")
     if "Sitemap: https://quarrycsv.com/sitemap.xml" not in robots_text:

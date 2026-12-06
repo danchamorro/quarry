@@ -320,6 +320,54 @@ kbd {
   background: var(--accent-hover);
 }
 
+.social-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.icon-link {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  text-decoration: none;
+  transition: color var(--dur-micro) ease, background-color var(--dur-micro) ease;
+}
+
+.icon-link:hover {
+  color: var(--accent-text);
+  background: var(--bg-hover);
+}
+
+.icon-link--sponsor {
+  color: var(--accent-text);
+}
+
+.icon-link--sponsor:hover .icon-heart,
+.breath-support a:hover .icon-heart,
+.footer-sponsor-link:hover .icon-heart {
+  fill: currentColor;
+}
+
+.nav-divider {
+  display: inline-block;
+  inline-size: 1px;
+  block-size: 18px;
+  background: var(--border-subtle);
+  margin-inline: 0.25rem;
+  flex-shrink: 0;
+}
+
+@media (pointer: coarse) {
+  .icon-link {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+}
+
 @media (max-width: 720px) {
   .site-nav {
     gap: 0.85rem;
@@ -1112,6 +1160,38 @@ kbd {
   margin-block-end: 0;
 }
 
+.film-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+}
+
+.film-yt-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-block-size: 40px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-decoration: none;
+  transition: color var(--dur-micro) ease;
+}
+
+.film-yt-link svg {
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+.film-yt-link:hover {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 0.3em;
+  text-decoration-thickness: 1px;
+}
+
 .film-frame {
   position: relative;
   border-radius: var(--radius-lg);
@@ -1817,6 +1897,33 @@ kbd {
 
 .breath-statement span {
   color: var(--accent-text);
+}
+
+.breath-support {
+  margin: 1.5rem auto 0;
+  max-inline-size: 52ch;
+  text-align: center;
+  font-size: 0.95rem;
+  color: var(--text-secondary);
+}
+
+.breath-support a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  text-underline-offset: 0.3em;
+  text-decoration-thickness: 1px;
+}
+
+.breath-support a:hover {
+  color: var(--accent-hover);
+  text-decoration-color: var(--accent);
+}
+
+.breath-support .icon-heart {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-inline-start: 0.22rem;
 }
 
 /* 6. Command Palette (Inverted 5/7) */
@@ -2687,6 +2794,20 @@ li {
   color: var(--text-secondary);
 }
 
+.install-aside {
+  margin: 1.5rem 0 0;
+  font-size: 0.86rem;
+  color: var(--text-tertiary);
+}
+
+.install-aside a {
+  color: var(--text-secondary);
+}
+
+.install-aside a:hover {
+  color: var(--accent-text);
+}
+
 .download-links {
   display: flex;
   flex-wrap: wrap;
@@ -2769,6 +2890,34 @@ li {
   max-inline-size: 34ch;
   color: var(--text-secondary);
   font-size: 0.86rem;
+}
+
+.footer-social {
+  margin-block-start: 1rem;
+  margin-inline-start: -8px;
+}
+
+.footer-social .icon-link {
+  inline-size: 40px;
+  block-size: 40px;
+}
+
+@media (pointer: coarse) {
+  .footer-social .icon-link {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+}
+
+.footer-sponsor-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.footer-sponsor-link .icon-heart {
+  color: var(--accent-text);
+  flex-shrink: 0;
 }
 
 .footer-heading {

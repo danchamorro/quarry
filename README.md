@@ -8,28 +8,41 @@
 
 <p align="center">
   <a href="https://quarrycsv.com"><strong>Website</strong></a> ·
-  <a href="#download--install"><strong>Download</strong></a> ·
-  <a href="https://github.com/danchamorro/quarry/releases">Releases</a> ·
-  <a href="LICENSE-MIT">MIT</a> OR <a href="LICENSE-APACHE">Apache-2.0</a> ·
-  Zero telemetry · Offline by default (optional signed updates) ·
+  <a href="#quick-download"><strong>Download</strong></a> ·
+  <a href="https://www.youtube.com/playlist?list=PLQIXHiwSdctM">Feature demos</a> ·
   <a href="docs/USER_GUIDE.md">User Guide</a> ·
-  <a href="docs/LINUX_AND_OMARCHY.md">Linux &amp; Omarchy</a> ·
   <a href="docs/README.md">Docs</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="https://github.com/danchamorro/quarry/issues">Issues</a> ·
-  <a href="https://github.com/danchamorro/quarry/wiki">Wiki</a> ·
-  <a href="https://github.com/sponsors/danchamorro">Sponsor</a>
+  <a href="https://github.com/sponsors/danchamorro"><strong>♡ Sponsor</strong></a>
+</p>
+
+<p align="center">
+  <sub>Every feature free · <a href="LICENSE-MIT">MIT</a> OR <a href="LICENSE-APACHE">Apache-2.0</a> · Zero telemetry · Offline by default (optional signed updates)</sub>
 </p>
 
 Quarry opens, searches, filters, cleans, sorts, deduplicates, joins, splices, and edits delimited files that are tens of gigabytes—or terabytes via bounded section windows—without loading the entire file into memory. It is written in native Rust with a GPU-rendered [GPUI](docs/adr/0013-adopt-gpui-desktop-frontend.md) frontend, parallel SIMD structural indexing, bounded out-of-core disk spilling, and atomic file-safety guards.
+
+## Quick download
+
+| Platform | Get Quarry `v0.2.0-beta.9` |
+|---|---|
+| **macOS** (Apple Silicon) | `brew install --cask danchamorro/quarry/quarry` · or [signed `.dmg`](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-macos-arm64.dmg) |
+| **Ubuntu / Debian** (24.04+) | [`.deb` x86_64](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-x86_64.deb) · [`.deb` arm64](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.deb) |
+| **Omarchy / any Linux** | [`.tar.gz` x86_64](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-x86_64.tar.gz) · [`.tar.gz` arm64](https://github.com/danchamorro/quarry/releases/download/v0.2.0-beta.9/Quarry-v0.2.0-beta.9-linux-arm64.tar.gz), then `./install.sh` |
+
+Developer ID signed & notarized on macOS, with SHA-256 checksums and SLSA build provenance on every asset. [Full install & verification steps ↓](#download--install) · [All Releases](https://github.com/danchamorro/quarry/releases)
 
 ---
 
 ## Demo
 
-*Quarry running natively on Wayland / Hyprland (Omarchy): opening a 3.4 GiB, 10-million-row CSV instantaneously, jumping straight to row 7.5M (`Ctrl+L`), filtering 10M rows with the Query Bar (`/`), inspecting Pretty JSON (`Ctrl+I`), browsing multi-file workflows in the Command Palette (`Ctrl+K`), and syncing Omarchy system themes live without restarting. Current releases also ship signed and notarized Apple Silicon macOS builds (`.dmg` / `.zip`) and Ubuntu/Debian `.deb` packages alongside universal Linux `.tar.gz` bundles.*
+*Quarry running natively on Wayland / Hyprland (Omarchy): instant 3.4 GiB (10M-row) open, Jump to Row (`Ctrl+L`), Query Bar (`/`), Pretty JSON Inspector (`Ctrl+I`), Command Palette (`Ctrl+K`), and live Omarchy theme sync.*
 
 https://github.com/user-attachments/assets/573d5306-ead1-4f55-ad62-06525038e089
+
+▶ **[Watch all 8 feature demos on YouTube](https://www.youtube.com/playlist?list=PLQIXHiwSdctM)** — Query Bar filtering, Pretty JSON Cell Inspector, live Omarchy theme sync, Command Palette & Focus Mode, visual multi-file Hash-Join, pinned columns, and semantic value tinting.
+
+> Quarry is free and always will be. If it saves you time, [sponsoring on GitHub](https://github.com/sponsors/danchamorro) helps fund ongoing development and Apple Developer notarization—it is completely optional and never unlocks or gates any features.
 
 ---
 
