@@ -13,7 +13,7 @@ GitHub pull requests.
 
 ### Changed
 
-- Replaced the old demo clip in `README.md` with a clickable poster for the new 1:45 product film, which plays on `quarrycsv.com`. The Demo caption now describes what the new film shows. (#PR)
+- Replaced the old demo clip in `README.md` with a clickable poster for the new 1:45 product film, which plays on `quarrycsv.com`. The Demo caption now describes what the new film shows. (#294)
 
 ### Fixed
 
