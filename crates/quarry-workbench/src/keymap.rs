@@ -1852,24 +1852,33 @@ command_palette = "primary-f"
 
     #[test]
     fn keymap_path_requires_absolute_xdg_config_home() {
-        let home = PathBuf::from("/Users/alice");
+        let home = PathBuf::from(if cfg!(windows) {
+            "C:/Users/alice"
+        } else {
+            "/Users/alice"
+        });
+        let config_home = PathBuf::from(if cfg!(windows) {
+            "C:/custom/xdg"
+        } else {
+            "/custom/xdg"
+        });
         let relative = crate::config_paths::ConfigRoots {
             config_home: Some(PathBuf::from("relative/cfg")),
             home: Some(home.clone()),
             appdata: None,
         };
         let absolute = crate::config_paths::ConfigRoots {
-            config_home: Some(PathBuf::from("/custom/xdg")),
-            home: Some(home),
+            config_home: Some(config_home.clone()),
+            home: Some(home.clone()),
             appdata: None,
         };
         assert_eq!(
             crate::config_paths::keymap_file_in(&relative, crate::config_paths::ConfigOs::Unix),
-            Some(PathBuf::from("/Users/alice/.config/quarry/keymap.toml"))
+            Some(home.join(".config").join("quarry").join("keymap.toml"))
         );
         assert_eq!(
             crate::config_paths::keymap_file_in(&absolute, crate::config_paths::ConfigOs::Unix),
-            Some(PathBuf::from("/custom/xdg/quarry/keymap.toml"))
+            Some(config_home.join("quarry").join("keymap.toml"))
         );
     }
 
