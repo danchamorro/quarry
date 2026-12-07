@@ -120,7 +120,7 @@
       "label": "18 GiB join peak RSS",
       "source": "docs/benchmarks/2026-11-22-phase3-out-of-core-benchmarks.md",
       "contextChecks": [
-        { "file": "site/index.html", "pattern": "16.30 MiB peak RSS" }
+        { "file": "site/index.html", "pattern": "1 square = 16.30 MiB" }
       ]
     },
     "open_section_max_tib": {

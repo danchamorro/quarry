@@ -471,25 +471,25 @@
           <!-- 1,131-Square Peak Memory Field -->
           <div class="memory-band">
             <div class="memory-field-wrap">
+              <div class="memory-span" aria-hidden="true"><span>18 GiB of CSV being joined</span></div>
               <div
                 class="memory-field"
                 data-memory-field
                 role="img"
-                aria-label="1,131 squares representing an 18 gigabyte file; 1 amber square at bottom-right represents Quarry's 16.30 mebibyte peak memory during the join."
+                aria-label="A grid of 1,131 squares stands for the 18 GiB of CSV being joined, with each square equal to 16.30 MiB. One gold square in the bottom-right corner is all the memory Quarry used during the join."
               ></div>
-              <div class="memory-leader" aria-hidden="true">
-                <svg viewBox="0 0 120 26" width="120" height="26" fill="none">
-                  <path class="memory-leader-path" d="M 114 2 L 114 14 L 8 14" stroke="#e9c46a" stroke-width="1.5" />
-                </svg>
-                <span class="memory-leader-label">16.30 MiB peak RSS</span>
-              </div>
+              <ul class="memory-key" aria-hidden="true">
+                <li><i class="memory-key-swatch"></i>1 square = 16.30 MiB</li>
+                <li><i class="memory-key-swatch memory-key-swatch--amber"></i>Memory Quarry used</li>
+              </ul>
             </div>
             <div class="memory-copy">
-              <h3>Peak memory while joining 18 GiB: 16.30 MiB. One square out of 1,131.</h3>
+              <h3>Joined 18&nbsp;GiB of CSV using 16.30&nbsp;MiB of memory.</h3>
               <p>
-                Partitioned multi-threaded hash-join keeps RAM bounded while spilling cleanly to scratch storage,
-                finishing the 18 GiB Left Join in <strong>19.40 s</strong> (4.99&times; faster than Quarry&rsquo;s own
-                sort-merge baseline) with 100% SHA-256 parity.
+                The whole grid is the data. The gold square is all the RAM Quarry needed to join it; a partitioned,
+                multi-threaded hash join spills the rest to scratch storage. The 18 GiB Left Join finished in
+                <strong>19.40 s</strong> (4.99&times; faster than Quarry&rsquo;s own sort-merge baseline) with 100%
+                SHA-256 parity.
               </p>
             </div>
           </div>
