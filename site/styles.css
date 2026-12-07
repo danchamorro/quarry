@@ -1582,7 +1582,34 @@ kbd {
 .memory-field-wrap {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+}
+
+/* Bracket above the grid: the whole field is the joined data */
+.memory-span {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-block-end: 0.6rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.memory-span::before,
+.memory-span::after {
+  content: "";
+  flex: 1;
+  height: 0.4rem;
+  border-block-start: 1px solid var(--text-tertiary);
+}
+
+.memory-span::before {
+  border-inline-start: 1px solid var(--text-tertiary);
+}
+
+.memory-span::after {
+  border-inline-end: 1px solid var(--text-tertiary);
 }
 
 .memory-field {
@@ -1613,24 +1640,36 @@ kbd {
   opacity: 1;
 }
 
-.memory-leader {
+/* Key under the grid: what one square and the gold square mean */
+.memory-key {
   display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  margin-block-start: 0.25rem;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.25rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
   font-family: var(--font-mono);
   font-size: 0.75rem;
-  color: var(--accent-text);
+  color: var(--text-secondary);
 }
 
-.memory-leader-path {
-  stroke-dasharray: 140;
-  stroke-dashoffset: 140;
-  transition: stroke-dashoffset 320ms var(--ease-out-expo) 950ms;
+.memory-key li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
 }
 
-.memory-band.is-revealed .memory-leader-path {
-  stroke-dashoffset: 0;
+.memory-key-swatch {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 1px;
+  background: var(--border-subtle);
+  outline: 1px solid var(--border-hairline);
+}
+
+.memory-key-swatch--amber {
+  background: var(--accent);
+  outline: none;
 }
 
 [data-d1-count] {

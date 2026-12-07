@@ -19,6 +19,7 @@ GitHub pull requests.
 
 ### Changed
 
+- Labeled the peak-memory grid on `quarrycsv.com` so it reads without explanation: a bracket marks the whole grid as the 18 GiB of CSV being joined, and a key says each square is 16.30 MiB and the gold square is Quarry's peak memory. The heading now states the result directly. (#290)
 - Replaced the 40-second showcase film on `quarrycsv.com` with a 1:45 film showing ten Quarry features on Omarchy Linux, and updated the film section copy, `VideoObject` structured data, and `llms.txt`. A smaller WebP poster reduces the initial page download. (#289)
 - Added inline-SVG **Star on GitHub** calls to action in the hero and mid-page banner on `quarrycsv.com`, plus install-section links on `/macos/` and `/omarchy/`, without third-party widgets or trackers. (#284)
 - Updated `quarrycsv.com` across `/`, `/macos/`, `/omarchy/`, and `llms.txt` with inline SVG GitHub and YouTube social icons, links to the Quarry feature demos playlist, a mid-page optional GitHub Sponsors callout, and stricter `scripts/validate-site.py` link and CSP checks. (#283)
