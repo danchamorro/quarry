@@ -36,9 +36,13 @@ Developer ID signed & notarized on macOS, with SHA-256 checksums and SLSA build 
 
 ## Demo
 
-*Quarry running natively on Wayland / Hyprland (Omarchy): instant 3.4 GiB (10M-row) open, Jump to Row (`Ctrl+L`), Query Bar (`/`), Pretty JSON Inspector (`Ctrl+I`), Command Palette (`Ctrl+K`), and live Omarchy theme sync.*
+*Real Quarry footage on Omarchy Linux, 1:45 with sound: opening a 7.07 GiB, 72,000,000-row CSV, jumping to row 50,000,000, Query Bar filtering, Pretty JSON inspection, a two-file join, Live Watch, Smart Copy, the CLI, the Command Palette, and Omarchy theme sync, plus the measured index and join results.*
 
-https://github.com/user-attachments/assets/573d5306-ead1-4f55-ad62-06525038e089
+<p align="center">
+  <a href="https://quarrycsv.com/#film">
+    <img src="docs/images/quarry-film-thumbnail.jpg" alt="Watch the 1:45 Quarry product film on quarrycsv.com" width="880">
+  </a>
+</p>
 
 ▶ **[Watch all 8 feature demos on YouTube](https://www.youtube.com/playlist?list=PLQIXHiwSdctM)** — Query Bar filtering, Pretty JSON Cell Inspector, live Omarchy theme sync, Command Palette & Focus Mode, visual multi-file Hash-Join, pinned columns, and semantic value tinting.
 
