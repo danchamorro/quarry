@@ -7,7 +7,7 @@
 //! automatic 300 MB file-size scale-back threshold (`C16`).
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::{ADAPTIVE_MEMORY_BUDGET_BYTES, format_bytes};
@@ -435,21 +435,12 @@ impl WordWrapPreferences {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("Invalid word wrap preference location"))?;
-        std::fs::create_dir_all(parent)?;
         let encoded = format!(
             "word_wrap={}\nauto_disable_bytes={}\n",
             if self.enabled { 1 } else { 0 },
             self.auto_disable_bytes
         );
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        quarry_core::restrict_private_file(file.path(), file.as_file())?;
-        file.write_all(encoded.as_bytes())?;
-        file.flush()?;
-        file.persist(path).map_err(|e| e.error)?;
-        Ok(())
+        crate::private_file::write_private_preferences(path, encoded.as_bytes())
     }
 }
 

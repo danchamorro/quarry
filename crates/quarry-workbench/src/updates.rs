@@ -12,7 +12,7 @@
 
 use std::cmp::Ordering;
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -710,7 +710,7 @@ impl UpdatePreferences {
         }
         let changed = merged.apply_mutation(&mutation);
         if changed {
-            merged.write_atomic(&path, parent)?;
+            merged.write_atomic(&path)?;
         }
         let _ = lock_file.unlock();
 
@@ -723,7 +723,7 @@ impl UpdatePreferences {
         Ok(())
     }
 
-    fn write_atomic(&self, path: &Path, parent: &Path) -> std::io::Result<()> {
+    fn write_atomic(&self, path: &Path) -> std::io::Result<()> {
         let mut encoded = String::new();
         if let Some(auto_check) = self.auto_check {
             encoded.push_str(if auto_check {
@@ -757,12 +757,7 @@ impl UpdatePreferences {
                 "Update preferences exceed the maximum supported size.",
             ));
         }
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        quarry_core::restrict_private_file(file.path(), file.as_file())?;
-        file.write_all(encoded.as_bytes())?;
-        file.flush()?;
-        file.persist(path).map_err(|e| e.error)?;
-        Ok(())
+        crate::private_file::write_private_preferences(path, encoded.as_bytes())
     }
 }
 

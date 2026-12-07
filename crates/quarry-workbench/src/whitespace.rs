@@ -5,7 +5,7 @@
 use quarry_core::{FilterMatch, Row, Session};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, Read, Write},
+    io::{self, Read},
     path::PathBuf,
     sync::{
         Arc,
@@ -446,19 +446,14 @@ impl Preferences {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("Invalid view preference location"))?;
-        std::fs::create_dir_all(parent)?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        file.write_all(if show_all {
-            b"show_all_whitespace=1\n"
-        } else {
-            b"show_all_whitespace=0\n"
-        })?;
-        file.flush()?;
-        file.persist(path).map_err(|e| e.error)?;
-        Ok(())
+        crate::private_file::write_private_preferences(
+            path,
+            if show_all {
+                b"show_all_whitespace=1\n"
+            } else {
+                b"show_all_whitespace=0\n"
+            },
+        )
     }
 }
 
@@ -600,6 +595,33 @@ mod tests {
         let mut blocked = Preferences::load(Some(dir.path().to_path_buf()));
         assert!(blocked.set(true).is_err());
         assert!(blocked.show_all, "view still changes if persistence fails");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn saved_view_preference_is_owner_only_and_refuses_a_symlinked_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("view-preferences");
+        let mut prefs = Preferences::load(Some(path.clone()));
+        prefs.set(true).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "view preferences must be owner-only (0600). Write them with private_file::write_private_preferences"
+        );
+
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let linked = link.join("view-preferences");
+        let mut escaped = Preferences::load(Some(linked));
+        assert!(
+            escaped.set(true).is_err(),
+            "preference writes must use ContainedDir (O_NOFOLLOW) via private_file::write_private_preferences, not a path that follows a symlinked directory"
+        );
+        assert!(!real.join("view-preferences").exists());
     }
 
     #[test]

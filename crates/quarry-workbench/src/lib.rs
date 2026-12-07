@@ -10,6 +10,7 @@ pub mod history;
 pub mod keymap;
 pub mod navigation;
 pub mod palette;
+mod private_file;
 pub mod resource_hud;
 pub mod selection;
 pub mod semantic_tint;

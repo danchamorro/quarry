@@ -2,7 +2,7 @@
 //! pending-key (`gg`) timeout state machine, VoiceOver Quick Nav non-conflict checks,
 //! and atomic Vim preference persistence.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -377,17 +377,8 @@ impl VimMotionPreferences {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("Invalid Vim motions preference location"))?;
-        std::fs::create_dir_all(parent)?;
         let encoded = format!("vim_motions={}\n", if self.enabled { 1 } else { 0 });
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        quarry_core::restrict_private_file(file.path(), file.as_file())?;
-        file.write_all(encoded.as_bytes())?;
-        file.flush()?;
-        file.persist(path).map_err(|e| e.error)?;
-        Ok(())
+        crate::private_file::write_private_preferences(path, encoded.as_bytes())
     }
 }
 

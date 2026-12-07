@@ -444,6 +444,91 @@ impl ContainedDir {
         }
     }
 
+    /// Replaces `file_name` in this pinned directory with `content`.
+    ///
+    /// Creates the temporary file on the directory handle (`O_NOFOLLOW` on Unix, mode `0o600`),
+    /// applies [`crate::storage::restrict_private_file`] before writing, and publishes with
+    /// `rename` so an existing regular file is replaced.
+    pub fn replace_regular_file_atomically(
+        &self,
+        file_name: &str,
+        content: &[u8],
+    ) -> io::Result<()> {
+        use std::io::Write;
+        use std::path::Component;
+
+        let mut comps = Path::new(file_name).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(_)), None) => {}
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "File name must be a single relative path component.",
+                ));
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let tmp_name = format!(".{file_name}.{}.{nanos}.tmp", std::process::id());
+            let tmp_fd = openat(
+                &self.fd,
+                &tmp_name,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::from_raw_mode(0o600),
+            )?;
+            let mut file = File::from(tmp_fd);
+            let tmp_path = self.path.join(&tmp_name);
+            if let Err(err) = crate::storage::restrict_private_file(&tmp_path, &file)
+                .and_then(|_| file.write_all(content))
+                .and_then(|_| file.sync_all())
+            {
+                drop(file);
+                let _ = unlinkat(&self.fd, &tmp_name, AtFlags::empty());
+                return Err(err);
+            }
+            drop(file);
+            if let Err(err) = renameat(&self.fd, &tmp_name, &self.fd, file_name) {
+                let _ = unlinkat(&self.fd, &tmp_name, AtFlags::empty());
+                return Err(io::Error::from(err));
+            }
+            Ok(())
+        }
+
+        #[cfg(not(unix))]
+        {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let tmp_path = self
+                .path
+                .join(format!(".{file_name}.{}.{nanos}.tmp", std::process::id()));
+            let dest = self.path.join(file_name);
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
+            if let Err(err) = crate::storage::restrict_private_file(&tmp_path, &file)
+                .and_then(|_| file.write_all(content))
+                .and_then(|_| file.sync_all())
+            {
+                drop(file);
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(err);
+            }
+            drop(file);
+            if let Err(err) = std::fs::rename(&tmp_path, &dest) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(err);
+            }
+            Ok(())
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -1189,5 +1274,32 @@ mod tests {
         assert!(acquire_macos_install_lock("").is_err());
         assert!(acquire_macos_install_lock("../escape").is_err());
         assert!(acquire_macos_install_lock("a/b").is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn replace_regular_file_is_owner_only_overwrites_and_refuses_symlink_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let parent = ContainedDir::ensure_directory(dir.path()).unwrap();
+        parent
+            .replace_regular_file_atomically("prefs", b"one\n")
+            .unwrap();
+        parent
+            .replace_regular_file_atomically("prefs", b"two\n")
+            .unwrap();
+        let path = dir.path().join("prefs");
+        assert_eq!(std::fs::read(&path).unwrap(), b"two\n");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(ContainedDir::ensure_directory(&link).is_err());
+        assert!(!real.join("prefs").exists());
     }
 }

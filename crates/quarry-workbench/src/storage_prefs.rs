@@ -3,7 +3,7 @@
 
 use crate::format_bytes;
 use quarry_core::{StorageSpace, inspect_storage, validate_scratch_directory};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Adaptive per-job memory budget enforced by the Phase 3 out-of-core engine (300 MB).
@@ -181,16 +181,7 @@ impl StoragePreferences {
             }
             return Ok(());
         };
-        let parent = path
-            .parent()
-            .ok_or_else(|| std::io::Error::other("Invalid storage preference location"))?;
-        std::fs::create_dir_all(parent)?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        quarry_core::restrict_private_file(file.path(), file.as_file())?;
-        file.write_all(encoded.as_bytes())?;
-        file.flush()?;
-        file.persist(path).map_err(|e| e.error)?;
-        Ok(())
+        crate::private_file::write_private_preferences(path, encoded.as_bytes())
     }
 
     /// Updates the in-memory scratch folder preference and persists it atomically.
