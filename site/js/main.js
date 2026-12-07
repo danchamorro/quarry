@@ -202,7 +202,7 @@ document.querySelectorAll("[data-stage]").forEach((stage) => {
   });
 });
 
-// 7. 40-Second Showcase Film: Inline Player + Hero Theater <dialog>
+// 7. Product Film: Inline Player + Hero Theater <dialog>
 const inlineVideo = document.querySelector("[data-inline-film]");
 const inlineOverlay = document.querySelector("[data-inline-film-overlay]");
 const inlinePlayBtn = document.querySelector("[data-inline-film-play]");
