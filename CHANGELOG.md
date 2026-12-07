@@ -9,6 +9,17 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-12-07]
+
+### Changed
+
+- Replaced the old demo clip in `README.md` with a clickable poster for the new 1:45 product film, which plays on `quarrycsv.com`. The Demo caption now describes what the new film shows. (#294)
+- Changed the README link to the YouTube playlist to "Watch all feature demos on YouTube", dropping the fixed count of 8 because more demos are coming. (#295)
+
+### Fixed
+
+- Fixed the `#` row-number gutter staying stuck at its initial preview width after background indexing or deep filtered matches advance past three digits, preventing row numbers above 999 (including 50M+ row jumps) from truncating with an ellipsis. (#293)
+
 ## [2026-12-06]
 
 ### Added
