@@ -509,6 +509,7 @@ impl ContainedDir {
                 .join(format!(".{file_name}.{}.{nanos}.tmp", std::process::id()));
             let dest = self.path.join(file_name);
             let mut file = std::fs::OpenOptions::new()
+                .read(true)
                 .write(true)
                 .create_new(true)
                 .open(&tmp_path)?;
