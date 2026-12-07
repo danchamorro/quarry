@@ -111,6 +111,7 @@ pub struct Grid {
     gutter_mouse_row: Rc<Cell<Option<usize>>>,
     shift_cell_mouse: Rc<Cell<Option<(usize, usize)>>>,
     widths: HashMap<usize, Pixels>,
+    refreshed_columns: Vec<usize>,
     visible_rows: Range<usize>,
     visible_columns: Range<usize>,
     row_scroll_start: Cell<Option<(usize, usize)>>,
@@ -134,6 +135,7 @@ impl Grid {
             gutter_mouse_row: Rc::new(Cell::new(None)),
             shift_cell_mouse: Rc::new(Cell::new(None)),
             widths: HashMap::new(),
+            refreshed_columns: Vec::new(),
             visible_rows: 0..40,
             visible_columns: 0..16,
             row_scroll_start: Cell::new(None),
@@ -194,8 +196,22 @@ impl Grid {
             .unwrap_or_default()
     }
 
+    pub fn refreshed_columns(&self) -> &[usize] {
+        &self.refreshed_columns
+    }
+
+    pub fn set_refreshed_columns(&mut self, shown: Vec<usize>) {
+        self.refreshed_columns = shown;
+    }
+
     pub fn set_widths(&mut self, widths: &[Pixels], cx: &App) {
-        let shown = self.columns(cx);
+        let shown = if !self.refreshed_columns.is_empty()
+            && widths.len() == self.refreshed_columns.len() + 1
+        {
+            self.refreshed_columns.clone()
+        } else {
+            self.columns(cx)
+        };
         for (source, width) in shown.iter().zip(widths.iter().skip(1)) {
             self.widths.insert(*source, *width);
         }
@@ -203,8 +219,8 @@ impl Grid {
     }
 
     /// Snapshots any live data-column widths (for example during an active header resize drag)
-    /// into `self.widths` using the previous visible-column order before a `TableState::refresh`,
-    /// leaving `wrap_cache` intact when no data-column width actually changed.
+    /// into `self.widths` using the column order currently represented by `TableState` before a
+    /// `TableState::refresh`, leaving `wrap_cache` intact when no data-column width changed.
     pub fn sync_live_widths_for_columns(&mut self, shown: &[usize], widths: &[Pixels]) {
         let mut changed = false;
         for (source, &width) in shown.iter().zip(widths.iter().skip(1)) {
@@ -221,6 +237,7 @@ impl Grid {
 
     pub fn reset_widths(&mut self) {
         self.widths.clear();
+        self.refreshed_columns.clear();
         self.wrap_cache.clear();
         self.semantic_cache.clear();
     }

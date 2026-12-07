@@ -10784,6 +10784,108 @@ fn row_gutter_width_grows_automatically_as_indexing_and_filtered_rows_advance(
             gutter_body_w.is_some_and(|w| (w - f32::from(expected_8)).abs() < 1.0),
             "rendered body gutter cell for Row 50000001 must have width ~{expected_8:?}, got {gutter_body_w:?}"
         );
+
+        // 5. Reordering columns with distinct widths via PanelEvent::Columns (which refreshes
+        //    the table before sync_from_controller runs) must keep each source column's own width
+        //    without swapping, including when revealing a previously hidden column ahead of others.
+        let col0_w = px(230.0);
+        let col1_w = px(95.0);
+        let col2_w = px(175.0);
+        table.update(cx, |t, cx| {
+            t.delegate_mut()
+                .set_widths(&[expected_8, col0_w, col1_w, col2_w], cx);
+            super::refresh_grid_table(t, false, cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(table.read(cx).col_width(1), Some(col0_w));
+        assert_eq!(table.read(cx).col_width(2), Some(col1_w));
+        assert_eq!(table.read(cx).col_width(3), Some(col2_w));
+
+        let panels = view.read(cx).panels.clone();
+        // Pure reorder [0, 1, 2] -> [1, 0, 2] (same column count): must not swap widths.
+        panels.update(cx, |_, cx| {
+            cx.emit(super::panels::PanelEvent::Columns {
+                order: vec![1, 0, 2],
+                shown: vec![true, true, true],
+            });
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let col0_w = px(230.0);
+    let col1_w = px(95.0);
+    let col2_w = px(175.0);
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| q.sync_from_controller(window, cx));
+        window.render_frame(cx);
+        let table = view.read(cx).table.clone();
+        assert_eq!(
+            table.read(cx).col_width(1),
+            Some(col1_w),
+            "reordered source col 1 must keep its 95 px width (not swap with col 0)"
+        );
+        assert_eq!(
+            table.read(cx).col_width(2),
+            Some(col0_w),
+            "reordered source col 0 must keep its 230 px width (not swap with col 1)"
+        );
+        assert_eq!(
+            table.read(cx).col_width(3),
+            Some(col2_w),
+            "source col 2 must keep its 175 px width"
+        );
+
+        // Hide source col 0, then reveal it ahead of [1, 2]: every column must retain its width.
+        let panels = view.read(cx).panels.clone();
+        panels.update(cx, |_, cx| {
+            cx.emit(super::panels::PanelEvent::Columns {
+                order: vec![1, 0, 2],
+                shown: vec![false, true, true],
+            });
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| q.sync_from_controller(window, cx));
+        window.render_frame(cx);
+        let table = view.read(cx).table.clone();
+        assert_eq!(table.read(cx).col_width(1), Some(col1_w));
+        assert_eq!(table.read(cx).col_width(2), Some(col2_w));
+
+        let panels = view.read(cx).panels.clone();
+        panels.update(cx, |_, cx| {
+            cx.emit(super::panels::PanelEvent::Columns {
+                order: vec![0, 1, 2],
+                shown: vec![true, true, true],
+            });
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| q.sync_from_controller(window, cx));
+        window.render_frame(cx);
+        let table = view.read(cx).table.clone();
+        assert_eq!(
+            table.read(cx).col_width(1),
+            Some(col0_w),
+            "revealed source col 0 must keep its 230 px width"
+        );
+        assert_eq!(
+            table.read(cx).col_width(2),
+            Some(col1_w),
+            "source col 1 must still have its 95 px width after revealing col 0 ahead of it"
+        );
+        assert_eq!(
+            table.read(cx).col_width(3),
+            Some(col2_w),
+            "source col 2 must still have its 175 px width"
+        );
     })
     .unwrap();
 }

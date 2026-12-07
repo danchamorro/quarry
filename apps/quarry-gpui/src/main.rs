@@ -261,6 +261,34 @@ struct CellEditStatus {
     error: Option<String>,
 }
 
+/// Refreshes `TableState` columns while keeping `Grid::refreshed_columns` synchronized with the
+/// exact source-column order currently represented by `table.col_groups[1..]`. When
+/// `preserve_live_widths` is true, any live uncommitted widths (such as an active resize drag)
+/// are snapshotted against that exact prior table order before rebuilding `col_groups`.
+fn refresh_grid_table(
+    table: &mut TableState<Grid>,
+    preserve_live_widths: bool,
+    cx: &mut Context<TableState<Grid>>,
+) {
+    if preserve_live_widths {
+        let prev_shown = table.delegate().refreshed_columns().to_vec();
+        let prev_col_count = prev_shown.len() + 1;
+        if !prev_shown.is_empty() && table.col_width(prev_col_count).is_none() {
+            let live_widths: Vec<Pixels> = (0..prev_col_count)
+                .filter_map(|ix| table.col_width(ix))
+                .collect();
+            if live_widths.len() == prev_col_count {
+                table
+                    .delegate_mut()
+                    .sync_live_widths_for_columns(&prev_shown, &live_widths);
+            }
+        }
+    }
+    table.refresh(cx);
+    let current_shown = table.delegate().columns(cx);
+    table.delegate_mut().set_refreshed_columns(current_shown);
+}
+
 impl QuarryWindow {
     fn new(
         window_id: WindowId,
@@ -647,7 +675,7 @@ impl QuarryWindow {
                             );
                         });
                         this.table.update(cx, |table, cx| {
-                            table.refresh(cx);
+                            refresh_grid_table(table, true, cx);
                             cx.notify();
                         });
                     }
@@ -656,7 +684,7 @@ impl QuarryWindow {
                             controller.reset_active_columns(this.window_id, cx);
                         });
                         this.table.update(cx, |table, cx| {
-                            table.refresh(cx);
+                            refresh_grid_table(table, true, cx);
                             cx.notify();
                         });
                     }
@@ -668,7 +696,7 @@ impl QuarryWindow {
                     }
                     PanelEvent::AutoFit => this.table.update(cx, |table, cx| {
                         table.delegate_mut().auto_fit(cx);
-                        table.refresh(cx);
+                        refresh_grid_table(table, false, cx);
                         cx.notify();
                     }),
                     PanelEvent::Filter(query) => {
@@ -724,7 +752,7 @@ impl QuarryWindow {
                         } else {
                             this.table.update(cx, |table, cx| {
                                 table.delegate_mut().reset_widths();
-                                table.refresh(cx);
+                                refresh_grid_table(table, false, cx);
                                 table.scroll_to_row(0, cx);
                                 table.scroll_to_col(0, cx);
                                 cx.notify();
@@ -992,14 +1020,9 @@ impl QuarryWindow {
             let wrap_active = info.word_wrap.is_active();
             let wrap_changed = !doc_changed && self.last_word_wrap_active != wrap_active;
             if schema_changed {
-                let prev_shown_columns = (!doc_changed).then(|| {
-                    std::mem::replace(&mut self.last_shown_columns, info.shown_columns.clone())
-                });
-                if doc_changed {
-                    self.last_shown_columns = info.shown_columns.clone();
-                }
                 self.last_synced_doc = Some(doc_key);
                 self.last_headers = info.headers.clone();
+                self.last_shown_columns = info.shown_columns.clone();
                 self.last_pinned_columns = info.pinned_columns.clone();
                 self.last_row_gutter_anchor = row_gutter_anchor;
                 self.last_word_wrap_active = wrap_active;
@@ -1034,21 +1057,11 @@ impl QuarryWindow {
                             table.delegate_mut().reset_widths();
                             table.scroll_to_row(0, cx);
                             table.scroll_to_col(0, cx);
-                        } else if let Some(prev_shown) = prev_shown_columns.as_deref() {
-                            let prev_col_count = prev_shown.len() + 1;
-                            let live_widths: Vec<Pixels> = (0..prev_col_count)
-                                .filter_map(|ix| table.col_width(ix))
-                                .collect();
-                            if live_widths.len() == prev_col_count {
-                                table
-                                    .delegate_mut()
-                                    .sync_live_widths_for_columns(prev_shown, &live_widths);
-                            }
                         }
                         if wrap_changed {
                             table.delegate_mut().clear_wrap_cache();
                         }
-                        table.refresh(cx);
+                        refresh_grid_table(table, !doc_changed, cx);
                         if let Some(top_row) = top_row {
                             table.scroll_to_row(top_row, cx);
                         }
@@ -1211,7 +1224,7 @@ impl QuarryWindow {
                     let tail_row = info.available_rows.saturating_sub(1) as usize;
                     let follow = info.live_watch.tail_follow;
                     self.table.update(cx, |table, cx| {
-                        table.refresh(cx);
+                        refresh_grid_table(table, true, cx);
                         if follow && info.available_rows > 0 {
                             table.scroll_to_row(tail_row, cx);
                         }
@@ -1255,7 +1268,7 @@ impl QuarryWindow {
                     this.table.update(cx, |table, cx| {
                         table.delegate_mut().reset_widths();
                         table.clear_selection(cx);
-                        table.refresh(cx);
+                        refresh_grid_table(table, false, cx);
                         cx.notify();
                     });
                 });
@@ -3028,7 +3041,7 @@ impl QuarryWindow {
             });
         self.with_suppressed_table_selection(cx, |this, cx| {
             this.table.update(cx, |table, cx| {
-                table.refresh(cx);
+                refresh_grid_table(table, true, cx);
                 if let Some((row, col)) = target_pos {
                     table.set_selected_cell(row, col, cx);
                 } else {
@@ -3703,7 +3716,7 @@ impl QuarryWindow {
             Ok((table_col, was_hidden, col_name)) => {
                 if was_hidden {
                     self.table.update(cx, |table, cx| {
-                        table.refresh(cx);
+                        refresh_grid_table(table, true, cx);
                         cx.notify();
                     });
                 }
