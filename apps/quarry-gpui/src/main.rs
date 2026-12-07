@@ -972,12 +972,15 @@ impl QuarryWindow {
                 .section
                 .as_deref()
                 .and_then(|s| s.first_global_data_row);
+            let gutter_width = px(self.table.read(cx).delegate().gutter_width_px(cx));
+            let gutter_width_changed = self.table.read(cx).col_width(0) != Some(gutter_width);
             let columns_layout_changed = doc_changed
                 || self.last_shown_columns != info.shown_columns
                 || self.last_pinned_columns != info.pinned_columns;
             let schema_changed = columns_layout_changed
                 || self.last_headers != info.headers
-                || self.last_row_gutter_anchor != row_gutter_anchor;
+                || self.last_row_gutter_anchor != row_gutter_anchor
+                || gutter_width_changed;
             window.set_window_title(&window_chrome::format_window_title(
                 Some(&info.filename),
                 info.dirty,
@@ -986,13 +989,20 @@ impl QuarryWindow {
                 .update(cx, |panels, cx| panels.sync_document(&info, window, cx));
             self.query_bar
                 .update(cx, |bar, cx| bar.sync_document(&info, window, cx));
+            let wrap_active = info.word_wrap.is_active();
+            let wrap_changed = !doc_changed && self.last_word_wrap_active != wrap_active;
             if schema_changed {
+                let prev_shown_columns = (!doc_changed).then(|| {
+                    std::mem::replace(&mut self.last_shown_columns, info.shown_columns.clone())
+                });
+                if doc_changed {
+                    self.last_shown_columns = info.shown_columns.clone();
+                }
                 self.last_synced_doc = Some(doc_key);
                 self.last_headers = info.headers.clone();
-                self.last_shown_columns = info.shown_columns.clone();
                 self.last_pinned_columns = info.pinned_columns.clone();
                 self.last_row_gutter_anchor = row_gutter_anchor;
-                self.last_word_wrap_active = info.word_wrap.is_active();
+                self.last_word_wrap_active = wrap_active;
                 if doc_changed {
                     self.pending_display_cursor = None;
                     self.cancel_vim_pending(cx);
@@ -1019,12 +1029,29 @@ impl QuarryWindow {
                     .flatten();
                 self.with_suppressed_table_selection(cx, |this, cx| {
                     this.table.update(cx, |table, cx| {
+                        let top_row = wrap_changed.then(|| table.delegate().visible_rows().start);
                         if doc_changed {
                             table.delegate_mut().reset_widths();
                             table.scroll_to_row(0, cx);
                             table.scroll_to_col(0, cx);
+                        } else if let Some(prev_shown) = prev_shown_columns.as_deref() {
+                            let prev_col_count = prev_shown.len() + 1;
+                            let live_widths: Vec<Pixels> = (0..prev_col_count)
+                                .filter_map(|ix| table.col_width(ix))
+                                .collect();
+                            if live_widths.len() == prev_col_count {
+                                table
+                                    .delegate_mut()
+                                    .sync_live_widths_for_columns(prev_shown, &live_widths);
+                            }
+                        }
+                        if wrap_changed {
+                            table.delegate_mut().clear_wrap_cache();
                         }
                         table.refresh(cx);
+                        if let Some(top_row) = top_row {
+                            table.scroll_to_row(top_row, cx);
+                        }
                         if columns_layout_changed {
                             if let Some((row, col)) = incoming_pos {
                                 table.set_selected_cell(row, col, cx);
@@ -1050,19 +1077,16 @@ impl QuarryWindow {
                         state.set_value((start_row + 1).to_string(), window, cx);
                     });
                 }
+            } else if wrap_changed {
+                self.last_word_wrap_active = wrap_active;
+                let top_row = self.table.read(cx).delegate().visible_rows().start;
+                self.table.update(cx, |table, cx| {
+                    table.delegate_mut().clear_wrap_cache();
+                    table.scroll_to_row(top_row, cx);
+                    cx.notify();
+                });
             } else {
-                let wrap_active = info.word_wrap.is_active();
-                if self.last_word_wrap_active != wrap_active {
-                    self.last_word_wrap_active = wrap_active;
-                    let top_row = self.table.read(cx).delegate().visible_rows().start;
-                    self.table.update(cx, |table, cx| {
-                        table.delegate_mut().clear_wrap_cache();
-                        table.scroll_to_row(top_row, cx);
-                        cx.notify();
-                    });
-                } else {
-                    self.table.update(cx, |_, cx| cx.notify());
-                }
+                self.table.update(cx, |_, cx| cx.notify());
             }
             if let Some(pending) = self.pending_display_cursor {
                 let current_view_rev = self
@@ -7643,7 +7667,10 @@ impl QuarryWindow {
         }
         let table = self.table.read(cx);
         let delegate = table.delegate();
-        let gutter_w = delegate.gutter_width_px(cx);
+        let gutter_w = table
+            .col_width(0)
+            .map(f32::from)
+            .unwrap_or_else(|| delegate.gutter_width_px(cx));
         let offset_x = table.horizontal_scroll_handle.offset().x;
         let viewport_w = table.horizontal_scroll_handle.bounds().size.width;
         let pinned_count = info.pinned_columns.len();

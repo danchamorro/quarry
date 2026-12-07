@@ -10533,3 +10533,257 @@ fn zstd_compressed_lifecycle_checksum_notice_and_storage_preference(cx: &mut Tes
         );
     });
 }
+
+#[gpui_kit::test]
+fn row_gutter_width_grows_automatically_as_indexing_and_filtered_rows_advance(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fifteen_thousand.csv");
+    {
+        use std::io::Write as _;
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        writeln!(f, "id,code").unwrap();
+        for i in 1..=15_000u32 {
+            writeln!(f, "{i},SHP").unwrap();
+        }
+        f.flush().unwrap();
+    }
+
+    let controller = init_test_app(cx);
+    let (handle, view) = open_test_window(cx, &controller);
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![path.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.available_rows == 15_000)
+    });
+
+    // 1. After background indexing finishes 15,000 rows (5 digits -> 75.5 px), DataTable col 0
+    //    must have refreshed automatically from the 58.0 px preview width without switching tabs.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let table = view.read(cx).table.clone();
+        let expected_5 = px(5.0 * 9.5 + 28.0);
+        assert_eq!(
+            px(table.read(cx).delegate().gutter_width_px(cx)),
+            expected_5,
+            "delegate gutter width for 15,000 rows (5 digits)"
+        );
+        assert_eq!(
+            table.read(cx).col_width(0),
+            Some(expected_5),
+            "DataTable column 0 width must refresh automatically once indexing grows past 3 digits"
+        );
+        let header_w = f32::from(window.find(("col-header", 0usize)).bounds().size.width);
+        assert!(
+            (header_w - f32::from(expected_5)).abs() < 1.0,
+            "rendered gutter header width ({header_w}) must match expected {expected_5:?}"
+        );
+
+        // 2. Drive a real header resize drag on column 1 (without releasing the mouse button),
+        //    so DataTable holds a live uncommitted drag width while delegate.widths still has
+        //    the original 124 px. Select a cell, then advance indexing past 72M rows AND discover
+        //    a new trailing column in the same update: gutter must widen to 104 px while preserving
+        //    the in-progress drag width both immediately after refresh and after mouse-up.
+        table.update(cx, |t, cx| {
+            t.set_selected_cell(3, 1, cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let col1_header = window.find(("col-header", 1usize)).bounds();
+        let drag_start = point(col1_header.right() - px(2.0), col1_header.center().y);
+        let drag_activate = point(drag_start.x + px(10.0), drag_start.y);
+        let drag_target = point(drag_start.x + px(80.0), drag_start.y);
+        window.dispatch_event(
+            MouseDownEvent {
+                position: drag_start,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: drag_activate,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: drag_target,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+
+        let dragged_col_1 = table.read(cx).col_width(1).expect("column 1 live width");
+        assert!(
+            f32::from(dragged_col_1) > 190.0,
+            "live header drag must widen column 1 in DataTable before mouse-up (got {dragged_col_1:?})"
+        );
+        assert_eq!(
+            table.read(cx).delegate().width_for_source_col(0),
+            124.0,
+            "delegate width must still be uncommitted before mouse-up"
+        );
+
+        controller.update(cx, |c, cx| {
+            let doc = c.active_document_mut(win_id).expect("active document");
+            doc.index = None;
+            doc.progress.rows_scanned = 72_000_001; // 1 header + 72,000,000 data rows
+            doc.ensure_column_count(3); // simultaneous column discovery during indexing
+            cx.notify();
+        });
+        view.update(cx, |q, cx| q.sync_from_controller(window, cx));
+        window.render_frame(cx);
+
+        let expected_8 = px(8.0 * 9.5 + 28.0);
+        assert_eq!(
+            table.read(cx).col_width(0),
+            Some(expected_8),
+            "DataTable column 0 width must widen to 104 px for 72M rows (8 digits)"
+        );
+        assert_eq!(
+            table.read(cx).col_width(1),
+            Some(dragged_col_1),
+            "gutter + column-discovery refresh must preserve an in-progress column resize drag"
+        );
+
+        // Release the mouse button without moving further: the dragged width must stay committed.
+        window.dispatch_event(
+            MouseUpEvent {
+                position: drag_target,
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            table.read(cx).col_width(1),
+            Some(dragged_col_1),
+            "releasing the resize drag after a background gutter refresh must keep the dragged width"
+        );
+        assert!(
+            (table.read(cx).delegate().width_for_source_col(0) - f32::from(dragged_col_1)).abs()
+                < 0.5,
+            "committed delegate width must match the dragged width after mouse-up"
+        );
+        let header_w = f32::from(window.find(("col-header", 0usize)).bounds().size.width);
+        assert!(
+            (header_w - f32::from(expected_8)).abs() < 1.0,
+            "rendered gutter header width ({header_w}) must match expected {expected_8:?}"
+        );
+
+        // 3. Run a real filter matching row 15,000, then simulate structural indexing lagging behind
+        //    at 500 rows: the filtered view must keep the gutter wide enough for row 15,000 (5 digits),
+        //    and expose the full rendered body row label.
+        controller
+            .update(cx, |c, cx| {
+                c.start_filter_active(
+                    win_id,
+                    quarry_core::FilterQuery::single(
+                        0,
+                        quarry_core::FilterOperator::Equals,
+                        b"15000".to_vec(),
+                    ),
+                    cx,
+                )
+            })
+            .expect("start filter");
+    })
+    .unwrap();
+
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| {
+            s.filter_active && s.filter_done && !s.filter_running && s.available_rows == 1
+        })
+    });
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        controller.update(cx, |c, cx| {
+            let doc = c.active_document_mut(win_id).expect("active document");
+            doc.index = None;
+            doc.progress.rows_scanned = 501;
+            cx.notify();
+        });
+        view.update(cx, |q, cx| q.sync_from_controller(window, cx));
+        window.render_frame(cx);
+        let table = view.read(cx).table.clone();
+        let expected_5 = px(5.0 * 9.5 + 28.0);
+        assert_eq!(
+            table.read(cx).col_width(0),
+            Some(expected_5),
+            "filtered view with a deep row match (15,000) must keep the gutter wide enough even when available_data_rows() is smaller"
+        );
+        assert_eq!(
+            table.read(cx).delegate().cell_label(0, 0, cx).as_deref(),
+            Some("Row 15000"),
+            "rendered body gutter cell must expose the full 5-digit row label"
+        );
+
+        // 4. Verify an 8-digit body row label (50,000,001) renders inside a 104 px gutter body cell.
+        controller.update(cx, |c, cx| {
+            let doc = c.active_document_mut(win_id).expect("active document");
+            if let Some(first) = doc.filtered_rows.first_mut() {
+                let mut deep = (**first).clone();
+                deep.row = 50_000_001;
+                *first = std::sync::Arc::new(deep);
+            }
+            cx.notify();
+        });
+        view.update(cx, |q, cx| q.sync_from_controller(window, cx));
+        window.render_frame(cx);
+        let expected_8 = px(8.0 * 9.5 + 28.0);
+        assert_eq!(
+            table.read(cx).col_width(0),
+            Some(expected_8),
+            "8-digit filtered body match must widen column 0 to 104 px"
+        );
+        assert_eq!(
+            table.read(cx).delegate().cell_label(0, 0, cx).as_deref(),
+            Some("Row 50000001"),
+            "rendered body gutter cell must expose the full 8-digit row label"
+        );
+        let gutter_body_w = snapshots(window)
+            .iter()
+            .find(|el| el.label() == Some("Row 50000001"))
+            .map(|el| f32::from(el.bounds().size.width));
+        assert!(
+            gutter_body_w.is_some_and(|w| (w - f32::from(expected_8)).abs() < 1.0),
+            "rendered body gutter cell for Row 50000001 must have width ~{expected_8:?}, got {gutter_body_w:?}"
+        );
+    })
+    .unwrap();
+}
