@@ -44,7 +44,7 @@ Developer ID signed & notarized on macOS, with SHA-256 checksums and SLSA build 
   </a>
 </p>
 
-▶ **[Watch all 8 feature demos on YouTube](https://www.youtube.com/playlist?list=PLQIXHiwSdctM)** — Query Bar filtering, Pretty JSON Cell Inspector, live Omarchy theme sync, Command Palette & Focus Mode, visual multi-file Hash-Join, pinned columns, and semantic value tinting.
+▶ **[Watch all feature demos on YouTube](https://www.youtube.com/playlist?list=PLQIXHiwSdctM)** — including Query Bar filtering, Pretty JSON Cell Inspector, live Omarchy theme sync, Command Palette & Focus Mode, visual multi-file Hash-Join, pinned columns, and semantic value tinting.
 
 > Quarry is free and always will be. If it saves you time, [sponsoring on GitHub](https://github.com/sponsors/danchamorro) helps fund ongoing development and Apple Developer notarization—it is completely optional and never unlocks or gates any features.
 
