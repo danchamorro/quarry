@@ -9,6 +9,12 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-12-07]
+
+### Fixed
+
+- Fixed the `#` row-number gutter staying stuck at its initial preview width after background indexing or deep filtered matches advance past three digits, preventing row numbers above 999 (including 50M+ row jumps) from truncating with an ellipsis. (#293)
+
 ## [2026-12-06]
 
 ### Added
