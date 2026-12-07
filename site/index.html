@@ -139,14 +139,14 @@
           {
             "@type": "VideoObject",
             "@id": "https://quarrycsv.com/#showcase-video",
-            "name": "Quarry CSV — From Raw Bytes to Grid in 40 Seconds",
-            "description": "40-second showcase of Quarry, the free open-source Rust + GPUI CSV and TSV editor for Mac (Apple Silicon) and Omarchy / Linux Wayland, highlighting 0.311 s indexing on 9.10 GiB (132M rows), Query Bar filtering, pinned columns with semantic value tinting, Pretty JSON inspection, and 16.30 MiB peak RSS out-of-core joins.",
+            "name": "Quarry: Open and Query a 7 GB, 72-Million-Row CSV",
+            "description": "Product film of Quarry, the free open-source Rust + GPUI CSV and TSV editor for Mac (Apple Silicon) and Omarchy / Linux Wayland: opening a 7.07 GiB, 72,000,000-row CSV, jumping to row 50,000,000, Query Bar filtering, Pretty JSON inspection, joining two files, Live Watch, Smart Copy, the CLI, the Command Palette, and Omarchy theme sync, plus measured results: 9.10 GiB indexed in 0.311 s and an 18 GiB out-of-core left join at 16.30 MiB peak memory.",
             "thumbnailUrl": [
-              "https://quarrycsv.com/media/quarry-showcase-poster.jpg"
+              "https://quarrycsv.com/media/quarry-film-poster.webp"
             ],
-            "contentUrl": "https://quarrycsv.com/media/quarry-showcase-1080p.mp4",
+            "contentUrl": "https://quarrycsv.com/media/quarry-film-1080p.mp4",
             "uploadDate": "2026-12-06T00:00:00-05:00",
-            "duration": "PT40S",
+            "duration": "PT1M45S",
             "isFamilyFriendly": true,
             "publisher": {
               "@type": "Person",
@@ -294,7 +294,7 @@
                 <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
                   <path d="M2.5 1.5L10.5 6L2.5 10.5V1.5Z" />
                 </svg>
-                <span>Watch 40s film</span>
+                <span>Watch 1:45 film</span>
               </button>
               <a class="hero-github-link" href="https://github.com/danchamorro/quarry">
                 <svg class="icon-star" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 2.5 14.9 8.4 21.4 9.3 16.7 13.9 17.8 20.4 12 17.3 6.2 20.4 7.3 13.9 2.6 9.3 9.1 8.4 12 2.5Z" /></svg>
@@ -381,15 +381,15 @@
         </div>
       </section>
 
-      <!-- 1.5. 40-Second Showcase Film (Inline Player, Desktop & Mobile) -->
+      <!-- 1.5. Product Film (Inline Player, Desktop & Mobile) -->
       <section class="section section--film" id="film">
         <div class="container">
           <div class="film-head">
             <div class="section-head">
-              <h2>From raw bytes to grid in 40 seconds.</h2>
+              <h2>Open and query 72 million rows.</h2>
               <p>
-                Real Omarchy Wayland captures, a real-time 0.311 s index clock, and an 18 GiB Left Join at 16.30 MiB
-                peak RAM&mdash;with sound.
+                Real Quarry footage on Omarchy Linux: a 7 GB CSV, a two-file join, ten features in all, and the measured
+                index and join results&mdash;with sound.
               </p>
             </div>
             <div class="film-actions">
@@ -408,17 +408,16 @@
               data-inline-film
               playsinline
               preload="none"
-              poster="/media/quarry-showcase-poster.jpg"
-              aria-label="Quarry 40-second showcase film: from raw bytes to grid"
+              poster="/media/quarry-film-poster.webp"
+              aria-label="Quarry product film, 1 minute 45 seconds"
             >
-              <source src="/media/quarry-showcase-1080p.mp4" type="video/mp4" />
+              <source src="/media/quarry-film-1080p.mp4" type="video/mp4" />
             </video>
             <div class="film-poster-overlay" data-inline-film-overlay>
               <button
                 type="button"
                 class="film-play-btn"
                 data-inline-film-play
-                aria-label="Play 40-second Quarry showcase film"
               >
                 <span class="film-play-icon" aria-hidden="true">
                   <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
@@ -426,7 +425,7 @@
                   </svg>
                 </span>
                 <span class="film-play-copy">
-                  <strong>Play 40s showcase</strong>
+                  <strong>Play the 1:45 film</strong>
                   <span>1080p &middot; Sound on</span>
                 </span>
               </button>
@@ -1229,9 +1228,9 @@ awk -v file="$DEB" 'substr($0, 67) == file' "SHA256SUMS-linux-${ARCH}.txt" | sha
       </div>
     </footer>
 
-    <dialog class="film-dialog" data-film-dialog aria-label="Quarry 40-second showcase film">
+    <dialog class="film-dialog" data-film-dialog aria-label="Quarry product film">
       <div class="film-dialog-head">
-        <span>Quarry &middot; 40-second showcase</span>
+        <span>Quarry &middot; Product film</span>
         <button type="button" class="copy-btn" data-film-close>Close (Esc)</button>
       </div>
       <div class="film-dialog-body">
@@ -1240,9 +1239,9 @@ awk -v file="$DEB" 'substr($0, 67) == file' "SHA256SUMS-linux-${ARCH}.txt" | sha
           controls
           playsinline
           preload="none"
-          poster="/media/quarry-showcase-poster.jpg"
+          poster="/media/quarry-film-poster.webp"
         >
-          <source src="/media/quarry-showcase-1080p.mp4" type="video/mp4" />
+          <source src="/media/quarry-film-1080p.mp4" type="video/mp4" />
         </video>
       </div>
     </dialog>
