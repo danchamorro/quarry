@@ -174,7 +174,7 @@ pub struct SemanticTintPreferences {
 
 impl SemanticTintPreferences {
     pub fn load_default() -> Self {
-        Self::load_from(default_view_preferences_path(), true)
+        Self::load_from(crate::config_paths::semantic_tint_preferences_file(), true)
     }
 
     pub fn load_from(path: Option<PathBuf>, persist_enabled: bool) -> Self {
@@ -323,29 +323,6 @@ fn parse_semantic_tint_pref(content: &str) -> Option<bool> {
         }
     }
     None
-}
-
-fn default_view_preferences_path() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .filter(|root| root.is_absolute())
-            .map(|root| root.join("quarry").join("view-preferences"))
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|root| root.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|root| root.is_absolute())
-                    .map(|root| root.join(".config"))
-            })
-            .map(|root| root.join("quarry/view-preferences"))
-    }
 }
 
 #[cfg(test)]

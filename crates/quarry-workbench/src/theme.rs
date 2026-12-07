@@ -478,7 +478,7 @@ pub struct ThemePreferences {
 
 impl ThemePreferences {
     pub fn load_default() -> Self {
-        Self::load_from(default_theme_preferences_path(), true)
+        Self::load_from(crate::config_paths::theme_preferences_file(), true)
     }
 
     pub fn load_from(path: Option<PathBuf>, persist_enabled: bool) -> Self {
@@ -637,66 +637,23 @@ fn parse_theme_pref(content: &str) -> Option<ThemePreference> {
     None
 }
 
-fn unix_config_dir(config_root: Option<PathBuf>, user_root: Option<PathBuf>) -> Option<PathBuf> {
-    config_root
-        .filter(|root| root.is_absolute())
-        .or_else(|| {
-            user_root
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join(".config"))
-        })
-        .map(|root| root.join("quarry"))
-}
-
-fn unix_theme_preferences_path(
-    config_root: Option<PathBuf>,
-    user_root: Option<PathBuf>,
-) -> Option<PathBuf> {
-    unix_config_dir(config_root, user_root).map(|dir| dir.join("theme-preferences"))
-}
-
-fn default_theme_preferences_path() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .filter(|root| root.is_absolute())
-            .map(|root| root.join("quarry").join("theme-preferences"))
-    }
-    #[cfg(not(windows))]
-    {
-        unix_theme_preferences_path(
-            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-            std::env::var_os("HOME").map(PathBuf::from),
-        )
-    }
-}
-
 /// Returns the default local directory where Quarry discovers custom `.toml` themes
 /// (`~/.config/quarry/themes` on Unix, or `$XDG_CONFIG_HOME/quarry/themes` when set;
 /// `%APPDATA%\quarry\themes` on Windows).
 pub fn default_custom_themes_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .filter(|root| root.is_absolute())
-            .map(|root| root.join("quarry").join("themes"))
-    }
-    #[cfg(not(windows))]
-    {
-        unix_config_dir(
-            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-            std::env::var_os("HOME").map(PathBuf::from),
-        )
-        .map(|dir| dir.join("themes"))
-    }
+    crate::config_paths::custom_themes_dir()
 }
 
 /// Returns the default custom themes directory beneath `home` (`<home>/.config/quarry/themes`).
 pub fn custom_themes_dir_for_home(home: &Path) -> Option<PathBuf> {
-    home.is_absolute()
-        .then(|| home.join(".config/quarry/themes"))
+    crate::config_paths::custom_themes_dir_in(
+        &crate::config_paths::ConfigRoots {
+            config_home: None,
+            home: Some(home.to_path_buf()),
+            appdata: None,
+        },
+        crate::config_paths::ConfigOs::Unix,
+    )
 }
 
 /// Returns the strictly allowlisted Omarchy theme roots beneath `home`:
