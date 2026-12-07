@@ -476,20 +476,20 @@
                 class="memory-field"
                 data-memory-field
                 role="img"
-                aria-label="A grid of 1,131 squares stands for the 18 GiB of CSV being joined, with each square equal to 16.30 MiB. One gold square in the bottom-right corner is all the memory Quarry used during the join."
+                aria-label="A grid of 1,131 squares stands for the 18 GiB of CSV being joined, with each square equal to 16.30 MiB. One gold square is Quarry's peak memory during the join."
               ></div>
               <ul class="memory-key" aria-hidden="true">
                 <li><i class="memory-key-swatch"></i>1 square = 16.30 MiB</li>
-                <li><i class="memory-key-swatch memory-key-swatch--amber"></i>Memory Quarry used</li>
+                <li><i class="memory-key-swatch memory-key-swatch--amber"></i>Quarry&rsquo;s peak memory</li>
               </ul>
             </div>
             <div class="memory-copy">
-              <h3>Joined 18&nbsp;GiB of CSV using 16.30&nbsp;MiB of memory.</h3>
+              <h3>Joined 18&nbsp;GiB of CSV with 16.30&nbsp;MiB of peak memory.</h3>
               <p>
-                The whole grid is the data. The gold square is all the RAM Quarry needed to join it; a partitioned,
-                multi-threaded hash join spills the rest to scratch storage. The 18 GiB Left Join finished in
-                <strong>19.40 s</strong> (4.99&times; faster than Quarry&rsquo;s own sort-merge baseline) with 100%
-                SHA-256 parity.
+                The whole grid is the two CSV files being joined. The gold square is Quarry&rsquo;s peak memory
+                during the join: the partitioned, multi-threaded hash join works through temporary files on disk
+                instead of loading the data into RAM. The 18 GiB Left Join finished in <strong>19.40 s</strong>
+                (4.99&times; faster than Quarry&rsquo;s own sort-merge baseline) with 100% SHA-256 parity.
               </p>
             </div>
           </div>
