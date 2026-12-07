@@ -295,19 +295,18 @@ impl VimKeyState {
     }
 }
 
-/// Ignore unusable environment roots instead of writing preferences beneath the working directory.
 pub fn unix_vim_preferences_path(
     config_root: Option<PathBuf>,
     user_root: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    config_root
-        .filter(|root| root.is_absolute())
-        .or_else(|| {
-            user_root
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join(".config"))
-        })
-        .map(|root| root.join("quarry/vim-motions-preference"))
+    crate::config_paths::vim_preferences_file_in(
+        &crate::config_paths::ConfigRoots {
+            config_home: config_root,
+            home: user_root,
+            appdata: None,
+        },
+        crate::config_paths::ConfigOs::Unix,
+    )
 }
 
 /// Persisted opt-in Vim motions preference (strictly off by default).
@@ -343,23 +342,7 @@ impl VimMotionPreferences {
 
     /// Loads application-wide Vim motion preference from the standard per-user config directory.
     pub fn application() -> Self {
-        let path = if cfg!(target_os = "macos") {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join("Library/Application Support/Quarry/vim-motions-preference"))
-        } else if cfg!(target_os = "windows") {
-            std::env::var_os("APPDATA")
-                .map(PathBuf::from)
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join("Quarry/vim-motions-preference"))
-        } else {
-            unix_vim_preferences_path(
-                std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-                std::env::var_os("HOME").map(PathBuf::from),
-            )
-        };
-        Self::load(path)
+        Self::load(crate::config_paths::vim_preferences_file())
     }
 
     /// Returns the configured preference file path when persistence is enabled.

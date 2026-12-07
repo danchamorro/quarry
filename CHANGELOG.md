@@ -13,6 +13,7 @@ GitHub pull requests.
 
 ### Changed
 
+- Consolidated preference file path resolution across macOS, Linux, and Windows into a single shared path resolver while preserving all existing on-disk locations for themes, keymaps, updates, storage, and view settings. (#291)
 - Replaced the old demo clip in `README.md` with a clickable poster for the new 1:45 product film, which plays on `quarrycsv.com`. The Demo caption now describes what the new film shows. (#294)
 - Changed the README link to the YouTube playlist to "Watch all feature demos on YouTube", dropping the fixed count of 8 because more demos are coming. (#295)
 
