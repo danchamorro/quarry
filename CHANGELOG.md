@@ -19,7 +19,7 @@ GitHub pull requests.
 
 ### Fixed
 
-- Widened the toolbar **Row** jump input so up to 10-digit row numbers (including 50M+ row jumps) stay fully visible while typing without horizontal clipping, with automatic expansion up to 168 px for even larger row counts or inputs. (#TBD)
+- Widened the toolbar **Row** jump input so up to 10-digit row numbers (including 50M+ row jumps) stay fully visible while typing without horizontal clipping, with automatic expansion up to 168 px for even larger row counts or inputs. (#296)
 - Hardened preference file saves across theme, storage, update, Vim, word-wrap, whitespace, and semantic-tinting settings to refuse symlinked directories, enforce owner-only permissions before writing, and replace files atomically across macOS, Linux, and Windows, with refreshed third-party notice inventory hashes. (#292)
 - Fixed the `#` row-number gutter staying stuck at its initial preview width after background indexing or deep filtered matches advance past three digits, preventing row numbers above 999 (including 50M+ row jumps) from truncating with an ellipsis. (#293)
 
