@@ -2800,3 +2800,128 @@ fn waking_dormant_filtered_tab_and_superseding_filter_discards_pending_restore()
         "superseded wake must NOT restore previous filter's cleared selection"
     );
 }
+
+#[test]
+fn duplicate_preview_and_removal_notices_group_large_counts_and_pluralize() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+
+    // Case 1: >= 1,000 duplicate rows must include thousands separators in both
+    // the preview status (`Review 1,234 extra duplicate rows before removal.`)
+    // and the removal notice (`Removed 1,234 extra duplicate rows. ...`).
+    let large_path = dir.path().join("many_dupes.csv");
+    let mut csv = String::from("order_id,customer_id\n");
+    for i in 0..2_234_u64 {
+        let cust = (i % 1_000) + 1;
+        csv.push_str(&format!("ORD-{i:05},CUST-{cust:04}\n"));
+    }
+    fs::write(&large_path, csv).unwrap();
+
+    // Case 2: 1 duplicate row uses singular "row" in both preview and removal notices.
+    let single_path = dir.path().join("one_dupe.csv");
+    fs::write(
+        &single_path,
+        b"order_id,customer_id\nORD-1,CUST-1\nORD-2,CUST-1\nORD-3,CUST-2\n",
+    )
+    .unwrap();
+
+    let mut scheduler = WorkbenchScheduler::new(WorkbenchSchedulerConfig {
+        max_hydrated_tabs: 4,
+        working_directory: scratch.path().to_path_buf(),
+        index_cache_enabled: false,
+        ..Default::default()
+    });
+    let w1 = WindowId::PRIMARY;
+    let ids = scheduler
+        .open_many_lazy(w1, [large_path, single_path], open_options(), None)
+        .unwrap();
+    let large_id = ids[0];
+    let single_id = ids[1];
+
+    // Check large count (> 1,000).
+    scheduler.activate_tab(w1, large_id).unwrap();
+    finish_active_indexing(&mut scheduler, large_id);
+    scheduler
+        .tab_mut(large_id)
+        .unwrap()
+        .document
+        .as_mut()
+        .unwrap()
+        .start_find_duplicates_target(
+            DuplicateTarget::Columns(vec![1]),
+            CaseSensitivity::Sensitive,
+        )
+        .unwrap();
+    let mut preview_status = None;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while preview_status.is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "large duplicate preview timed out"
+        );
+        for comp in scheduler.poll_structural_edits() {
+            if comp.document_id == large_id {
+                preview_status = comp.result.unwrap();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        preview_status.as_deref(),
+        Some("Review 1,234 extra duplicate rows before removal.")
+    );
+    let removal_notice = scheduler.confirm_duplicate_removal(large_id).unwrap();
+    assert_eq!(
+        removal_notice,
+        "Removed 1,234 extra duplicate rows. Save to keep the change, or discard changes."
+    );
+    finish_active_indexing(&mut scheduler, large_id);
+    assert_eq!(
+        scheduler
+            .tab(large_id)
+            .unwrap()
+            .document
+            .as_ref()
+            .unwrap()
+            .available_data_rows(),
+        1_000
+    );
+
+    // Check singular count (1).
+    scheduler.activate_tab(w1, single_id).unwrap();
+    finish_active_indexing(&mut scheduler, single_id);
+    scheduler
+        .tab_mut(single_id)
+        .unwrap()
+        .document
+        .as_mut()
+        .unwrap()
+        .start_find_duplicates_target(
+            DuplicateTarget::Columns(vec![1]),
+            CaseSensitivity::Sensitive,
+        )
+        .unwrap();
+    let mut single_preview_status = None;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while single_preview_status.is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "single duplicate preview timed out"
+        );
+        for comp in scheduler.poll_structural_edits() {
+            if comp.document_id == single_id {
+                single_preview_status = comp.result.unwrap();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        single_preview_status.as_deref(),
+        Some("Review 1 extra duplicate row before removal.")
+    );
+    let single_notice = scheduler.confirm_duplicate_removal(single_id).unwrap();
+    assert_eq!(
+        single_notice,
+        "Removed 1 extra duplicate row. Save to keep the change, or discard changes."
+    );
+}

@@ -13,6 +13,7 @@ GitHub pull requests.
 
 ### Fixed
 
+- Formatted duplicate, unique, and total row counts with thousands separators in the Find & Remove Duplicates preview banner, review status, and post-removal status notice (including singular wording for 1 extra duplicate row). (#297)
 - Widened the toolbar **Row** jump input so up to 10-digit row numbers (including 50M+ row jumps) stay fully visible while typing without horizontal clipping, with automatic expansion up to 168 px for even larger row counts or inputs. (#296)
 
 ## [2026-12-07]

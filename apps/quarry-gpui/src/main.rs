@@ -149,7 +149,8 @@ use quarry_workbench::{
     ResolvedTheme, SINGLE_LINE_ROW_HEIGHT_PX, SmartCopyError, SmartCopyFormat, ThemeAppearance,
     ThemePreference, VIM_GG_TIMEOUT, VimAction, VimKeyState, VolumeSpaceSample,
     WRAPPED_ROW_HEIGHT_PX, WindowId, compressed::uncompressed_name,
-    conflicts_with_voiceover_or_shortcut, format_bytes, step_adjacent_cell, step_display_cursor,
+    conflicts_with_voiceover_or_shortcut, format_bytes, group_digits, step_adjacent_cell,
+    step_display_cursor,
 };
 
 use cell_inspector::{CellInspector, CellInspectorEvent};
@@ -185,8 +186,8 @@ const FROZEN_PREAMBLE_ROW_HEIGHT_PX: f32 = 24.0;
 use panels::{PanelEvent, Panels, Tool};
 use query_bar::{QueryBar, QueryBarEvent};
 use workbench::{
-    CloseReviewAction, DocumentSnapshot, LiveWatchUiSnapshot, MAX_EDIT_BYTES, WorkbenchController,
-    WorkflowDialogKind,
+    CloseReviewAction, DocumentSnapshot, DuplicatePreviewInfo, LiveWatchUiSnapshot, MAX_EDIT_BYTES,
+    WorkbenchController, WorkflowDialogKind,
 };
 
 const ROW_INPUT_MIN_DIGITS: usize = 10;
@@ -200,6 +201,16 @@ pub(crate) fn row_input_width_px(available_rows: u64, typed_chars: usize) -> f32
     (target_digits as f32 * ROW_INPUT_DIGIT_WIDTH_PX + ROW_INPUT_CHROME_PX)
         .ceil()
         .min(ROW_INPUT_MAX_WIDTH_PX)
+}
+
+pub(crate) fn format_duplicate_preview_banner(preview: &DuplicatePreviewInfo) -> String {
+    format!(
+        "Found {} extra duplicate row{} ({} unique of {} total).",
+        group_digits(preview.duplicate_rows),
+        if preview.duplicate_rows == 1 { "" } else { "s" },
+        group_digits(preview.unique_rows),
+        group_digits(preview.total_rows),
+    )
 }
 
 pub struct QuarryWindow {
@@ -6624,10 +6635,13 @@ impl QuarryWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if let Some(preview) = &snap.duplicate_preview {
+            let banner_text = format_duplicate_preview_banner(preview);
             Some(
                 div()
                     .id("duplicate-preview-banner")
                     .role(Role::Alert)
+                    .aria_label(banner_text.clone())
+                    .test_support()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -6636,13 +6650,7 @@ impl QuarryWindow {
                     .bg(rgb(tokens.warning_fill.to_rgb_hex()))
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(div().flex_1().child(format!(
-                        "Found {} extra duplicate row{} ({} unique of {} total).",
-                        preview.duplicate_rows,
-                        if preview.duplicate_rows == 1 { "" } else { "s" },
-                        preview.unique_rows,
-                        preview.total_rows
-                    )))
+                    .child(div().flex_1().child(banner_text))
                     .child(
                         Button::new("confirm-remove-duplicates")
                             .label("Remove Duplicates")
@@ -7245,6 +7253,7 @@ impl QuarryWindow {
                 Role::Status
             })
             .aria_label(msg.text.clone())
+            .test_support()
             .flex()
             .items_center()
             .gap_2()

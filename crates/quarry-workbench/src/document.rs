@@ -1819,8 +1819,9 @@ impl Document {
                         if !cancel_requested && summary.duplicate_rows > 0 =>
                     {
                         self.structural_status = Some(format!(
-                            "Review {} extra duplicate rows before removal.",
-                            summary.duplicate_rows
+                            "Review {} extra duplicate row{} before removal.",
+                            group_digits(summary.duplicate_rows),
+                            if summary.duplicate_rows == 1 { "" } else { "s" }
                         ));
                         self.structural_job = Some(StructuralJob::DuplicatePreview {
                             summary,
