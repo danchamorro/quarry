@@ -19,6 +19,7 @@ GitHub pull requests.
 
 ### Fixed
 
+- Hardened preference file saves across theme, storage, update, Vim, word-wrap, whitespace, and semantic-tinting settings to refuse symlinked directories, enforce owner-only permissions before writing, and replace files atomically across macOS, Linux, and Windows, with refreshed third-party notice inventory hashes. (#292)
 - Fixed the `#` row-number gutter staying stuck at its initial preview width after background indexing or deep filtered matches advance past three digits, preventing row numbers above 999 (including 50M+ row jumps) from truncating with an ellipsis. (#293)
 
 ## [2026-12-06]

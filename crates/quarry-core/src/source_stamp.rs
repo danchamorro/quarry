@@ -456,6 +456,9 @@ impl ContainedDir {
     ) -> io::Result<()> {
         use std::io::Write;
         use std::path::Component;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
         let mut comps = Path::new(file_name).components();
         match (comps.next(), comps.next()) {
@@ -468,13 +471,15 @@ impl ContainedDir {
             }
         }
 
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{file_name}.{}.{nanos}.{seq}.tmp", std::process::id());
+
         #[cfg(unix)]
         {
             use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let tmp_name = format!(".{file_name}.{}.{nanos}.tmp", std::process::id());
             let tmp_fd = openat(
                 &self.fd,
                 &tmp_name,
@@ -501,12 +506,7 @@ impl ContainedDir {
 
         #[cfg(not(unix))]
         {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let tmp_path = self
-                .path
-                .join(format!(".{file_name}.{}.{nanos}.tmp", std::process::id()));
+            let tmp_path = self.path.join(&tmp_name);
             let dest = self.path.join(file_name);
             let mut file = std::fs::OpenOptions::new()
                 .read(true)
