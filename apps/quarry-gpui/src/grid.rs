@@ -111,6 +111,7 @@ pub struct Grid {
     gutter_mouse_row: Rc<Cell<Option<usize>>>,
     shift_cell_mouse: Rc<Cell<Option<(usize, usize)>>>,
     widths: HashMap<usize, Pixels>,
+    refreshed_columns: Vec<usize>,
     visible_rows: Range<usize>,
     visible_columns: Range<usize>,
     row_scroll_start: Cell<Option<(usize, usize)>>,
@@ -134,6 +135,7 @@ impl Grid {
             gutter_mouse_row: Rc::new(Cell::new(None)),
             shift_cell_mouse: Rc::new(Cell::new(None)),
             widths: HashMap::new(),
+            refreshed_columns: Vec::new(),
             visible_rows: 0..40,
             visible_columns: 0..16,
             row_scroll_start: Cell::new(None),
@@ -194,16 +196,48 @@ impl Grid {
             .unwrap_or_default()
     }
 
+    pub fn refreshed_columns(&self) -> &[usize] {
+        &self.refreshed_columns
+    }
+
+    pub fn set_refreshed_columns(&mut self, shown: Vec<usize>) {
+        self.refreshed_columns = shown;
+    }
+
     pub fn set_widths(&mut self, widths: &[Pixels], cx: &App) {
-        let shown = self.columns(cx);
+        let shown = if !self.refreshed_columns.is_empty()
+            && widths.len() == self.refreshed_columns.len() + 1
+        {
+            self.refreshed_columns.clone()
+        } else {
+            self.columns(cx)
+        };
         for (source, width) in shown.iter().zip(widths.iter().skip(1)) {
             self.widths.insert(*source, *width);
         }
         self.wrap_cache.clear();
     }
 
+    /// Snapshots any live data-column widths (for example during an active header resize drag)
+    /// into `self.widths` using the column order currently represented by `TableState` before a
+    /// `TableState::refresh`, leaving `wrap_cache` intact when no data-column width changed.
+    pub fn sync_live_widths_for_columns(&mut self, shown: &[usize], widths: &[Pixels]) {
+        let mut changed = false;
+        for (source, &width) in shown.iter().zip(widths.iter().skip(1)) {
+            let current = self.widths.get(source).copied().unwrap_or(px(124.));
+            if current != width {
+                self.widths.insert(*source, width);
+                changed = true;
+            }
+        }
+        if changed {
+            self.wrap_cache.clear();
+        }
+    }
+
     pub fn reset_widths(&mut self) {
         self.widths.clear();
+        self.refreshed_columns.clear();
         self.wrap_cache.clear();
         self.semantic_cache.clear();
     }
@@ -250,16 +284,7 @@ impl Grid {
         self.controller
             .read(cx)
             .active_document(self.window_id)
-            .map(|doc| {
-                let last_source = doc
-                    .data_start
-                    .saturating_add(doc.available_data_rows().saturating_sub(1));
-                let max_ordinal = doc
-                    .global_data_row_number(last_source)
-                    .unwrap_or_else(|| doc.available_data_rows().max(1));
-                let digits = max_ordinal.to_string().len();
-                (digits as f32 * 9.5 + 28.0).clamp(58.0, 140.0)
-            })
+            .map(document_gutter_width_px)
             .unwrap_or(58.0)
     }
 
@@ -521,6 +546,32 @@ impl Grid {
         }
         Some((source_row + 1 - doc.data_start).to_string())
     }
+}
+
+fn gutter_width_for_max_row(max_ordinal: u64) -> f32 {
+    let digits = max_ordinal.max(1).ilog10() as usize + 1;
+    (digits as f32 * 9.5 + 28.0).clamp(58.0, 140.0)
+}
+
+fn document_gutter_width_px(doc: &Document) -> f32 {
+    let mut max_source = doc
+        .data_start
+        .saturating_add(doc.available_data_rows().saturating_sub(1));
+    if doc.filter_active() {
+        if let Some(max_filtered) = doc.filtered_rows.iter().map(|r| r.row).max() {
+            max_source = max_source.max(max_filtered);
+        }
+    } else if !doc.buffered_rows.is_empty() {
+        let last_buffered = doc
+            .buffer_start
+            .saturating_add(doc.buffered_rows.len().saturating_sub(1) as u64);
+        max_source = max_source.max(last_buffered);
+    }
+    let max_ordinal = doc
+        .global_data_row_number(max_source)
+        .unwrap_or_else(|| max_source.saturating_sub(doc.data_start).saturating_add(1))
+        .max(1);
+    gutter_width_for_max_row(max_ordinal)
 }
 
 fn borrowed_cell_raw(
@@ -1348,5 +1399,26 @@ impl TableDelegate for Grid {
         let end = range.end.min(range.start.saturating_add(budget));
         self.visible_columns = range.start..end;
         self.row_scroll_start.set(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gutter_width_for_max_row;
+
+    #[test]
+    fn gutter_width_scales_with_row_ordinal_digits_and_clamps() {
+        assert_eq!(gutter_width_for_max_row(0), 58.0);
+        assert_eq!(gutter_width_for_max_row(1), 58.0);
+        assert_eq!(gutter_width_for_max_row(999), 58.0);
+        assert_eq!(gutter_width_for_max_row(1_000), 66.0);
+        assert_eq!(gutter_width_for_max_row(15_000), 75.5);
+        assert_eq!(gutter_width_for_max_row(999_999), 85.0);
+        assert_eq!(gutter_width_for_max_row(1_000_000), 94.5);
+        assert_eq!(gutter_width_for_max_row(50_000_001), 104.0);
+        assert_eq!(gutter_width_for_max_row(72_000_000), 104.0);
+        assert_eq!(gutter_width_for_max_row(100_000_000), 113.5);
+        assert_eq!(gutter_width_for_max_row(1_000_000_000), 123.0);
+        assert_eq!(gutter_width_for_max_row(u64::MAX), 140.0);
     }
 }

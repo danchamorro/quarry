@@ -4,6 +4,7 @@ pub mod bookmarks;
 pub mod cell_inspector;
 pub mod command;
 pub mod compressed;
+mod config_paths;
 pub mod document;
 pub mod dormancy;
 pub mod history;

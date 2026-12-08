@@ -450,21 +450,6 @@ fn normalized_arch() -> &'static str {
     }
 }
 
-/// Ignore unusable environment roots instead of writing preferences beneath the working directory.
-fn unix_update_preferences_path(
-    config_root: Option<PathBuf>,
-    user_root: Option<PathBuf>,
-) -> Option<PathBuf> {
-    config_root
-        .filter(|root| root.is_absolute())
-        .or_else(|| {
-            user_root
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join(".config"))
-        })
-        .map(|root| root.join("quarry/update-preferences"))
-}
-
 /// Persisted user preferences for opt-in update checks.
 ///
 /// `auto_check = None` means the user has never answered the opt-in prompt yet and Quarry
@@ -578,23 +563,7 @@ impl UpdatePreferences {
 
     /// Loads application-wide update preferences from the standard per-user config directory.
     pub fn application() -> Self {
-        let path = if cfg!(target_os = "macos") {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join("Library/Application Support/Quarry/update-preferences"))
-        } else if cfg!(target_os = "windows") {
-            std::env::var_os("APPDATA")
-                .map(PathBuf::from)
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join("Quarry/update-preferences"))
-        } else {
-            unix_update_preferences_path(
-                std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-                std::env::var_os("HOME").map(PathBuf::from),
-            )
-        };
-        Self::load_from(path, true)
+        Self::load_from(crate::config_paths::update_preferences_file(), true)
     }
 
     /// Records a launch for an official packaged installation while `auto_check` is unset,

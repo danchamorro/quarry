@@ -386,19 +386,18 @@ impl Drop for Cache {
     }
 }
 
-/// Ignore unusable environment roots instead of writing preferences beneath the working directory.
 pub fn unix_preferences_path(
     config_root: Option<PathBuf>,
     user_root: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    config_root
-        .filter(|root| root.is_absolute())
-        .or_else(|| {
-            user_root
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join(".config"))
-        })
-        .map(|root| root.join("quarry/view-preferences"))
+    crate::config_paths::whitespace_preferences_file_in(
+        &crate::config_paths::ConfigRoots {
+            config_home: config_root,
+            home: user_root,
+            appdata: None,
+        },
+        crate::config_paths::ConfigOs::Unix,
+    )
 }
 
 #[derive(Default)]
@@ -422,23 +421,7 @@ impl Preferences {
     }
 
     pub fn application() -> Self {
-        let path = if cfg!(target_os = "macos") {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join("Library/Application Support/Quarry/view-preferences"))
-        } else if cfg!(target_os = "windows") {
-            std::env::var_os("APPDATA")
-                .map(PathBuf::from)
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join("Quarry/view-preferences"))
-        } else {
-            unix_preferences_path(
-                std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-                std::env::var_os("HOME").map(PathBuf::from),
-            )
-        };
-        Self::load(path)
+        Self::load(crate::config_paths::whitespace_preferences_file())
     }
 
     pub fn set(&mut self, show_all: bool) -> io::Result<()> {

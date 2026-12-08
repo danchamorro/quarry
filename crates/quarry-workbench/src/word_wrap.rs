@@ -216,19 +216,18 @@ pub struct WordWrapToggleOutcome {
     pub status_notice: Option<String>,
 }
 
-/// Ignore unusable environment roots instead of writing preferences beneath the working directory.
 pub fn unix_word_wrap_preferences_path(
     config_root: Option<PathBuf>,
     user_root: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    config_root
-        .filter(|root| root.is_absolute())
-        .or_else(|| {
-            user_root
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join(".config"))
-        })
-        .map(|root| root.join("quarry/word-wrap-preferences"))
+    crate::config_paths::word_wrap_preferences_file_in(
+        &crate::config_paths::ConfigRoots {
+            config_home: config_root,
+            home: user_root,
+            appdata: None,
+        },
+        crate::config_paths::ConfigOs::Unix,
+    )
 }
 
 /// Persisted adaptive word-wrap preferences (enabled default + auto-disable threshold).
@@ -277,23 +276,7 @@ impl WordWrapPreferences {
 
     /// Loads application-wide word-wrap preferences from the standard per-user config directory.
     pub fn application() -> Self {
-        let path = if cfg!(target_os = "macos") {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join("Library/Application Support/Quarry/word-wrap-preferences"))
-        } else if cfg!(target_os = "windows") {
-            std::env::var_os("APPDATA")
-                .map(PathBuf::from)
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join("Quarry/word-wrap-preferences"))
-        } else {
-            unix_word_wrap_preferences_path(
-                std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-                std::env::var_os("HOME").map(PathBuf::from),
-            )
-        };
-        Self::load(path)
+        Self::load(crate::config_paths::word_wrap_preferences_file())
     }
 
     /// Returns the configured path when persistence is enabled.
