@@ -270,7 +270,7 @@ The result is UTF-8 without a BOM, uses Main’s delimiter and `LF` record separ
 
 - Scroll vertically with the mouse, trackpad, or the right-side scrollbar.
 - Scroll horizontally with trackpad gestures, the bottom scrollbar, or **Shift+scroll**.
-- Enter a one-based data-row number in the toolbar’s **Row** field, then click **Go** or press `Enter` (or use **`Command+L`** / **`Ctrl+L`** for quick keyboard jumps).
+- Enter a one-based data-row number in the toolbar’s **Row** field, then click **Go** or press `Enter` (or use **`Command+L`** / **`Ctrl+L`** for quick keyboard jumps). The **Row** field fits up to 10-digit row numbers at its baseline width and expands automatically for larger row counts or typed values so the full number remains visible while typing.
 - Press `Page Up` and `Page Down` to move one viewport page at a time.
 
 The number of visible rows follows the available window height. When a filter is active, the toolbar’s direct physical row jump is disabled because the grid is showing matches rather than a continuous source-row range (use `Command+L` / `Ctrl+L` to jump to a visible match row instead).

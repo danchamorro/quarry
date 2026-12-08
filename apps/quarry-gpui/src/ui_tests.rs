@@ -10889,3 +10889,178 @@ fn row_gutter_width_grows_automatically_as_indexing_and_filtered_rows_advance(
     })
     .unwrap();
 }
+
+#[test]
+fn toolbar_row_input_width_scales_from_ten_digit_baseline_and_clamps() {
+    assert_eq!(super::row_input_width_px(0, 1), 109.0);
+    assert_eq!(super::row_input_width_px(1, 1), 109.0);
+    assert_eq!(super::row_input_width_px(72_000_000, 8), 109.0);
+    assert_eq!(super::row_input_width_px(9_999_999_999, 10), 109.0);
+    assert_eq!(super::row_input_width_px(10_000_000_000, 1), 118.0);
+    assert_eq!(super::row_input_width_px(50, 12), 126.0);
+    assert_eq!(super::row_input_width_px(u64::MAX, 20), 168.0);
+}
+
+#[gpui_kit::test]
+fn toolbar_row_input_fits_large_row_numbers_and_expands_on_overflow(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("rows.csv");
+    std::fs::write(&csv, b"id,name\n1,alpha\n2,beta\n3,gamma\n").unwrap();
+
+    let controller = init_test_app(cx);
+    let win_id = cx.update(|cx| controller.update(cx, |c, _| c.allocate_window()));
+    let mut view = None;
+    let controller_clone = controller.clone();
+    let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
+        let quarry = cx.new(|cx| QuarryWindow::new(win_id, controller_clone.clone(), window, cx));
+        view = Some(quarry.clone());
+        Root::new(quarry, window, cx)
+    });
+    let view = view.unwrap();
+    cx.update(|cx| {
+        controller.update(cx, |c, _| c.register_window_handle(win_id, handle));
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![csv.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| s.index_done)
+    });
+
+    // 1. Baseline width starts at 109 px; type "50000000" via real simulated input.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let input_w = f32::from(window.find("row-input").bounds().size.width);
+        assert!(
+            (input_w - 109.0).abs() < 1.0,
+            "row-input baseline width must be ~109 px, got {input_w}px"
+        );
+
+        window.click("row-input", cx);
+        window.press(&format!("{PRIMARY_MOD}-a"), cx);
+        window.input("50000000", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let row_input = view.read(cx).row_input.clone();
+        assert_eq!(row_input.read(cx).value().as_ref(), "50000000");
+        let w8 = f32::from(window.find("row-input").bounds().size.width);
+        assert!(
+            (w8 - 109.0).abs() < 1.0,
+            "8-digit input must keep stable 109 px width, got {w8}px"
+        );
+        assert_eq!(
+            row_input.read(cx).scroll_offset().x,
+            px(0.),
+            "8-digit row number '50000000' must fit without horizontal scroll while typing"
+        );
+
+        // 2. Typing 2 more digits (10 total) keeps width stable at 109 px without scrolling.
+        window.input("90", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let row_input = view.read(cx).row_input.clone();
+        assert_eq!(row_input.read(cx).value().as_ref(), "5000000090");
+        let w10 = f32::from(window.find("row-input").bounds().size.width);
+        assert!(
+            (w10 - 109.0).abs() < 1.0,
+            "10-digit input must keep stable 109 px width, got {w10}px"
+        );
+        assert_eq!(
+            row_input.read(cx).scroll_offset().x,
+            px(0.),
+            "10-digit row number must fit without horizontal scroll while typing"
+        );
+
+        // 3. Typing 2 more digits (12 total) triggers InputEvent::Change expansion to 126 px.
+        window.input("12", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let row_input = view.read(cx).row_input.clone();
+        assert_eq!(row_input.read(cx).value().as_ref(), "500000009012");
+        let w12 = f32::from(window.find("row-input").bounds().size.width);
+        assert!(
+            (w12 - 126.0).abs() < 1.0,
+            "12-digit input must expand to ~126 px via InputEvent::Change, got {w12}px"
+        );
+        assert_eq!(
+            row_input.read(cx).scroll_offset().x,
+            px(0.),
+            "12-digit row number must fit without horizontal scroll after expanding"
+        );
+
+        // 4. Backspacing back down to 8 digits shrinks row-input back to the 109 px baseline.
+        for _ in 0..4 {
+            window.press("backspace", cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let row_input = view.read(cx).row_input.clone();
+        assert_eq!(row_input.read(cx).value().as_ref(), "50000000");
+        let w_back = f32::from(window.find("row-input").bounds().size.width);
+        assert!(
+            (w_back - 109.0).abs() < 1.0,
+            "backspacing to 8 digits must return to ~109 px, got {w_back}px"
+        );
+
+        // 5. Growing available_rows past 10 digits widens row-input even when value is "1".
+        window.press(&format!("{PRIMARY_MOD}-a"), cx);
+        window.input("1", cx);
+        controller.update(cx, |c, cx| {
+            let doc = c.active_document_mut(win_id).expect("active document");
+            doc.index = None;
+            doc.progress.rows_scanned = 10_000_000_001;
+            cx.notify();
+        });
+        view.update(cx, |q, cx| q.sync_from_controller(window, cx));
+        window.render_frame(cx);
+        let w_11_rows = f32::from(window.find("row-input").bounds().size.width);
+        assert!(
+            (w_11_rows - 118.0).abs() < 1.0,
+            "11-digit document row count must widen row-input to ~118 px, got {w_11_rows}px"
+        );
+    })
+    .unwrap();
+
+    // 6. Narrow window wrapping must not crush row-input below its computed width.
+    let mut vcx = gpui_kit::VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(size(px(640.), px(600.)));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+        let w_narrow = f32::from(window.find("row-input").bounds().size.width);
+        assert!(
+            (w_narrow - 118.0).abs() < 1.0,
+            "narrow wrapped toolbar must not shrink row-input below 118 px, got {w_narrow}px"
+        );
+    });
+}
