@@ -3815,7 +3815,7 @@ impl WorkbenchScheduler {
         };
         let notice = format!(
             "Removed {} extra duplicate row{}. Save to keep the change, or discard changes.",
-            summary.duplicate_rows,
+            crate::group_digits(summary.duplicate_rows),
             if summary.duplicate_rows == 1 { "" } else { "s" }
         );
         self.install_prepared_working_copy(

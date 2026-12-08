@@ -11064,3 +11064,114 @@ fn toolbar_row_input_fits_large_row_numbers_and_expands_on_overflow(cx: &mut Tes
         );
     });
 }
+
+#[test]
+fn duplicate_preview_banner_formats_large_counts_with_thousands_separators() {
+    assert_eq!(
+        super::format_duplicate_preview_banner(&super::workbench::DuplicatePreviewInfo {
+            duplicate_rows: 1_148_159,
+            unique_rows: 51_841,
+            total_rows: 1_200_000,
+        }),
+        "Found 1,148,159 extra duplicate rows (51,841 unique of 1,200,000 total)."
+    );
+    assert_eq!(
+        super::format_duplicate_preview_banner(&super::workbench::DuplicatePreviewInfo {
+            duplicate_rows: 1,
+            unique_rows: 1_000,
+            total_rows: 1_001,
+        }),
+        "Found 1 extra duplicate row (1,000 unique of 1,001 total)."
+    );
+}
+
+#[gpui_kit::test]
+fn duplicates_banner_and_removal_status_format_large_counts_with_separators(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("orders_large_dupes.csv");
+    let mut body = String::from("order_id,customer_id,amount\n");
+    for i in 0..2_500_u64 {
+        let cust = (i % 1_050) + 1;
+        body.push_str(&format!("ORD-{i:05},CUST-{cust:04},10.00\n"));
+    }
+    std::fs::write(&csv, body).unwrap();
+
+    let controller = init_test_app(cx);
+    let win_id = cx.update(|cx| controller.update(cx, |c, _| c.allocate_window()));
+    let mut view = None;
+    let controller_clone = controller.clone();
+    let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
+        let quarry = cx.new(|cx| QuarryWindow::new(win_id, controller_clone.clone(), window, cx));
+        view = Some(quarry.clone());
+        Root::new(quarry, window, cx)
+    });
+    let view = view.unwrap();
+    cx.update(|cx| {
+        controller.update(cx, |c, _| c.register_window_handle(win_id, handle));
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![csv.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..OpenOptions::default()
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.total_rows == 2_500)
+    });
+
+    // Open Duplicates dialog, switch from whole-row to column 2 (`customer_id`), and run scan.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("toolbar-duplicates", cx);
+        window.render_frame(cx);
+        window.click("dup-all-fields", cx);
+        window.render_frame(cx);
+        window.click(("dup-col", 1usize), cx);
+        window.render_frame(cx);
+        window.click("apply-duplicates", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |q, window, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.duplicate_preview.is_some())
+            && window.find("confirm-remove-duplicates").visible()
+    });
+
+    // Assert formatted counts in both the rendered alert banner and the preview status notice.
+    let expected_banner = "Found 1,450 extra duplicate rows (1,050 unique of 2,500 total).";
+    let expected_review = "Review 1,450 extra duplicate rows before removal.";
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("duplicate-preview-banner").label(),
+            Some(expected_banner)
+        );
+        assert_eq!(window.find("status-banner").label(), Some(expected_review));
+        window.click("confirm-remove-duplicates", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.duplicate_preview.is_none() && s.total_rows == 1_050 && s.index_done)
+    });
+
+    // Assert formatted count in the rendered post-removal status banner.
+    let expected_removed =
+        "Removed 1,450 extra duplicate rows. Save to keep the change, or discard changes.";
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("status-banner").label(), Some(expected_removed));
+    })
+    .unwrap();
+}

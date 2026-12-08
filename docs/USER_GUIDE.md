@@ -583,7 +583,7 @@ Compare either selected columns or **whole rows**:
 1. Optionally select the numbered columns that define a duplicate (`Command+Click` / `Ctrl+Click` to add columns, `Shift+Click` for a range).
 2. Choose **Data → Find & Remove Duplicates…**, click **Duplicates** in the toolbar, or right-click a column header → **Find Duplicates…**.
 3. Check **Compare all fields (whole row)** or check the specific columns to compare, set **Match case** if ASCII uppercase and lowercase must match separately, then click **Find Duplicates**.
-4. Review the extra-row and unique-row counts in the preview banner above the grid. The first occurrence of each matching group is kept.
+4. Review the extra-row, unique-row, and total-row counts in the preview banner above the grid (counts are formatted with thousands separators, for example `1,450 extra duplicate rows (1,050 unique of 2,500 total)`). The first occurrence of each matching group is kept.
 5. Click **Remove Duplicates** to apply the result, or **Cancel** to keep the document unchanged.
 
 Every selected column must match. Values are compared as decoded text bytes, so quoted and unquoted forms of the same value match. When comparing **selected columns**, blank and missing fields match each other; when using **Compare all fields (whole row)**, field count is also compared (so `a` and `a,` are distinct whole rows, even though column 2 compares equal when only column 2 is selected). Spaces are significant and numeric-looking values remain text (`1`, `1.0`, and ` 1` differ). Matching ignores ASCII letter case by default; non-ASCII bytes always compare exactly.
