@@ -7565,6 +7565,160 @@ fn cell_inspector_drawer_json_pretty_invalid_stack_markdown_10mib_and_escape_foc
 }
 
 #[gpui_kit::test]
+fn cell_inspector_keeps_chosen_json_view_across_cells_until_closed(cx: &mut TestAppContext) {
+    use super::cell_inspector::InspectorViewMode::{Pretty, Raw};
+
+    let dir = tempfile::tempdir().unwrap();
+    let csv_path = dir.path().join("inspect_sticky.csv");
+    let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+    let mut csv = String::from("kind,payload\n");
+    csv.push_str(&format!("first,{}\n", quote(r#"{"event":"a","n":1}"#)));
+    csv.push_str(&format!(
+        "second,{}\n",
+        quote(r#"{"event":"b","tags":[1,2]}"#)
+    ));
+    csv.push_str(&format!("broken,{}\n", quote(r#"{"event": [1, ]}"#)));
+    csv.push_str("plain,not json at all\n");
+    std::fs::write(&csv_path, csv).unwrap();
+
+    let controller = init_test_app(cx);
+    let (win, view) = open_test_window(cx, &controller);
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(vec![csv_path], OpenOptions::default(), None, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.available_rows == 4)
+    });
+
+    // Selects a grid cell (display row, column) and waits for the drawer to finish loading it.
+    let select = |cx: &mut TestAppContext, row: usize, col: usize| {
+        cx.update_window(win.into(), |_, window, cx| {
+            view.update(cx, |q, cx| {
+                q.apply_display_cursor(row, col, false, window, cx)
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let source_row = row as u64 + 1;
+        wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+            let insp = q.cell_inspector.read(cx);
+            insp.inspected_coord_for_test() == Some((source_row, col))
+                && !insp.is_loading_for_test()
+                && insp.detected_format_for_test().is_some()
+        });
+    };
+    let toggle_drawer = |cx: &mut TestAppContext| {
+        cx.update_window(win.into(), |_, window, cx| {
+            view.update(cx, |q, cx| {
+                q.toggle_cell_inspector_action(&super::ToggleCellInspector, window, cx);
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+    let choose = |cx: &mut TestAppContext, mode| {
+        cx.update(|cx| {
+            view.read(cx)
+                .cell_inspector
+                .clone()
+                .update(cx, |i, cx| i.set_view_mode(mode, cx));
+        });
+    };
+    let modes = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let insp = view.read(cx).cell_inspector.read(cx);
+            (
+                insp.view_mode_for_test(),
+                insp.preferred_view_mode_for_test(),
+            )
+        })
+    };
+
+    // The drawer opens on Raw; the user picks Pretty JSON.
+    toggle_drawer(cx);
+    select(cx, 0, 1);
+    assert_eq!(modes(cx), (Raw, Raw));
+    choose(cx, Pretty);
+    assert_eq!(modes(cx), (Pretty, Pretty));
+
+    // Another valid JSON cell keeps Pretty JSON and shows formatted lines.
+    select(cx, 1, 1);
+    assert_eq!(modes(cx), (Pretty, Pretty));
+    assert!(
+        cx.update(|cx| view.read(cx).cell_inspector.read(cx).line_count_for_test()) >= 3,
+        "second JSON cell must render pretty-printed lines"
+    );
+
+    // Invalid JSON and plain text fall back to Raw without forgetting the choice.
+    select(cx, 2, 1);
+    assert_eq!(modes(cx), (Raw, Pretty));
+    assert!(
+        cx.update(|cx| view
+            .read(cx)
+            .cell_inspector
+            .read(cx)
+            .pretty_json_error_for_test())
+            .is_some()
+    );
+    select(cx, 3, 1);
+    assert_eq!(modes(cx), (Raw, Pretty));
+    select(cx, 0, 0);
+    assert_eq!(modes(cx), (Raw, Pretty));
+
+    // Selecting a whole row leaves the drawer without a cell, but keeps the choice.
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| c.select_row_active(win_id, 2, false, false, cx));
+    });
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.cell_inspector
+            .read(cx)
+            .inspected_coord_for_test()
+            .is_none()
+    });
+    assert_eq!(modes(cx), (Raw, Pretty));
+
+    // Returning to a valid JSON cell, in any row, shows Pretty JSON again.
+    select(cx, 0, 1);
+    assert_eq!(modes(cx), (Pretty, Pretty));
+
+    // Choosing Raw explicitly also carries across cells.
+    choose(cx, Raw);
+    select(cx, 1, 1);
+    assert_eq!(modes(cx), (Raw, Raw));
+
+    // Clicking Raw on an invalid JSON cell (where Raw is already shown) still records the choice,
+    // so the next valid JSON cell stays on its one-line raw text.
+    choose(cx, Pretty);
+    select(cx, 2, 1);
+    assert_eq!(modes(cx), (Raw, Pretty));
+    choose(cx, Raw);
+    assert_eq!(modes(cx), (Raw, Raw));
+    select(cx, 0, 1);
+    assert_eq!(modes(cx), (Raw, Raw));
+    cx.update(|cx| {
+        let insp = view.read(cx).cell_inspector.read(cx);
+        assert_eq!(insp.line_count_for_test(), 1);
+        let (line, _) = insp.line_preview_for_test(0).unwrap();
+        assert_eq!(line, r#"{"event":"a","n":1}"#);
+    });
+
+    // Closing the drawer resets the choice: reopening starts on Raw.
+    choose(cx, Pretty);
+    assert_eq!(modes(cx), (Pretty, Pretty));
+    toggle_drawer(cx);
+    cx.update(|cx| assert!(!view.read(cx).cell_inspector.read(cx).is_open()));
+    toggle_drawer(cx);
+    select(cx, 1, 1);
+    assert_eq!(modes(cx), (Raw, Raw));
+}
+
+#[gpui_kit::test]
 fn rectangular_selection_smart_copy_contracts_streaming_and_error_preservation(
     cx: &mut TestAppContext,
 ) {
