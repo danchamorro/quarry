@@ -11,6 +11,10 @@ GitHub pull requests.
 
 ## [2026-12-08]
 
+### Changed
+
+- The Cell Inspector now keeps **Pretty JSON** selected as you move between cells, so browsing a column of JSON payloads no longer needs a click on every row. Cells that can't be pretty-printed show **Raw**, and closing the drawer resets the view to **Raw**. (#298)
+
 ### Fixed
 
 - Formatted duplicate, unique, and total row counts with thousands separators in the Find & Remove Duplicates preview banner, review status, and post-removal status notice (including singular wording for 1 extra duplicate row). (#297)
