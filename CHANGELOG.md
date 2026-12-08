@@ -14,6 +14,7 @@ GitHub pull requests.
 ### Changed
 
 - The Cell Inspector now keeps **Pretty JSON** selected as you move between cells, so browsing a column of JSON payloads no longer needs a click on every row. Cells that can't be pretty-printed show **Raw**, and closing the drawer resets the view to **Raw**. (#298)
+- Published the `v0.2.0-beta.10` pre-release and pointed the download links, install commands, and version references in `README.md`, `docs/LINUX_AND_OMARCHY.md`, `docs/USER_GUIDE.md`, and `quarrycsv.com` to it. (#300)
 
 ### Fixed
 

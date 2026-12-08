@@ -2,7 +2,7 @@
 
 This guide explains how to open, inspect, edit, filter, query, reshape, sort, slice, split, bookmark, watch, and save delimited files in the Quarry desktop app and `quarry` CLI on **macOS** and **Linux / Omarchy**.
 
-This guide covers all user-facing features shipped through **v0.2.0-beta.9** (and `main`). For an earlier downloaded build, use the matching release tag in GitHub’s branch selector.
+This guide covers all user-facing features shipped through **v0.2.0-beta.10** (and `main`). For an earlier downloaded build, use the matching release tag in GitHub’s branch selector.
 
 ## Contents
 
