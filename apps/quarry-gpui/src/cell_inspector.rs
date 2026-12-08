@@ -55,7 +55,9 @@ pub struct CellInspector {
     window_id: WindowId,
     focus_handle: FocusHandle,
     open: bool,
-    view_mode: InspectorViewMode,
+    /// The view the user last chose with **Raw** / **Pretty JSON**. It carries across cells while
+    /// the drawer stays open; [`Self::view_mode`] falls back to Raw for cells without pretty JSON.
+    preferred_view_mode: InspectorViewMode,
     force_json: bool,
     target: Option<InspectedTarget>,
     absent_cell: bool,
@@ -90,7 +92,7 @@ impl CellInspector {
             window_id,
             focus_handle,
             open: false,
-            view_mode: InspectorViewMode::Raw,
+            preferred_view_mode: InspectorViewMode::Raw,
             force_json: false,
             target: None,
             absent_cell: false,
@@ -145,7 +147,7 @@ impl CellInspector {
         self.absent_cell = false;
         self.waiting_for_row = false;
         self.loading = false;
-        self.view_mode = InspectorViewMode::Raw;
+        self.preferred_view_mode = InspectorViewMode::Raw;
         self.force_json = false;
         self.top_line = 0;
         self.h_offset_chars = 0;
@@ -160,7 +162,7 @@ impl CellInspector {
         self.absent_cell = false;
         self.waiting_for_row = false;
         self.loading = false;
-        self.view_mode = InspectorViewMode::Raw;
+        self.preferred_view_mode = InspectorViewMode::Raw;
         self.force_json = false;
         self.top_line = 0;
         self.h_offset_chars = 0;
@@ -178,23 +180,35 @@ impl CellInspector {
     }
 
     pub fn set_view_mode(&mut self, mode: InspectorViewMode, cx: &mut Context<Self>) {
-        if self.view_mode == mode {
+        if self.preferred_view_mode == mode {
             return;
         }
         if mode == InspectorViewMode::Pretty && !self.has_ready_pretty_json() {
             return;
         }
-        self.view_mode = mode;
-        self.top_line = 0;
-        self.h_offset_chars = 0;
-        self.scroll_handle
-            .scroll_to_item_strict(0, ScrollStrategy::Top);
+        let shown_before = self.view_mode();
+        self.preferred_view_mode = mode;
+        if self.view_mode() != shown_before {
+            self.top_line = 0;
+            self.h_offset_chars = 0;
+            self.scroll_handle
+                .scroll_to_item_strict(0, ScrollStrategy::Top);
+        }
         cx.notify();
+    }
+
+    /// The view the drawer shows for the current cell: the user's chosen view, except that a
+    /// cell without ready pretty JSON (still loading, invalid, or not JSON) always shows Raw.
+    fn view_mode(&self) -> InspectorViewMode {
+        if self.preferred_view_mode == InspectorViewMode::Pretty && self.has_ready_pretty_json() {
+            InspectorViewMode::Pretty
+        } else {
+            InspectorViewMode::Raw
+        }
     }
 
     pub fn toggle_force_json(&mut self, cx: &mut Context<Self>) {
         self.force_json = !self.force_json;
-        self.view_mode = InspectorViewMode::Raw;
         self.top_line = 0;
         self.h_offset_chars = 0;
         self.start_job_for_current_target(cx);
@@ -211,7 +225,7 @@ impl CellInspector {
         let Some(snap) = &self.snapshot else {
             return 0;
         };
-        if self.view_mode == InspectorViewMode::Pretty
+        if self.view_mode() == InspectorViewMode::Pretty
             && let Some(PrettyJsonResult::Ready { lines, .. }) = &snap.pretty_json
         {
             return lines.len();
@@ -251,7 +265,7 @@ impl CellInspector {
         let Some(snap) = &self.snapshot else {
             return 0;
         };
-        let (bytes, line_index): (&[u8], &quarry_workbench::LineIndex) = if self.view_mode
+        let (bytes, line_index): (&[u8], &quarry_workbench::LineIndex) = if self.view_mode()
             == InspectorViewMode::Pretty
             && let Some(PrettyJsonResult::Ready { text, lines }) = &snap.pretty_json
         {
@@ -306,7 +320,7 @@ impl CellInspector {
         let Some(snap) = &self.snapshot else {
             return;
         };
-        if self.view_mode == InspectorViewMode::Pretty
+        if self.view_mode() == InspectorViewMode::Pretty
             && let Some(PrettyJsonResult::Ready { text, .. }) = &snap.pretty_json
         {
             if text.len() > MAX_COPY_BYTES {
@@ -389,7 +403,6 @@ impl CellInspector {
                 self.absent_cell = false;
                 self.waiting_for_row = false;
                 self.loading = false;
-                self.view_mode = InspectorViewMode::Raw;
                 self.force_json = false;
                 self.top_line = 0;
                 self.h_offset_chars = 0;
@@ -415,7 +428,6 @@ impl CellInspector {
 
         if content_changed {
             self.force_json = false;
-            self.view_mode = InspectorViewMode::Raw;
             self.top_line = 0;
             self.h_offset_chars = 0;
         }
@@ -505,7 +517,7 @@ impl CellInspector {
     ) -> Option<(String, Vec<quarry_workbench::TokenSpan>, usize, bool, bool)> {
         let snap = self.snapshot.as_ref()?;
         let (bytes, line_index, format): (&[u8], &quarry_workbench::LineIndex, CellFormat) =
-            if self.view_mode == InspectorViewMode::Pretty
+            if self.view_mode() == InspectorViewMode::Pretty
                 && let Some(PrettyJsonResult::Ready { text, lines }) = &snap.pretty_json
             {
                 (text.as_bytes(), lines, CellFormat::Json)
@@ -676,7 +688,12 @@ impl CellInspector {
 
     #[cfg(test)]
     pub fn view_mode_for_test(&self) -> InspectorViewMode {
-        self.view_mode
+        self.view_mode()
+    }
+
+    #[cfg(test)]
+    pub fn preferred_view_mode_for_test(&self) -> InspectorViewMode {
+        self.preferred_view_mode
     }
 
     #[cfg(test)]
@@ -731,7 +748,7 @@ impl Render for CellInspector {
         let has_pretty = self.has_ready_pretty_json();
 
         let (format_label, stats_label) = if let Some(snap) = &self.snapshot {
-            let active_lines = if self.view_mode == InspectorViewMode::Pretty
+            let active_lines = if self.view_mode() == InspectorViewMode::Pretty
                 && let Some(PrettyJsonResult::Ready { lines, .. }) = &snap.pretty_json
             {
                 lines
@@ -975,7 +992,7 @@ impl Render for CellInspector {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_view_mode(InspectorViewMode::Raw, cx);
                 }));
-            let raw_btn = if self.view_mode == InspectorViewMode::Raw {
+            let raw_btn = if self.view_mode() == InspectorViewMode::Raw {
                 raw_btn.primary()
             } else {
                 raw_btn.ghost()
@@ -988,7 +1005,7 @@ impl Render for CellInspector {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_view_mode(InspectorViewMode::Pretty, cx);
                 }));
-            let pretty_btn = if self.view_mode == InspectorViewMode::Pretty {
+            let pretty_btn = if self.view_mode() == InspectorViewMode::Pretty {
                 pretty_btn.primary()
             } else {
                 pretty_btn.ghost()
@@ -1048,7 +1065,7 @@ impl Render for CellInspector {
             }
         }
 
-        let copy_tooltip = if self.view_mode == InspectorViewMode::Pretty && has_pretty {
+        let copy_tooltip = if self.view_mode() == InspectorViewMode::Pretty && has_pretty {
             "Copy formatted JSON"
         } else {
             "Copy raw cell"
@@ -1091,7 +1108,7 @@ impl Render for CellInspector {
 
         // Diagnostic banners (invalid JSON error position, nesting/size caps, line budget, invalid UTF-8)
         let long_line_notice: Option<String> = self.snapshot.as_ref().and_then(|snap| {
-            let (active_lines, active_bytes_len) = if self.view_mode == InspectorViewMode::Pretty
+            let (active_lines, active_bytes_len) = if self.view_mode() == InspectorViewMode::Pretty
                 && let Some(PrettyJsonResult::Ready { text, lines }) = &snap.pretty_json
             {
                 (lines, text.len())
