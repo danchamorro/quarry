@@ -9,6 +9,12 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-12-08]
+
+### Fixed
+
+- Widened the toolbar **Row** jump input so up to 10-digit row numbers (including 50M+ row jumps) stay fully visible while typing without horizontal clipping, with automatic expansion up to 168 px for even larger row counts or inputs. (#296)
+
 ## [2026-12-07]
 
 ### Changed

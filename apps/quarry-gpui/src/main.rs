@@ -189,6 +189,19 @@ use workbench::{
     WorkflowDialogKind,
 };
 
+const ROW_INPUT_MIN_DIGITS: usize = 10;
+const ROW_INPUT_DIGIT_WIDTH_PX: f32 = 8.5;
+const ROW_INPUT_CHROME_PX: f32 = 24.0;
+const ROW_INPUT_MAX_WIDTH_PX: f32 = 168.0;
+
+pub(crate) fn row_input_width_px(available_rows: u64, typed_chars: usize) -> f32 {
+    let available_digits = available_rows.max(1).ilog10() as usize + 1;
+    let target_digits = available_digits.max(typed_chars).max(ROW_INPUT_MIN_DIGITS);
+    (target_digits as f32 * ROW_INPUT_DIGIT_WIDTH_PX + ROW_INPUT_CHROME_PX)
+        .ceil()
+        .min(ROW_INPUT_MAX_WIDTH_PX)
+}
+
 pub struct QuarryWindow {
     window_id: WindowId,
     controller: Entity<WorkbenchController>,
@@ -202,6 +215,7 @@ pub struct QuarryWindow {
     cell_inspector: Entity<CellInspector>,
     command_palette: Entity<CommandPalette>,
     row_input: Entity<InputState>,
+    last_row_input_width_px: f32,
     vim_state: VimKeyState,
     vim_timeout_task: Option<Task<()>>,
     pending_tab_advance: Option<bool>,
@@ -794,10 +808,18 @@ impl QuarryWindow {
                 }
                 cx.notify();
             }),
-            cx.subscribe_in(&row_input, window, |this, _, event, _, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+            cx.subscribe_in(&row_input, window, |this, _, event, _, cx| match event {
+                InputEvent::PressEnter { .. } => {
                     this.go_to_row(cx);
                 }
+                InputEvent::Change => {
+                    let next_width = this.current_row_input_width_px(cx);
+                    if (next_width - this.last_row_input_width_px).abs() > f32::EPSILON {
+                        this.last_row_input_width_px = next_width;
+                        cx.notify();
+                    }
+                }
+                _ => {}
             }),
         ];
         let weak = cx.weak_entity();
@@ -821,6 +843,7 @@ impl QuarryWindow {
             cell_inspector,
             command_palette,
             row_input,
+            last_row_input_width_px: row_input_width_px(0, 1),
             vim_state: VimKeyState::default(),
             vim_timeout_task: None,
             pending_tab_advance: None,
@@ -1801,6 +1824,16 @@ impl QuarryWindow {
             .controller
             .update(cx, |controller, cx| controller.request_quit(cx));
         self.handle_review_action(action, window, cx);
+    }
+
+    fn current_row_input_width_px(&self, cx: &App) -> f32 {
+        let available_rows = self
+            .controller
+            .read(cx)
+            .active_document(self.window_id)
+            .map_or(0, |doc| doc.grid_total_rows());
+        let typed_chars = self.row_input.read(cx).text().len_chars();
+        row_input_width_px(available_rows, typed_chars)
     }
 
     fn go_to_row(&mut self, cx: &mut Context<Self>) {
@@ -6856,9 +6889,10 @@ impl QuarryWindow {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn render_toolbar(
-        &self,
+        &mut self,
         filename: String,
         loaded: bool,
+        available_rows: u64,
         busy: bool,
         show_whitespace: bool,
         semantic_tinting: bool,
@@ -6872,6 +6906,9 @@ impl QuarryWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let row_input_width =
+            row_input_width_px(available_rows, self.row_input.read(cx).text().len_chars());
+        self.last_row_input_width_px = row_input_width;
         let format = self
             .panels
             .update(cx, |panels, cx| panels.render_format(window, cx));
@@ -6915,9 +6952,13 @@ impl QuarryWindow {
             .child(div().text_color(cx.theme().muted_foreground).child("Row"))
             .child(
                 Input::new(&self.row_input)
+                    .id("row-input")
                     .aria_label("Go to row")
                     .small()
-                    .w(px(56.))
+                    .px(px(6.))
+                    .w(px(row_input_width))
+                    .flex_shrink_0()
+                    .font_features(grid::tabular_font_features())
                     .disabled(!loaded),
             )
             .child(
@@ -8039,9 +8080,11 @@ impl Render for QuarryWindow {
                 .as_ref()
                 .map(|snap| snap.live_watch.clone())
                 .unwrap_or_default();
+            let available_rows = info.as_ref().map_or(0, |snap| snap.available_rows);
             body = body.child(self.render_toolbar(
                 filename.clone(),
                 loaded,
+                available_rows,
                 busy,
                 show_whitespace,
                 semantic_tinting,
