@@ -6,7 +6,7 @@
 //! `(row, column, generation)`, and maps classes to non-amber WCAG AA [`Palette`] tokens.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::PathBuf;
 
 use crate::theme::{Palette, Rgba, looks_numeric};
@@ -253,56 +253,9 @@ impl SemanticTintPreferences {
                 "Could not determine a configuration directory for view preferences.".into(),
             );
         };
-        let parent = path
-            .parent()
-            .ok_or_else(|| "Invalid view preferences path.".to_owned())?;
-        #[cfg(unix)]
-        let parent_existed = parent.is_dir();
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("Could not create config directory: {error}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if !parent_existed {
-                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-            }
-        }
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("view-preferences");
-        let tmp_name = format!(
-            ".{file_name}.{}.{}.tmp",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        );
-        let tmp_path = parent.join(tmp_name);
         let payload = format!("semantic_tinting={}\n", self.enabled);
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts
-            .open(&tmp_path)
-            .map_err(|error| format!("Could not create view preferences file: {error}"))?;
-        if let Err(error) = file
-            .write_all(payload.as_bytes())
-            .and_then(|_| file.sync_all())
-        {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(format!("Could not write view preferences: {error}"));
-        }
-        drop(file);
-        if let Err(error) = std::fs::rename(&tmp_path, path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(format!("Could not save view preferences: {error}"));
-        }
-        Ok(())
+        crate::private_file::write_private_preferences(path, payload.as_bytes())
+            .map_err(|error| format!("Could not save view preferences: {error}"))
     }
 }
 
