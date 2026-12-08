@@ -7670,6 +7670,19 @@ fn cell_inspector_keeps_chosen_json_view_across_cells_until_closed(cx: &mut Test
     select(cx, 0, 0);
     assert_eq!(modes(cx), (Raw, Pretty));
 
+    // Selecting a whole row leaves the drawer without a cell, but keeps the choice.
+    let win_id = cx.update(|cx| view.read(cx).window_id);
+    cx.update(|cx| {
+        controller.update(cx, |c, cx| c.select_row_active(win_id, 2, false, false, cx));
+    });
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.cell_inspector
+            .read(cx)
+            .inspected_coord_for_test()
+            .is_none()
+    });
+    assert_eq!(modes(cx), (Raw, Pretty));
+
     // Returning to a valid JSON cell, in any row, shows Pretty JSON again.
     select(cx, 0, 1);
     assert_eq!(modes(cx), (Pretty, Pretty));
@@ -7678,6 +7691,22 @@ fn cell_inspector_keeps_chosen_json_view_across_cells_until_closed(cx: &mut Test
     choose(cx, Raw);
     select(cx, 1, 1);
     assert_eq!(modes(cx), (Raw, Raw));
+
+    // Clicking Raw on an invalid JSON cell (where Raw is already shown) still records the choice,
+    // so the next valid JSON cell stays on its one-line raw text.
+    choose(cx, Pretty);
+    select(cx, 2, 1);
+    assert_eq!(modes(cx), (Raw, Pretty));
+    choose(cx, Raw);
+    assert_eq!(modes(cx), (Raw, Raw));
+    select(cx, 0, 1);
+    assert_eq!(modes(cx), (Raw, Raw));
+    cx.update(|cx| {
+        let insp = view.read(cx).cell_inspector.read(cx);
+        assert_eq!(insp.line_count_for_test(), 1);
+        let (line, _) = insp.line_preview_for_test(0).unwrap();
+        assert_eq!(line, r#"{"event":"a","n":1}"#);
+    });
 
     // Closing the drawer resets the choice: reopening starts on Raw.
     choose(cx, Pretty);

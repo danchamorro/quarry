@@ -1065,7 +1065,7 @@ impl Render for CellInspector {
             }
         }
 
-        let copy_tooltip = if self.view_mode() == InspectorViewMode::Pretty && has_pretty {
+        let copy_tooltip = if self.view_mode() == InspectorViewMode::Pretty {
             "Copy formatted JSON"
         } else {
             "Copy raw cell"
