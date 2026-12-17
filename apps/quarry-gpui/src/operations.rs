@@ -67,7 +67,7 @@ impl DialogAnchor {
 }
 
 #[derive(Clone)]
-struct Choice {
+pub(crate) struct Choice {
     value: usize,
     title: SharedString,
 }
@@ -84,9 +84,9 @@ impl SelectItem for Choice {
     }
 }
 
-type ChoiceState = SelectState<SearchableVec<Choice>>;
+pub(crate) type ChoiceState = SelectState<SearchableVec<Choice>>;
 
-fn choices(labels: impl IntoIterator<Item = String>) -> Vec<Choice> {
+pub(crate) fn choices(labels: impl IntoIterator<Item = String>) -> Vec<Choice> {
     labels
         .into_iter()
         .enumerate()
@@ -97,7 +97,7 @@ fn choices(labels: impl IntoIterator<Item = String>) -> Vec<Choice> {
         .collect()
 }
 
-fn make_select(
+pub(crate) fn make_select(
     labels: impl IntoIterator<Item = String>,
     selected: usize,
     searchable: bool,

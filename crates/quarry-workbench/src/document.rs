@@ -7074,7 +7074,7 @@ impl Document {
     }
 
     /// Resolves the effective display-space range for Smart Copy (`Copy Range / Smart Copy`).
-    fn resolve_smart_copy_range(&self) -> Result<DisplayCellRange, SmartCopyError> {
+    pub(crate) fn resolve_smart_copy_range(&self) -> Result<DisplayCellRange, SmartCopyError> {
         if let Some(range) = self.active_cell_range() {
             return Ok(range);
         }

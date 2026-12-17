@@ -1,0 +1,415 @@
+//! One dialog for the first-row preview, field mapping, format controls and
+//! checked export. All file reads and the whole-document checks run off-thread.
+mod controls;
+mod render;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Sizable, WindowExt,
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
+    input::{Input, InputEvent, InputState},
+    select::{SearchableVec, Select, SelectEvent},
+};
+use gpui_kit::{prelude::*, *};
+use quarry_core::json_export::{
+    Control, Empty, Format, KeyStyle, Kind, Mapping, Missing, Report, Shape,
+};
+use quarry_workbench::json_export::{Action as Operation, Done, Input as Snapshot, Request, Scope};
+use quarry_workbench::{format_bytes, group_digits};
+
+use crate::operations::{Choice, ChoiceState, DialogAnchor, DialogTarget, make_select};
+use controls::{Editors, FieldRow};
+
+const SAMPLES: [u64; 5] = [1, 3, 10, 25, 100];
+const PAGE_SIZE: usize = 10;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Output,
+    Fields,
+    Values,
+}
+
+struct JsonDialog {
+    target: DialogTarget,
+    input: Arc<Snapshot>,
+    scope: usize,
+    mapping: Mapping,
+    // Changing scope and coming back restores edits to that scope.
+    previous: Vec<Option<Mapping>>,
+    page: Page,
+    field_page: usize,
+    field_total: usize,
+    editors: Editors,
+    fields: Vec<FieldRow>,
+    rows: u64,
+    preview: Option<Result<String, String>>,
+    preview_control: Control,
+    checked: Option<Report>,
+    notice: Option<Result<String, String>>,
+    preset: Option<PathBuf>,
+    clipboard: Option<(u64, Option<crate::ClipboardFingerprint>)>,
+    picking: bool,
+    anchor: DialogAnchor,
+    _observer: Subscription,
+}
+
+impl Drop for JsonDialog {
+    fn drop(&mut self) {
+        self.preview_control.cancel();
+    }
+}
+
+pub fn open(
+    target: DialogTarget,
+    input: Arc<Snapshot>,
+    selection: bool,
+    closed: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scope = if selection {
+        let Some(scope) = input
+            .scopes
+            .iter()
+            .position(|s| s.scope == Scope::Selection)
+        else {
+            target.controller.update(cx, |c, cx| {
+                c.set_window_message(
+                    target.window_id,
+                    Some(quarry_workbench::AppMessage::warning(
+                        "Select the cells to export again.",
+                    )),
+                    cx,
+                )
+            });
+            closed(window, cx);
+            return;
+        };
+        scope
+    } else {
+        0
+    };
+    let anchor = DialogAnchor::new(cx);
+    let body = cx.new(|cx| {
+        let observer = cx.observe_in(
+            &target.controller,
+            window,
+            |this: &mut JsonDialog, _, window, cx| this.poll(window, cx),
+        );
+        let mapping = input.default_mapping(scope);
+        let editors = Editors::new(&input, scope, &mapping, SAMPLES[1], window, cx);
+        let mut this = JsonDialog {
+            previous: vec![None; input.scopes.len()],
+            input,
+            target,
+            scope,
+            mapping,
+            page: Page::Output,
+            field_page: 0,
+            field_total: 0,
+            editors,
+            fields: vec![],
+            rows: SAMPLES[1],
+            preview: None,
+            preview_control: Control::default(),
+            checked: None,
+            notice: None,
+            preset: None,
+            clipboard: None,
+            picking: false,
+            anchor,
+            _observer: observer,
+        };
+        this.schedule_preview(false, cx);
+        this
+    });
+    let closed = std::rc::Rc::new(closed);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let view = body.clone();
+        let cancel = body.clone();
+        let closed = closed.clone();
+        let width = (window.viewport_size().width - px(40.)).min(px(1080.));
+        dialog
+            .title("Export to JSON")
+            .w(width)
+            .overlay_closable(false)
+            .keyboard(true)
+            .close_button(!body.read(cx).locked(cx))
+            .content(move |content, _, _| content.child(view.clone()))
+            .on_ok(|_, _, _| false)
+            .on_cancel(move |_, _, cx| {
+                let dialog = cancel.read(cx);
+                if dialog.locked(cx) {
+                    dialog.target.controller.read(cx).json().cancel();
+                    false
+                } else {
+                    true
+                }
+            })
+            .on_close(move |_, window, cx| closed(window, cx))
+    });
+}
+
+impl JsonDialog {
+    fn locked(&self, cx: &App) -> bool {
+        self.picking || self.target.controller.read(cx).json().busy()
+    }
+
+    fn count(&self) -> u64 {
+        self.input.scopes[self.scope].source.row_count()
+    }
+
+    fn schedule_preview(&mut self, delay: bool, cx: &mut Context<Self>) {
+        self.preview_control.cancel();
+        self.preview_control = Control::default();
+        self.preview = None;
+        let control = self.preview_control.clone();
+        let rows = self.rows;
+        cx.spawn(async move |weak, cx| {
+            if delay {
+                cx.background_executor()
+                    .timer(Duration::from_millis(110))
+                    .await;
+            }
+            if control.is_cancelled() {
+                return;
+            }
+            let Ok((input, scope, mapping)) =
+                weak.update(cx, |s, _| (s.input.clone(), s.scope, s.mapping.clone()))
+            else {
+                return;
+            };
+            let stop = control.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { input.preview(scope, &mapping, rows, &stop) })
+                .await;
+            let _ = weak.update(cx, |s, cx| {
+                if control.is_cancelled() {
+                    return;
+                }
+                if let Ok(sample) = &result
+                    && rows >= s.count()
+                {
+                    s.checked = Some(Report {
+                        rows: s.count(),
+                        bytes: sample.len() as u64,
+                    });
+                }
+                s.preview = Some(result);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.checked = None;
+        self.notice = None;
+        self.preset = None;
+        self.schedule_preview(true, cx);
+    }
+
+    fn switch_scope(&mut self, scope: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if scope == self.scope {
+            return;
+        }
+        let mapping = self.previous[scope]
+            .take()
+            .unwrap_or_else(|| self.input.default_mapping(scope));
+        self.previous[self.scope] = Some(std::mem::replace(&mut self.mapping, mapping));
+        self.scope = scope;
+        self.rebuild(window, cx);
+        self.changed(cx);
+    }
+
+    fn rebuild(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editors = Editors::new(
+            &self.input,
+            self.scope,
+            &self.mapping,
+            self.rows,
+            window,
+            cx,
+        );
+        self.field_page = 0;
+        self.fields.clear();
+        if self.page == Page::Fields {
+            self.refresh_fields(window, cx);
+        }
+    }
+
+    fn start(&mut self, action: Operation, cx: &mut Context<Self>) {
+        if self.locked(cx) {
+            return;
+        }
+        self.notice = None;
+        if matches!(action, Operation::Copy) {
+            self.clipboard = Some((
+                crate::bump_clipboard_generation(cx),
+                crate::clipboard_fingerprint(cx),
+            ));
+        }
+        let request = Request {
+            input: self.input.clone(),
+            scope: self.scope,
+            mapping: self.mapping.clone(),
+            action,
+        };
+        let result = self.target.controller.update(cx, |c, cx| {
+            c.json_start(self.target.window_id, self.target.doc_id, request, cx)
+        });
+        if let Err(err) = result {
+            self.notice = Some(Err(err));
+            self.clipboard = None;
+        }
+        cx.notify();
+    }
+
+    fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self
+            .target
+            .controller
+            .update(cx, |c, _| c.json_result(self.target.window_id));
+        if let Some(result) = result {
+            self.notice = Some(match result {
+                Err(e) => Err(e),
+                Ok(Done::Checked(report)) => {
+                    self.checked = Some(report);
+                    Ok(format!(
+                        "All {} rows validated · {} bytes",
+                        group_digits(report.rows),
+                        group_digits(report.bytes)
+                    ))
+                }
+                Ok(Done::Written(path, report)) => {
+                    self.checked = Some(report);
+                    Ok(format!(
+                        "Exported {} rows · {} bytes to {}",
+                        group_digits(report.rows),
+                        group_digits(report.bytes),
+                        path.display()
+                    ))
+                }
+                Ok(Done::Copied(text)) => {
+                    if self.clipboard.take()
+                        == Some((
+                            crate::current_clipboard_generation(cx),
+                            crate::clipboard_fingerprint(cx),
+                        ))
+                    {
+                        let len = text.len() as u64;
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        self.checked = Some(Report {
+                            rows: self.count(),
+                            bytes: len,
+                        });
+                        Ok(format!(
+                            "Copied all {} rows · {} bytes",
+                            group_digits(self.count()),
+                            group_digits(len)
+                        ))
+                    } else {
+                        Err("Clipboard changed during conversion. Copy again to replace it.".into())
+                    }
+                }
+                Ok(Done::Loaded(path, mapping)) => {
+                    self.mapping = mapping;
+                    self.checked = None;
+                    self.rebuild(window, cx);
+                    self.schedule_preview(false, cx);
+                    self.preset = Some(path.clone());
+                    Ok(format!("Loaded {}", filename(&path)))
+                }
+                Ok(Done::Saved(path)) => {
+                    self.preset = Some(path.clone());
+                    Ok(format!("Saved preset {}", filename(&path)))
+                }
+            });
+            self.clipboard = None;
+        }
+        cx.notify();
+    }
+
+    fn pick_new(&mut self, preset: bool, cx: &mut Context<Self>) {
+        if self.locked(cx) {
+            return;
+        }
+        let suggested = self.input.suggested_path(self.mapping.format, preset);
+        let directory = suggested.parent().unwrap_or(Path::new("."));
+        let picker = cx.prompt_for_new_path(directory, Some(&filename(&suggested)));
+        self.picking = true;
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let selection = picker.await;
+            let _ = weak.update(cx, |s, cx| {
+                s.picking = false;
+                match selection {
+                    Ok(Ok(Some(path))) => {
+                        let action = if preset {
+                            Operation::SavePreset(path)
+                        } else {
+                            Operation::Write(path, s.checked.map(|r| r.bytes))
+                        };
+                        s.start(action, cx);
+                    }
+                    Ok(Err(err)) => s.notice = Some(Err(err.to_string())),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        if self.locked(cx) {
+            return;
+        }
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Load JSON preset".into()),
+        });
+        self.picking = true;
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let selection = picker.await;
+            let _ = weak.update(cx, |s, cx| {
+                s.picking = false;
+                match selection {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            s.start(Operation::LoadPreset(path), cx);
+                        }
+                    }
+                    Ok(Err(err)) => s.notice = Some(Err(err.to_string())),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn copy_text(&mut self, text: String, message: &str, cx: &mut Context<Self>) {
+        crate::bump_clipboard_generation(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.notice = Some(Ok(message.into()));
+        cx.notify();
+    }
+}
+
+fn filename(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}

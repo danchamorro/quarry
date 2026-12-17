@@ -2,6 +2,7 @@ mod cell_inspector;
 mod command_palette;
 mod find_bar;
 mod grid;
+mod json_dialog;
 mod menus;
 mod operations;
 mod panels;
@@ -161,7 +162,7 @@ use menus::{
     AboutQuarry, CheckForUpdates, CleanupColumns, ClearBookmarks, CloseTab, CloseWindow,
     CombineColumns, CombineFiles, CopyAsCsv, CopyAsJson, CopyAsMarkdown, CopyAsSqlIn, CopyAsTsv,
     CopySelection, DeleteSelectedColumns, DeleteSelectedRows, DiscardChanges, EditCell,
-    ExportFiltered, FindDuplicates, FindNext, FindPrevious, FindText, GoToRowOrColumn,
+    ExportFiltered, ExportJson, FindDuplicates, FindNext, FindPrevious, FindText, GoToRowOrColumn,
     InsertColumns, InsertRows, InspectFile, JoinFiles, MenuCheckState, MoveColumns,
     MoveTabToNewWindow, NewWindow, NextBookmark, NextTab, OpenCommandPalette, OpenContextMenu,
     OpenFile, OpenIso88591, OpenKeybindings, OpenSection, OpenUtf8, OpenUtf16Be, OpenUtf16Le,
@@ -4002,6 +4003,10 @@ impl QuarryWindow {
                 restore_focus = false;
                 self.save_as_utf8_action(&SaveAsUtf8, window, cx);
             }
+            CommandId::ExportJson => {
+                restore_focus = false;
+                self.export_json_action(&ExportJson, window, cx);
+            }
             CommandId::ExportFiltered => {
                 restore_focus = false;
                 self.export_filtered_action(&ExportFiltered, window, cx);
@@ -4612,6 +4617,7 @@ impl QuarryWindow {
         let raw_shared = raw_opt.map(std::sync::Arc::new);
         let raw_for_eq = raw_shared.clone();
         let raw_for_neq = raw_shared.clone();
+        let can_export_json = self.command_enabled(CommandId::ExportJson, cx);
         let has_value = raw_shared.is_some();
 
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
@@ -4622,6 +4628,7 @@ impl QuarryWindow {
             let w_tsv = weak.clone();
             let w_csv = weak.clone();
             let w_json = weak.clone();
+            let w_export_json = weak.clone();
             let w_sql = weak.clone();
             let w_md = weak.clone();
             let w_edit = weak.clone();
@@ -4763,6 +4770,16 @@ impl QuarryWindow {
                 }),
             )
             .separator()
+            .item(
+                PopupMenuItem::new("Export Selection to JSON…")
+                    .disabled(!can_export_json)
+                    .on_click(move |_, window, cx| {
+                        let _ = w_export_json.update(cx, |this, cx| {
+                            this.close_grid_context_menu_and_restore_focus(window, cx);
+                            this.open_json_export(true, window, cx);
+                        });
+                    }),
+            )
             .item(
                 PopupMenuItem::new("Edit Cell…")
                     .disabled(!can_edit)
@@ -5763,6 +5780,51 @@ impl QuarryWindow {
             controller.update(cx, |c, _| c.release_workflow_dialog(kind, window_id));
             restore(window, cx);
         }
+    }
+
+    fn export_json_action(&mut self, _: &ExportJson, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_json_export(false, window, cx);
+    }
+
+    fn open_json_export(
+        &mut self,
+        use_selection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing || self.confirming || !self.command_enabled(CommandId::ExportJson, cx) {
+            return;
+        }
+        let Some(info) = self.snapshot(cx) else {
+            return;
+        };
+        if !self.controller.update(cx, |c, cx| {
+            c.claim_workflow_dialog(WorkflowDialogKind::Json, self.window_id, cx)
+        }) {
+            return;
+        }
+        let input = self
+            .controller
+            .read(cx)
+            .json_input(self.window_id, info.document_id);
+        let input = match input {
+            Ok(input) => input,
+            Err(message) => {
+                self.controller.update(cx, |c, _| {
+                    c.release_workflow_dialog(WorkflowDialogKind::Json, self.window_id)
+                });
+                self.set_message(AppMessage::warning(message), cx);
+                self.restore_grid_focus(window, cx);
+                return;
+            }
+        };
+        self.set_editing(true, cx);
+        self.command_palette
+            .update(cx, |p, cx| p.close_without_focus_event(cx));
+        self.panels.update(cx, |p, cx| p.close(window, cx));
+        let target = self.dialog_target(info.document_id);
+        let closed = self.workflow_dialog_closed_callback(WorkflowDialogKind::Json, cx);
+        json_dialog::open(target, input, use_selection, closed, window, cx);
     }
 
     fn split_file_action(&mut self, _: &SplitFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -8047,6 +8109,9 @@ impl Render for QuarryWindow {
             .on_action(cx.listener(Self::toggle_query_bar_action))
             .on_action(cx.listener(Self::toggle_cell_inspector_action))
             .on_action(cx.listener(Self::toggle_bookmarks_action))
+            .when(self.command_enabled(CommandId::ExportJson, cx), |el| {
+                el.on_action(cx.listener(Self::export_json_action))
+            })
             .when(self.command_enabled(CommandId::SplitFile, cx), |el| {
                 el.on_action(cx.listener(Self::split_file_action))
             })

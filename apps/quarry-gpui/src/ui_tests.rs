@@ -11329,3 +11329,97 @@ fn duplicates_banner_and_removal_status_format_large_counts_with_separators(
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn json_export_uses_live_options_and_releases_document_on_close(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mapped.csv");
+    let csv = "code,customer.name,qty,private\n007,Ada,3,omit\n019,Renée,2,hidden\n";
+    std::fs::write(&path, csv).unwrap();
+    let controller = init_test_app(cx);
+    let (win, view) = open_test_window(cx, &controller);
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![path.clone()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..Default::default()
+                },
+                None,
+                window,
+                cx,
+            )
+        });
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| s.index_done)
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+        window.dispatch_action(Box::new(super::ExportJson), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("json-check").visible());
+        for id in [
+            "json-lines-format",
+            "json-nested",
+            "json-auto",
+            "json-fields-page",
+        ] {
+            window.click(id, cx);
+            window.render_frame(cx);
+        }
+        window.click(("json-include", 3usize), cx);
+        window.render_frame(cx);
+        window.click("json-copy", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |_, _, cx| {
+        !controller.read(cx).json().busy()
+            && cx.read_from_clipboard().and_then(|c| c.text()).as_deref() != Some("before")
+    });
+    let expected = concat!(
+        "{\"code\":\"007\",\"customer\":{\"name\":\"Ada\"},\"qty\":3}\n",
+        "{\"code\":\"019\",\"customer\":{\"name\":\"Renée\"},\"qty\":2}\n"
+    );
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(expected)
+    );
+    cx.update_window(win.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("json-close", cx);
+        window.render_frame(cx);
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(
+            window, cx
+        ));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            assert!(!q.editing);
+            assert!(q.command_enabled(quarry_workbench::CommandId::ExportJson, cx));
+            q.apply_display_range((0, 0), (1, 1), window, cx);
+            q.open_json_export(true, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("json-copy").visible());
+        window.click("json-copy", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |_, _, cx| {
+        !controller.read(cx).json().busy()
+            && cx.read_from_clipboard().and_then(|c| c.text()).as_deref() != Some(expected)
+    });
+    let selection = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(selection.contains("\"customer.name\": \"Renée\""));
+    assert!(!selection.contains("private") && !selection.contains("qty"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), csv);
+}
