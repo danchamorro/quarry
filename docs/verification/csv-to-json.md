@@ -1,0 +1,178 @@
+# Verify CSV to JSON and JSON Lines
+
+Use a fresh directory on macOS and Linux. Use the desktop application and `quarry` CLI from the same build. Capture the starting grid, the mapping before and after correction, validation results, and the files produced on each platform. Keep evidence outside the disposable directory.
+
+## Create synthetic inputs
+
+If you already have a disposable `RUN_DIR`, keep it. The following commands need a shell and Python 3.
+
+```sh
+if [ -z "${RUN_DIR:-}" ]; then RUN_DIR=$(mktemp -d /tmp/quarry-verify-json-XXXXXX); fi
+mkdir -p "$RUN_DIR/fixtures"
+cd "$RUN_DIR/fixtures"
+cat > "api-orders.csv" <<'CSV'
+order_id,customer_name,ship_city,amount,paid,tags,metadata,private_note
+00042,Ada,Oslo,19.95,true,fragile|gift,"{""size"":""S""}",Internal
+00043,Noor,Lima,9.50,false,local|rush,"{""size"":""M""}",Private
+00044,Renée,Montréal,119.40,true,priority|local,"{""size"":""L""}",Internal
+00045,Kim,Seoul,22.80,true,gift|rush,"{""size"":""S""}",Internal
+00046,Ira,Berlin,34.05,false,rush|fragile,"{""size"":""M""}",Private
+00047,Luz,Madrid,0.00,true,fragile|rush,"{""size"":""L""}",Private
+CSV
+cat > "order-example.json" <<'JSON'
+{
+  "orderId": "EXAMPLE",
+  "customer": {"name": "Demo", "address": {"city": "Demo"}},
+  "payment": {"amount": 0, "paid": false},
+  "tags": ["placeholder"],
+  "metadata": {"size": "unused"}
+}
+JSON
+cat > "order-feed.csv" <<'CSV'
+order_id,customer.name,customer.city,quantity,paid,tags,metadata
+00042,Ada,Oslo,2,true,fragile|gift,"{""size"":""S""}"
+00043,Noor,Lima,1,false,local,"{""size"":""M""}"
+00044,Renée,Montréal,12,true,priority|local,"{""size"":""L""}"
+00045,Kim,Seoul,N/A,true,gift,"{""size"":""S""}"
+00046,Ira,Berlin,N/A,false,rush|fragile,"{""size"":""M""}"
+00047,Luz,Madrid,10,N/A,fragile,"{""size"":""L""}"
+CSV
+cat > "orders-api.csv" <<'CSV'
+order_id,customer.name,customer.city,quantity,total,paid,tags,metadata
+00042,Ada,Oslo,2,19.95,true,fragile|gift,"{""size"":""S""}"
+00043,Noor,Lima,1,9.50,false,local|rush,"{""size"":""M""}"
+00044,Renée,Montréal,12,119.40,true,priority|local,"{""size"":""L""}"
+00045,Kim,Seoul,4,22.80,true,gift|rush,"{""size"":""S""}"
+00046,Ira,Berlin,3,34.05,false,rush|fragile,"{""size"":""M""}"
+00047,Luz,Madrid,10,0.00,true,fragile|rush,"{""size"":""L""}"
+CSV
+```
+
+## Match a nested API payload
+
+1. Open `api-orders.csv`. Choose **File → Export to JSON…**. Verify six data rows, eight fields and a preview with `"00042"` and `"19.95"` as strings. If names appear as data, close the dialog, select **Format → Header → First row is header → Reopen** and try again. At a narrow width use **Preview & code** and **Edit mapping** to switch panels.
+2. Choose **Match example → Open JSON file…** and select `order-example.json`. Expect six of seven fields to match. **Apply mapping** stays disabled. **Show unmatched** should focus `customer.address.city`. Choose `ship_city`. Confirm the live preview now has a nested address, numeric `amount`, boolean `paid`, a two-item `tags` list and a real object for `metadata`. Click **Back** and check that the original preview is intact.
+3. Copy the contents of the example file, select **Paste JSON** and repeat the binding. Choose **Apply mapping**. Verify that `private_note` is excluded. Click a preview value to reveal its source field. Use **Check all** and expect **6 rows validated** and **1,551 bytes**.
+4. Copy **TypeScript**, **Schema** and **CLI** into temporary files. Confirm the command includes the mapping and writes to stdout. Use **Save preset…** with the suggested `api-orders.quarry-json.json` name. Open **Export…**, cancel the picker, and verify that no data file appeared. Then export to `api-orders.json`. The CSV must remain unchanged.
+5. Close the dialog with **Esc** if it is still open. Reopen via **Cmd/Ctrl+K**, search for **Export to JSON**, load the preset, and verify the same preview. Choose **JSON Lines** and export to `api-orders.ndjson`. Inspect the clipboard and persisted data separately.
+
+From the fixtures directory, compare the GUI files to independent commands and the CSV itself.
+
+```sh
+quarry convert api-orders.csv --header first-row --pretty --example order-example.json \
+  --bind customer.address.city=ship_city --output - > from-example.json
+quarry convert api-orders.csv --header first-row --profile api-orders.quarry-json.json \
+  --output - > from-preset.json
+quarry convert - --header first-row --profile api-orders.quarry-json.json \
+  --to ndjson --output - < api-orders.csv > from-stdin.ndjson
+cmp api-orders.json from-example.json
+cmp api-orders.json from-preset.json
+cmp api-orders.ndjson from-stdin.ndjson
+python3 - <<'PY'
+import csv, json
+from pathlib import Path
+
+source = list(csv.DictReader(Path("api-orders.csv").open(encoding="utf-8")))
+expected = [
+    dict(orderId=r["order_id"],
+         customer=dict(name=r["customer_name"], address=dict(city=r["ship_city"])),
+         payment=dict(amount=float(r["amount"]), paid=r["paid"] == "true"),
+         tags=r["tags"].split("|"), metadata=json.loads(r["metadata"]))
+    for r in source
+]
+data = Path("api-orders.json").read_bytes()
+lines = Path("api-orders.ndjson").read_bytes().splitlines()
+assert len(data) == 1551 and len(expected) == 6
+assert json.loads(data) == [json.loads(line) for line in lines] == expected
+preset = Path("api-orders.quarry-json.json").read_text()
+assert all(s not in preset for s in ("00042", "Oslo", "placeholder", "api-orders.csv"))
+print("Verified each output key, type, value and row in both formats")
+PY
+```
+
+
+## Replay the preset against a changed delivery
+
+Create a second file in the same fixtures directory. This delivery moves columns, drops an unused column and adds a new `city_code`.
+
+```sh
+python3 - <<'PY'
+import csv
+from pathlib import Path
+source = Path("api-orders.csv")
+columns = ["customer_name", "city_code", "paid", "amount",
+           "ship_city", "order_id", "metadata", "tags"]
+with source.open(encoding="utf-8", newline="") as before, \
+     open("next-week.csv", "w", encoding="utf-8", newline="") as after:
+    writer = csv.DictWriter(after, columns, lineterminator="\n")
+    writer.writeheader()
+    for record in csv.DictReader(before):
+        del record["private_note"]
+        writer.writerow(dict(record, city_code="private"))
+PY
+```
+
+Open `next-week.csv`, choose **Export to JSON… → Load preset…** and select `api-orders.quarry-json.json`. Inspect the positions in **Review preset columns**. Check that `city_code` is excluded and `private_note` is marked absent. **Back** must leave the original layout unchanged. Load again, click **Match by name** and check that **Copy CLI** includes `--match-headers`. Export to `next-week.json`.
+
+```sh
+# Strict matching must refuse to write a reordered file.
+if quarry convert next-week.csv --header first-row --profile api-orders.quarry-json.json \
+    --output strict.json 2>strict.log
+then
+    echo "Expected a header mismatch" >&2
+    exit 1
+fi
+grep -q 'header mismatch' strict.log
+test ! -e strict.json
+# The explicit match must recreate the original export.
+quarry convert next-week.csv --header first-row --profile api-orders.quarry-json.json \
+  --match-headers --output - > from-next-week.json
+cmp next-week.json from-next-week.json
+cmp next-week.json api-orders.json
+```
+
+## Find late errors and fix the rules
+
+1. Open `order-feed.csv` with first-row headers. Set `quantity` to **Integer** and `paid` to **Boolean** under **Fields**. Leave the sample at three rows. Those rows should be valid.
+2. Choose **Check all**. Expect three invalid cells in two columns. **Issues** identifies row 4 column 4 and row 6 column 5. **Copy issues** should contain the row and column numbers without the cell contents. Export must be disabled. **Edit field** should take you to the matching rule.
+3. Choose **Values**, add `N/A` as a null marker and press Enter. Check again. Expect six valid rows and 1,155 bytes. **Copy JSON** and parse the clipboard. The bad quantities in rows 4 and 5 and the bad boolean in row 6 must now be `null`.
+4. Close the dialog. Select two rows and two columns in the grid and use **Export Selection to JSON…** from the context menu. Check the shape, values and field order. Apply a filter on `paid` for `true`. Reopen the exporter. The default scope must have three rows. **Whole file** must have six and warn that it ignores the filter.
+5. Make a cell edit without saving. Check the value in the preview and clipboard and confirm that **CLI** explains why it cannot reproduce the edit. Close the dialog, undo the edit and verify the source is unchanged.
+
+## Exclude columns across search results
+
+Run the following in the fixtures folder.
+
+```sh
+python3 - <<'COLUMN'
+import csv
+with open("supplier.csv","w",newline="",encoding="utf8") as f:
+    w=csv.writer(f)
+    w.writerow(["id"]+[f"private_{i}" for i in range(1,22)]+["city"])
+    for i,city in enumerate(["Lima","Oslo","Montréal","東京"],start=7):
+        w.writerow([f"{i:03}"]+[i*1000+j for j in range(1,22)]+[city]+(["late"] if i==10 else []))
+COLUMN
+```
+
+1. Open `supplier.csv`. Choose **Export to JSON…**. With first-row headers, the last row introduces an unnamed 24th column. Confirm the blank key error. Choose **Skip unnamed (1)**. The preview should have 23 fields. The source should still have 24 columns.
+2. Open **Fields**, search for `PRIVATE_`, then choose **Exclude 21**. Verify only `id` and `city` remain, even though there were three pages of matches. Try including the matches, then exclude them again.
+3. Choose **Copy JSON**, export to `supplier.json`, and compare both with this independently generated result. Check that IDs retain leading zeros, including `"007"`, and the last city is `"東京"`. The original data must remain intact.
+
+```sh
+quarry convert supplier.csv --header first-row --columns id,city --pretty --output - | cmp - supplier.json
+python3 - <<'PY'
+import json
+with open("supplier.json", encoding="utf8") as f:
+    rows = json.load(f)
+cities = ["Lima", "Oslo", "Montréal", "東京"]
+assert rows == [{"id": f"{n:03}", "city": city} for n, city in enumerate(cities, 7)]
+PY
+```
+
+## Check inferred types, shapes and large files
+
+- Open `orders-api.csv`. Choose `camelCase` and **Nest keys by separator**, then **Suggest types…**. Expect five suggestions for quantity, total, paid, tags and metadata. After applying, the nested customer should include `city`. Confirm that `orderId` remains `"00042"`. Export and compare every record, including accents and list order.
+- Switch to **Keyed by ID** with `paid` as the key. Verify that repeated IDs are rejected. Set `order_id` as the key and check that there are six unique keys. Try the array shape and confirm that each row has eight values in the chosen order.
+- On a large, disposable input, confirm that the desktop starts with **JSON Lines** for at least 256 MiB and more than 100 rows. Before running a full check, put a marker on the clipboard and try **Copy JSONL** on a result over 64 MiB. The marker must survive. Use **Check all** to record the exact size and confirm that the copy action is now disabled. Start writing to a fresh name, capture progress and click **Cancel job** while it is running. Verify there is no destination or leftover partial file. Repeat to completion, compare the actual size, and compare bytes against `quarry convert` with the same settings.
+
+After every run, close only your own synthetic tabs and remove only your disposable fixtures. For runs using the verification helper, use its `cleanup --run-dir` command after success or failure.
