@@ -1,5 +1,5 @@
-//! Deterministic faults around real public join jobs. Compiled only for tests.
-//! Hooks are scoped to the initiating thread and copied into its join worker.
+//! Deterministic faults around real join and save jobs. Compiled only for tests.
+//! Hooks are scoped to the initiating thread and copied into its worker.
 use std::cell::RefCell;
 use std::io;
 use std::path::PathBuf;
@@ -105,13 +105,13 @@ pub(crate) fn observe(event: Event) {
     point(event).expect("only pause actions belong on observation checkpoints");
 }
 
-struct Probe {
+pub(crate) struct Probe {
     _scope: Scope,
     injection: Arc<Injection>,
     reached: Option<mpsc::Receiver<()>>,
     resume: Option<mpsc::Sender<()>>,
 }
-struct Resume(mpsc::Sender<()>);
+pub(crate) struct Resume(mpsc::Sender<()>);
 impl Drop for Resume {
     fn drop(&mut self) {
         let _ = self.0.send(());
@@ -121,7 +121,7 @@ impl Probe {
     fn pause(event: Event) -> Self {
         Self::pause_after(event, 0, None)
     }
-    fn pause_after(event: Event, skip: usize, failure: Option<bool>) -> Self {
+    pub(crate) fn pause_after(event: Event, skip: usize, failure: Option<bool>) -> Self {
         let (entered, reached) = mpsc::channel();
         let (resume, receiver) = mpsc::channel();
         let injection = Arc::new(Injection {
@@ -157,7 +157,7 @@ impl Probe {
             resume: None,
         }
     }
-    fn wait(&self) -> Resume {
+    pub(crate) fn wait(&self) -> Resume {
         self.reached
             .as_ref()
             .unwrap()
