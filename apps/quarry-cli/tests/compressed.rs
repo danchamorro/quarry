@@ -1034,3 +1034,125 @@ fn convert_schema_describes_records_in_json_lines_and_uses_saved_mapping_for_the
             .success()
     );
 }
+
+fn pipe(f: &Fixture, bytes: &[u8], options: &[&str]) -> Output {
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
+        .args(["convert", "-", "--header", "first-row", "--temp-dir"])
+        .arg(f.scratch())
+        .args(options)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = child.stdin.take().unwrap().write_all(bytes);
+    let output = child.wait_with_output().unwrap();
+    if output.status.success() {
+        result.unwrap();
+    }
+    assert!(f.leftovers().is_empty(), "left temporary input behind");
+    output
+}
+
+#[test]
+fn convert_stdin_matches_regular_and_compressed_input_and_cleans_up_on_error() {
+    let f = Fixture::new();
+    let args = ["--to", "ndjson", "--type", "value=integer", "--output", "-"];
+    let expected = concat!(
+        "{\"name\":\"alpha\",\"value\":1}\n",
+        "{\"name\":\"beta\",\"value\":2}\n",
+        "{\"name\":\"gamma\",\"value\":3}\n",
+        "{\"name\":\"delta\",\"value\":4}\n"
+    );
+    for bytes in [CSV.to_vec(), gzip(CSV), zstd_bytes(CSV, true)] {
+        let out = pipe(&f, &bytes, &args);
+        assert_eq!(success(&out), expected);
+        assert!(out.stderr.is_empty());
+    }
+    let path = text(&f.path("bounded.json"));
+    let out = pipe(&f, CSV, &["--max-input-bytes", "20", "--output", &path]);
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--max-input-bytes"));
+    assert!(!Path::new(&path).exists());
+    let out = pipe(
+        &f,
+        CSV,
+        &[
+            "--max-input-bytes",
+            &CSV.len().to_string(),
+            "--output",
+            &path,
+            "--type",
+            "name=integer",
+        ],
+    );
+    assert!(!out.status.success() && !Path::new(&path).exists());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("integer"));
+    let out = pipe(
+        &f,
+        CSV,
+        &["--max-input-bytes", &CSV.len().to_string(), "--check"],
+    );
+    assert!(out.status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn convert_interrupt_while_waiting_for_more_stdin_cleans_private_input() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    let f = Fixture::new();
+    let target = f.path("result.json");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
+        .args(["convert", "-", "--temp-dir"])
+        .arg(f.scratch())
+        .arg("--output")
+        .arg(&target)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut writer = child.stdin.take().unwrap();
+    writer.write_all(CSV).unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(file) = f
+            .leftovers()
+            .first()
+            .and_then(|name| std::fs::read_dir(f.scratch().join(name)).ok()?.next()?.ok())
+        {
+            assert_eq!(
+                std::fs::metadata(file.path().parent().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o077,
+                0
+            );
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10) && child.try_wait().unwrap().is_none(),
+            "no private stdin workspace"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: the subprocess is our own live child.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(4) {
+            let _ = child.kill();
+            panic!("did not stop while upstream was idle");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let result = child.wait_with_output().unwrap();
+    drop(writer);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("interrupted"));
+    assert!(result.stdout.is_empty() && f.leftovers().is_empty() && !target.exists());
+}

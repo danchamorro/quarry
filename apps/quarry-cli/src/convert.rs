@@ -17,9 +17,10 @@ use std::time::{Duration, Instant};
 
 const HELP: &str = r#"Convert a delimited file to UTF-8 JSON
 
-  quarry convert FILE [--to json|ndjson] (--output FILE|- | --check | --preview N | --typescript | --schema)
+  quarry convert FILE|- [--to json|ndjson] (--output FILE|- | --check | --preview N | --typescript | --schema)
   quarry convert FILE --profile PRESET.json --output FILE|-
 
+  cat sales.csv | quarry convert - --infer-types --to ndjson --output -
   quarry convert sales.csv --to ndjson --type price=number --output -
   quarry convert sales.tsv --to json --pretty --rename City=user.city --nest . --output sales.json
   quarry convert orders.csv.gz --key id --split tags='|' --type details=json-raw --check --save-profile orders.json
@@ -57,6 +58,8 @@ Input
   --header auto|first-row|none  --header-offset N  --delimiter BYTE|tab
   --encoding auto|utf8|utf16le|utf16be|windows1252|latin1
   --where EXPR [--ignore-case]   --offset N (rows to skip)  --limit N (after filtering)
+  -                         Read stdin through a private temporary file before conversion
+  --max-input-bytes SIZE    Cap stdin before decompression, e.g. 1GiB
   --threads N   --temp-dir DIR   --max-decompressed-bytes SIZE   --require-checksum
   --progress                Write progress only to stderr. Ctrl-C cancels
 
@@ -82,6 +85,7 @@ struct Options {
     limit: Option<u64>,
     threads: Option<usize>,
     progress: bool,
+    max_input: Option<u64>,
     profile: Option<PathBuf>,
     save_profile: Option<PathBuf>,
     mapping: Rules,
@@ -148,6 +152,7 @@ impl Options {
                 "--limit" => options.limit = Some(next()?.parse()?),
                 "--threads" => options.threads = Some(parse_threads(next()?)?),
                 "--progress" => options.progress = true,
+                "--max-input-bytes" => options.max_input = Some(super::parse_size(next()?)?),
                 "--temp-dir" | "--max-decompressed-bytes" | "--require-checksum" => {
                     options.compressed.parse(args, &mut cursor)?
                 }
@@ -159,7 +164,7 @@ impl Options {
                         raw.parse()?
                     });
                 }
-                _ if arg.starts_with('-') => {
+                _ if arg != "-" && arg.starts_with('-') => {
                     custom = true;
                     let rules = &mut options.mapping;
                     match arg {
@@ -200,6 +205,9 @@ impl Options {
                 _ => return Err(format!("unexpected argument {arg:?}").into()),
             }
             cursor += 1;
+        }
+        if options.max_input.is_some() && options.path != Path::new("-") {
+            return Err("--max-input-bytes requires - as the input".into());
         }
         if options.path.as_os_str().is_empty() {
             return Err("convert requires an input file".into());
@@ -477,8 +485,67 @@ pub(super) fn run(args: Vec<String>) -> CliResult<()> {
         println!("{HELP}");
         return Ok(());
     }
-    let options = Options::parse(&args)?;
+    let mut options = Options::parse(&args)?;
     interrupt::install();
+    if options.path != Path::new("-") {
+        return from_path(options);
+    }
+    if options.progress {
+        eprintln!("Reading standard input into private temporary storage…");
+    }
+    let dir = options
+        .compressed
+        .temp_dir
+        .clone()
+        .unwrap_or_else(quarry_core::default_temp_dir);
+    let stream =
+        quarry_core::json_export::StreamInput::capture(stdin_reader()?, &dir, options.max_input)?;
+    options.path = stream.path().to_owned();
+    let result = from_path(options);
+    if let Err(error) = stream.cleanup() {
+        if result.is_ok() {
+            return Err(error.into());
+        }
+        eprintln!("Temporary input cleanup failed: {error}");
+    }
+    result
+}
+
+// SIGINT must release the workspace even while a producer keeps its pipe
+// open without writing. Poll an unbuffered descriptor rather than blocking
+// in a restarted read or inspecting stdin behind a user-space buffer.
+#[cfg(unix)]
+fn stdin_reader() -> io::Result<impl io::Read> {
+    use std::os::fd::{AsFd, AsRawFd};
+    struct Input(std::fs::File);
+    impl io::Read for Input {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let mut fd = libc::pollfd {
+                fd: self.0.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            while !interrupt::requested() {
+                // SAFETY: one initialized pollfd with a live descriptor is
+                // borrowed for the duration of the call.
+                match unsafe { libc::poll(&mut fd, 1, 100) } {
+                    -1 => return Err(io::Error::last_os_error()),
+                    0 => continue,
+                    _ => return self.0.read(buf),
+                }
+            }
+            Err(io::Error::other("conversion interrupted"))
+        }
+    }
+    Ok(Input(io::stdin().as_fd().try_clone_to_owned()?.into()))
+}
+
+#[cfg(not(unix))]
+fn stdin_reader() -> io::Result<impl io::Read> {
+    Ok(io::stdin().lock())
+}
+
+fn from_path(options: Options) -> CliResult<()> {
     let (source, headers, _cleanup) = open(&options)?;
     let mut mapping = options.mapping(&headers)?;
     monitored(source.row_count(), options.progress, |control| {
