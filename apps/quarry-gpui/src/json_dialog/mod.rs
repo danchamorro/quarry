@@ -41,6 +41,7 @@ enum Page {
 enum Pane {
     Preview,
     Types,
+    Schema,
     Command,
     Issues,
 }
@@ -250,7 +251,7 @@ impl JsonDialog {
         self.snippet_generation = self.snippet_generation.wrapping_add(1);
         let generation = self.snippet_generation;
         let pane = self.pane;
-        if !matches!(pane, Pane::Command | Pane::Types) {
+        if !matches!(pane, Pane::Command | Pane::Types | Pane::Schema) {
             return;
         }
         cx.spawn(async move |weak, cx| {
@@ -276,6 +277,8 @@ impl JsonDialog {
                 .spawn(async move {
                     if pane == Pane::Types {
                         mapping.typescript(input.headers.len())
+                    } else if pane == Pane::Schema {
+                        mapping.json_schema(input.headers.len())
                     } else {
                         input.command(scope, &mapping, preset.as_deref())
                     }

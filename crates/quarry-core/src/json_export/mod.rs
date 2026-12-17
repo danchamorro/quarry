@@ -8,6 +8,7 @@ mod lex;
 mod parallel;
 mod profile;
 mod review;
+mod schema;
 mod stream;
 mod syntax;
 mod typescript;

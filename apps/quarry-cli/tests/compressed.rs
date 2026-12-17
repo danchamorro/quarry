@@ -987,3 +987,50 @@ fn convert_infers_fixed_types_without_overriding_explicit_types_or_identifiers()
     assert!(!bad.status.success() && bad.stdout.is_empty());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("expected an integer"));
 }
+
+#[test]
+fn convert_schema_describes_records_in_json_lines_and_uses_saved_mapping_for_the_full_document() {
+    let f = Fixture::new();
+    let path = text(&f.path("schema.csv"));
+    std::fs::write(&path, "id,stats.qty,value\n0001,7,new\n0002,9,done\n").unwrap();
+    let preset = text(&f.path("orders.preset.json"));
+    let base = ["convert", &path, "--header", "first-row"];
+    let save = f.run(
+        &[
+            &base[..],
+            &[
+                "--infer-types",
+                "--nest",
+                ".",
+                "--check",
+                "--save-profile",
+                &preset,
+            ],
+        ]
+        .concat(),
+    );
+    assert!(
+        save.status.success(),
+        "{}",
+        String::from_utf8_lossy(&save.stderr)
+    );
+    for (format, root) in [("json", "array"), ("jsonl", "object")] {
+        let out = f.run(
+            &[
+                &base[..],
+                &["--profile", &preset, "--to", format, "--schema"],
+            ]
+            .concat(),
+        );
+        assert!(out.status.success() && out.stderr.is_empty());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.lines().nth(2).unwrap().contains(root), "{text}");
+        assert!(text.contains("\"qty\": {\"anyOf\": [{\"type\": [\"integer\", \"null\"]"));
+        assert!(!text.contains("0001"));
+    }
+    assert!(
+        !f.run(&[&base[..], &["--schema", "--check"]].concat())
+            .status
+            .success()
+    );
+}

@@ -752,3 +752,54 @@ fn suggestions_observe_the_current_range_and_stop_at_the_sample_budget() {
     suggestions.apply(&mut m, |_| true);
     assert!(s.check(&m, &c).unwrap_err().contains("row 1001"));
 }
+
+#[test]
+fn json_schema_and_typescript_agree_about_optional_nested_keys_and_nullability() {
+    let headers =
+        ["ship.to", "ship.paid", "qty", "tags", "meta", "leaveOut"].map(|s| Some(s.to_string()));
+    let mut m = Mapping::new(&headers, 0..headers.len());
+    m.nest = Some(".".into());
+    m.fields[1].kind = Kind::Boolean;
+    m.fields[2].kind = Kind::Integer;
+    m.fields[3].kind = Kind::List;
+    m.fields[4].kind = Kind::Json;
+    m.fields[5].included = false;
+    m.safe_integers = true;
+    let schema = m.json_schema(6).unwrap();
+    syntax::embedded(&mut String::new(), &schema, false).unwrap();
+    for term in [
+        r#""required": ["ship", "qty", "tags", "meta"]"#,
+        r#""required": ["to", "paid"]"#,
+        r#""type": ["integer", "null"]"#,
+        r#""type": ["boolean", "null"]"#,
+        r#""maximum": 9007199254740991"#,
+        r#"{"const": ""}"#,
+        r#""meta": {}"#,
+        r#""items": {"type": "string"}"#,
+    ] {
+        assert!(schema.contains(term), "missing {term} in {schema}");
+    }
+    assert!(!schema.contains("leaveOut"));
+    m.empty = Empty::Omit;
+    m.missing = Missing::Omit;
+    m.format = Format::Ndjson;
+    let schema = m.json_schema(6).unwrap();
+    syntax::embedded(&mut String::new(), &schema, false).unwrap();
+    assert!(schema.contains(r#""minProperties": 1"#));
+    assert!(!schema.contains("required") && !schema.contains("const") && !schema.contains("null"));
+    assert!(m.typescript(6).unwrap().contains(r#""ship"?:"#));
+    m.format = Format::Json;
+    m.shape = Shape::Map;
+    m.key_column = Some(0);
+    let schema = m.json_schema(6).unwrap();
+    syntax::embedded(&mut String::new(), &schema, false).unwrap();
+    assert!(schema.contains(r#""propertyNames": {"minLength": 1}"#));
+    m.shape = Shape::Arrays;
+    m.fields[0].kind = Kind::Auto;
+    m.empty = Empty::Null;
+    m.missing = Missing::Null;
+    let schema = m.json_schema(6).unwrap();
+    syntax::embedded(&mut String::new(), &schema, false).unwrap();
+    assert!(schema.contains(r#""minItems": 5, "maxItems": 5"#));
+    assert!(schema.contains(r#"["string", "boolean", "number", "null"]"#));
+}

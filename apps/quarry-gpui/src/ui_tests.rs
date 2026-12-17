@@ -11512,6 +11512,11 @@ fn json_review_suggestions_apply_only_accepted_types_and_match_clipboard(cx: &mu
     }
     for (tab, copy, expected) in [
         ("json-pane-types", "json-copy-types", "\"qty\": number"),
+        (
+            "json-pane-schema",
+            "json-copy-schema",
+            "\"type\": [\"integer\", \"null\"]",
+        ),
         ("json-pane-command", "json-cli", "--type '#2=integer'"),
     ] {
         cx.update_window(win.into(), |_, window, cx| {

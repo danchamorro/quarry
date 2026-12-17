@@ -192,11 +192,17 @@ impl JsonDialog {
                     ),
                 None => column().p_4().child(detail("Updating preview…", cx)),
             },
-            Pane::Types | Pane::Command => match &self.snippet {
+            Pane::Types | Pane::Schema | Pane::Command => match &self.snippet {
                 Some(Ok(text)) => {
                     let description = match self.pane {
                         Pane::Types => {
                             "Types reflect your mapping, including optional keys, empty strings and missing cells."
+                        }
+                        Pane::Schema if self.mapping.format == Format::Ndjson => {
+                            "JSON Schema for one JSON Lines record. Validate each line independently."
+                        }
+                        Pane::Schema => {
+                            "JSON Schema for the complete output document, based on your current mapping."
                         }
                         Pane::Command if self.preset.is_some() => {
                             "This command uses your saved preset and writes to standard output."
@@ -244,12 +250,18 @@ impl JsonDialog {
                 "Copy types",
                 matches!(self.snippet, Some(Ok(_))),
             ),
+            Pane::Schema => (
+                "json-copy-schema",
+                "Copy schema",
+                matches!(self.snippet, Some(Ok(_))),
+            ),
             Pane::Command => ("json-cli", "Copy CLI", matches!(self.snippet, Some(Ok(_)))),
             Pane::Issues => ("json-copy-issues", "Copy issues", true),
         };
         let tabs = [
             (Pane::Preview, "json-pane-sample", "Preview"),
             (Pane::Types, "json-pane-types", "TypeScript"),
+            (Pane::Schema, "json-pane-schema", "Schema"),
             (Pane::Command, "json-pane-command", "CLI"),
             (Pane::Issues, "json-pane-errors", "Issues"),
         ]
@@ -325,10 +337,12 @@ impl JsonDialog {
                     self.copy_text(sample.text.clone(), "Copied preview rows.", cx);
                 }
             }
-            Pane::Types | Pane::Command => {
+            Pane::Types | Pane::Schema | Pane::Command => {
                 if let Some(Ok(text)) = &self.snippet {
                     let message = if self.pane == Pane::Types {
                         "Copied TypeScript types."
+                    } else if self.pane == Pane::Schema {
+                        "Copied JSON Schema."
                     } else {
                         "Copied the CLI command."
                     };

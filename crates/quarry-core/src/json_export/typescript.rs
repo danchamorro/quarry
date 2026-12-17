@@ -1,7 +1,7 @@
 //! Derive a consumer contract from the compiled mapping. Looking at a few
 //! example rows would miss omitted keys, nulls and mixed auto-typed values.
 use super::writer::{Encoder, Value};
-use super::{Empty, Format, Kind, Mapping, Missing, Shape};
+use super::{Format, Kind, Mapping, Shape};
 
 const LIMIT: usize = 2 * 1024 * 1024;
 const JSON_VALUE: &str = "export type JsonValue =\n  | string | number | boolean | null\n  | JsonValue[]\n  | { [key: string]: JsonValue };\n\n";
@@ -51,14 +51,10 @@ impl Mapping {
         if kind == Kind::Null {
             return;
         }
-        if self.empty == Empty::String && !matches!(kind, Kind::Text | Kind::Auto | Kind::Json) {
+        if self.allows_empty_literal(kind) {
             out.push_str(" | \"\"");
         }
-        if kind != Kind::Json
-            && (self.empty == Empty::Null
-                || self.missing == Missing::Null
-                || !self.null_values.is_empty())
-        {
+        if kind != Kind::Json && self.allows_null() {
             out.push_str(" | null");
         }
     }
@@ -87,8 +83,7 @@ impl Encoder {
                 Value::Field(index) => {
                     let kind = self.mapping.fields[index].kind;
                     self.mapping.write_type(kind, text);
-                    self.mapping.missing == Missing::Omit
-                        || (self.mapping.empty == Empty::Omit && kind != Kind::Null)
+                    self.mapping.may_omit(kind)
                 }
                 Value::Object(child) => self.type_object(child, depth + 1, text)?,
             };
