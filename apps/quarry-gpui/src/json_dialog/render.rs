@@ -68,6 +68,30 @@ impl JsonDialog {
         let objects = m.shape != Shape::Arrays;
         let auto = m.fields.iter().any(|f| f.kind == Kind::Auto);
         let plain = m.fields.iter().any(|f| f.kind == Kind::Text);
+        let tips = "Review fixed types from up to 1,000 rows. ID-like names, leading zeros and mixed values stay text.";
+        let actions = row()
+            .flex_wrap()
+            .child(
+                Button::new("json-suggest")
+                    .label("Suggest types…")
+                    .small()
+                    .outline()
+                    .disabled(locked || !plain || self.count() == 0)
+                    .on_click(cx.listener(|s, _, _, cx| s.start(Operation::Suggest, cx))),
+            )
+            .when(objects, |el| {
+                el.child(
+                    Button::new("json-repair")
+                        .label("Repair blank or duplicate keys")
+                        .small()
+                        .disabled(locked)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.mapping.repair_keys();
+                            s.refresh_fields(w, cx);
+                            s.changed(cx);
+                        })),
+                )
+            });
         column()
             .gap_3()
             .child(
@@ -172,27 +196,8 @@ impl JsonDialog {
                 },
                 cx,
             ))
-            .child(
-                row().flex_wrap()
-                    .child(Button::new("json-suggest")
-                        .label("Suggest types…")
-                        .small()
-                        .outline()
-                        .disabled(locked || !plain || self.count() == 0)
-                        .on_click(cx.listener(|s,_,_,cx| s.start(Operation::Suggest,cx))))
-                    .when(objects, |el| el.child(
-                        Button::new("json-repair")
-                            .label("Repair blank or duplicate keys")
-                            .small()
-                            .disabled(locked)
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                s.mapping.repair_keys();
-                                s.refresh_fields(w, cx);
-                                s.changed(cx);
-                            })),
-                    ))
-            )
-            .child(detail("Review fixed types from up to 1,000 rows. ID-like names, leading zeros and mixed values stay text.",cx))
+            .child(actions)
+            .child(detail(tips, cx))
     }
 
     fn values(&self, locked: bool, cx: &mut Context<Self>) -> Div {
@@ -558,34 +563,45 @@ impl JsonDialog {
                     .role(Role::Status)
                     .text_size(px(12.))
                     .child(format!(
-                        "{label} · {} of {} rows · {}",
+                        "{label} · {} of {} · {}",
                         group_digits(report.rows),
-                        group_digits(total),
+                        row_label(total),
                         format_bytes(report.bytes)
                     )),
             );
         }
-        let (message, color, role) = match &self.notice {
-            Some(Err(error)) => (error.clone(), p.error_text, Role::Alert),
-            Some(Ok(message)) => (message.clone(), p.success_text, Role::Status),
-            None if self.checked.is_some() => {
-                let r = self.checked.unwrap();
+        let sample = self
+            .preview
+            .as_ref()
+            .and_then(|result| result.as_ref().ok());
+        let (message, color, role) = match (&self.notice,self.checked,sample) {
+            (Some(Err(error)),_,_) => (error.clone(), p.error_text, Role::Alert),
+            (Some(Ok(message)),_,_) => (message.clone(), p.success_text, Role::Status),
+            (None,Some(r),_) => {
                 (
                     format!(
-                        "Checked all {} rows · {} bytes",
-                        group_digits(r.rows),
+                        "Checked {} · {} bytes",
+                        row_label(r.rows),
                         group_digits(r.bytes)
                     ),
                     p.success_text,
                     Role::Status,
                 )
             }
-            None if self.input.large => (
-                "Check all rows for the exact size before exporting this large file.".into(),
+            _ if self.issues.is_some() => (
+                "Some cells are invalid. Open Issues to review the affected fields.".into(),
+                p.error_text,
+                Role::Alert,
+            ),
+            (None,_,Some(sample)) => (
+                format!("Estimated {} total from {}. Check all for errors and the exact size.",
+                    format_bytes(sample.estimated_bytes),
+                    row_label(self.count().min(self.rows))
+                ),
                 p.text_secondary,
                 Role::Status,
             ),
-            None => (
+            _ => (
                 "Click a preview value to edit its field. Check all rows for errors and exact size.".into(),
                 p.text_secondary,
                 Role::Status,
@@ -610,7 +626,6 @@ impl JsonDialog {
             .checked
             .is_some_and(|r| r.bytes > quarry_workbench::MAX_COPY_BYTES as u64);
         let invalid = self.issues.is_some();
-        let check_needed = invalid || (self.input.large && self.checked.is_none());
         let anchor = self.anchor.clone();
         row()
             .relative()
@@ -676,7 +691,7 @@ impl JsonDialog {
                     .small()
                     .primary()
                     .label("Export…")
-                    .disabled(locked || check_needed)
+                    .disabled(locked || invalid)
                     .on_click(cx.listener(|s, _, _, cx| s.pick_new(false, cx))),
             )
     }
@@ -690,9 +705,14 @@ impl Render for JsonDialog {
         let height = (window.viewport_size().height - px(218.)).clamp(px(200.), px(510.));
         let compact = window.viewport_size().width < px(780.);
         let mut detail_text = format!(
-            "{} rows  ·  {} fields",
-            group_digits(self.count()),
-            group_digits(self.mapping.field_count() as u64)
+            "{}  ·  {} {}",
+            row_label(self.count()),
+            group_digits(self.mapping.field_count() as u64),
+            if self.mapping.field_count() == 1 {
+                "field"
+            } else {
+                "fields"
+            }
         );
         if self.input.edited {
             detail_text.push_str("  ·  Includes edits");

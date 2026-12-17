@@ -30,6 +30,8 @@ pub struct Report {
 pub struct Sample {
     pub text: String,
     pub links: Vec<SourceLink>,
+    /// Extrapolated from complete sample records, never used to approve a write.
+    pub estimated_bytes: u64,
 }
 
 #[derive(Debug)]
@@ -246,13 +248,24 @@ impl Source {
         let mut out = Sample::default();
         let mut encoder = Encoder::compile(mapping, self.width)?;
         encoder.record_limit = MAX_PREVIEW_BYTES;
-        sample.encode(encoder, control, Some(&mut out.links), |part| {
+        // Extrapolate only per-row bytes. For a nonempty document each row
+        // after the first also contributes one comma.
+        let fixed =
+            (encoder.start().len() + encoder.end(sample.count).len()).saturating_sub(1) as u64;
+        let report = sample.encode(encoder, control, Some(&mut out.links), |part| {
             if out.text.len() + part.len() > MAX_PREVIEW_BYTES {
                 return Err(PREVIEW_LIMIT.into());
             }
             out.text.push_str(part);
             Ok(())
         })?;
+        out.estimated_bytes = if sample.count == self.count {
+            report.bytes
+        } else {
+            let variable = u128::from(report.bytes - fixed) * u128::from(self.count);
+            let total = variable / u128::from(sample.count) + u128::from(fixed);
+            u64::try_from(total).unwrap_or(u64::MAX)
+        };
         Ok(out)
     }
 
@@ -333,19 +346,29 @@ impl Source {
                 .ensure_outside_directory(&directory)
                 .map_err(|e| e.to_string())?;
         }
-        if let Some(bytes) = checked_bytes {
-            prepared
-                .storage_directory()
+        let volume = prepared.storage_handle();
+        // A complete dry run supplies an exact preflight. Without it check
+        // space in bounded increments on the pinned volume as output grows.
+        const RECHECK: u64 = 32 * 1024 * 1024;
+        let capacity = |required| {
+            volume
                 .storage_space()
-                .and_then(|space| space.require(bytes))
-                .map_err(|e| e.to_string())?;
-        }
+                .and_then(|space| space.require(required))
+                .map(|space| space.available_bytes.min(RECHECK))
+                .map_err(|e| e.to_string())
+        };
+        let mut available = capacity(checked_bytes.unwrap_or(0))?;
         let mut target =
             ExportTarget::new_combined_at(guards, prepared).map_err(|e| e.to_string())?;
         if let Some(compressed) = self.session.compressed_source_guard() {
             target.guard_compressed_source(compressed);
         }
         let report = self.run(mapping, control, |part| {
+            let bytes = part.len() as u64;
+            if bytes > available {
+                available = capacity(bytes)?.max(bytes);
+            }
+            available -= bytes;
             target
                 .write_raw_all(part.as_bytes())
                 .map_err(|e| e.to_string())

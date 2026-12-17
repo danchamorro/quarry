@@ -803,3 +803,43 @@ fn json_schema_and_typescript_agree_about_optional_nested_keys_and_nullability()
     assert!(schema.contains(r#""minItems": 5, "maxItems": 5"#));
     assert!(schema.contains(r#"["string", "boolean", "number", "null"]"#));
 }
+
+#[test]
+fn estimated_size_counts_framing_once_and_never_substitutes_for_a_size_check() {
+    let (_d, s, mut m) = input(b"id,value\n001,abc\n002,xyz\n003,def\n004,ghi\n", true);
+    for shape in [Shape::Objects, Shape::Arrays, Shape::Map] {
+        m.shape = shape;
+        m.key_column = (shape == Shape::Map).then_some(0);
+        for (fmt, indent) in [(Format::Json, 0), (Format::Json, 4), (Format::Ndjson, 0)] {
+            if fmt == Format::Ndjson && shape == Shape::Map {
+                continue;
+            }
+            m.format = fmt;
+            m.indent = indent;
+            for n in [1, 2, 4, 100] {
+                let preview = s.sample(&m, n, &Control::default()).unwrap();
+                assert_eq!(
+                    preview.estimated_bytes,
+                    render(&s, &m).len() as u64,
+                    "{shape:?} {fmt:?} {indent} {n}"
+                );
+                let empty = s
+                    .clone()
+                    .range(0, 0)
+                    .unwrap()
+                    .sample(&m, n, &Control::default())
+                    .unwrap();
+                assert_eq!(empty.estimated_bytes, empty.text.len() as u64);
+            }
+        }
+    }
+    let (d, s, m) = input(b"name\nAmy\nCharles\n", true);
+    let estimate = s
+        .sample(&m, 1, &Control::default())
+        .unwrap()
+        .estimated_bytes;
+    let file = d.path().join("result.json");
+    let report = s.export(&m, &file, None, &Control::default()).unwrap();
+    assert_ne!(estimate, report.bytes);
+    assert_eq!(fs::read_to_string(file).unwrap(), render(&s, &m));
+}

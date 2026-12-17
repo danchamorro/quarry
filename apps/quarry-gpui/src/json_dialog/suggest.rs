@@ -79,38 +79,87 @@ impl JsonDialog {
                     .child(label(kind).w(px(84.)).text_right())
             })
             .collect::<Vec<_>>();
-        column().flex_1().gap_2()
-            .child(row().min_h(px(42.)).border_b_1().border_color(cx.theme().border)
-                .child(label("Review suggested types").flex_1())
-                .child(Button::new("json-suggest-all").small().label("All")
-                    .on_click(cx.listener(|s,_,_,cx|{
-                        if let Some(review)=&mut s.type_review {
-                            review.accepted = review.suggestions.fields.iter().map(|f|f.column).collect();
-                            s.schedule_preview(false,cx);
+        let header = row()
+            .min_h(px(42.))
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(label("Review suggested types").flex_1())
+            .child(
+                Button::new("json-suggest-all")
+                    .small()
+                    .label("All")
+                    .on_click(cx.listener(|s, _, _, cx| s.select_suggestions(true, cx))),
+            )
+            .child(
+                Button::new("json-suggest-none")
+                    .small()
+                    .label("None")
+                    .on_click(cx.listener(|s, _, _, cx| s.select_suggestions(false, cx))),
+            );
+        let columns = row()
+            .child(detail("Source column", cx).flex_1())
+            .child(detail("Values", cx).w(px(68.)).text_right())
+            .child(detail("Type", cx).w(px(84.)).text_right());
+        let choices = column().flex_1().id(("json-suggestions",review.page)).overflow_y_scroll().gap_2()
+            .child(detail("Every row must match the selected type. Clear a checkbox to keep a field as text.",cx))
+            .child(columns)
+            .children(rows)
+            .child(detail("Empty, missing and null values follow the rules in Values. Run Check all to verify rows beyond the sample.",cx));
+        column()
+            .flex_1()
+            .gap_2()
+            .child(header)
+            .child(choices)
+            .when(total > PAGE_SIZE, |el| {
+                el.child(self.suggestion_pages(first, total, cx))
+            })
+    }
+
+    fn select_suggestions(&mut self, all: bool, cx: &mut Context<Self>) {
+        if let Some(review) = &mut self.type_review {
+            review.accepted.clear();
+            if all {
+                review
+                    .accepted
+                    .extend(review.suggestions.fields.iter().map(|field| field.column));
+            }
+            self.schedule_preview(false, cx);
+        }
+    }
+
+    fn suggestion_pages(&self, first: usize, total: usize, cx: &mut Context<Self>) -> Div {
+        let position = format!(
+            "{}–{} of {}",
+            group_digits(first as u64 + 1),
+            group_digits((first + PAGE_SIZE).min(total) as u64),
+            group_digits(total as u64)
+        );
+        row()
+            .child(detail(position, cx).flex_1())
+            .child(
+                Button::new("json-suggest-prev")
+                    .small()
+                    .label("Previous")
+                    .disabled(first == 0)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Some(review) = &mut s.type_review {
+                            review.page = review.page.saturating_sub(1);
                             cx.notify();
                         }
-                    })))
-                .child(Button::new("json-suggest-none").small().label("None")
-                    .on_click(cx.listener(|s,_,_,cx|{
-                        if let Some(review)=&mut s.type_review {
-                            review.accepted.clear();
-                            s.schedule_preview(false,cx);
+                    })),
+            )
+            .child(
+                Button::new("json-suggest-next")
+                    .small()
+                    .label("Next")
+                    .disabled(first + PAGE_SIZE >= total)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Some(review) = &mut s.type_review {
+                            review.page += 1;
                             cx.notify();
                         }
-                    }))))
-            .child(column().flex_1().id(("json-suggestions",review.page)).overflow_y_scroll().gap_2()
-                .child(detail("Selected fields must match the proposed type in every row. Clear a checkbox to keep that field as text.",cx))
-                .child(row().child(detail("Source column",cx).flex_1())
-                    .child(detail("Values",cx).w(px(68.)).text_right())
-                    .child(detail("Type",cx).w(px(84.)).text_right()))
-                .children(rows)
-                .child(detail("Empty, missing and null values follow the rules in Values. Run Check all to verify rows beyond the sample.",cx)))
-            .when(total>PAGE_SIZE, |el| el.child(row()
-                .child(detail(format!("{}–{} of {}",first + 1,(first + PAGE_SIZE).min(total),group_digits(total as u64)),cx).flex_1())
-                .child(Button::new("json-suggest-prev").small().label("Previous").disabled(first==0)
-                    .on_click(cx.listener(|s,_,_,cx|{if let Some(review)=&mut s.type_review { review.page=review.page.saturating_sub(1);cx.notify(); }})))
-                .child(Button::new("json-suggest-next").small().label("Next").disabled(first+PAGE_SIZE>=total)
-                    .on_click(cx.listener(|s,_,_,cx|{if let Some(review)=&mut s.type_review { review.page+=1;cx.notify(); }})))))
+                    })),
+            )
     }
 
     pub(super) fn suggestions_footer(&self, review: &TypeReview, cx: &mut Context<Self>) -> Div {

@@ -68,7 +68,8 @@ pub struct Input {
     pub section: bool,
     pub edited: bool,
     pub hidden: usize,
-    pub large: bool,
+    large: bool,
+    custom_scratch: Option<PathBuf>,
     cli: Option<String>,
     filter_args: Option<String>,
 }
@@ -140,7 +141,7 @@ impl Document {
             .map(|s| (s.path().to_owned(), s.source_guard()));
         let whole = Source::new(self.session.clone(), Arc::new(index.clone()), width)?
             .with_edits(self.cell_edits.clone())
-            .with_scratch(scratch)
+            .with_scratch(scratch.clone())
             .with_original(original);
         let headers: Vec<_> = (0..width)
             .map(|column| self.raw_header_for_smart_copy(column))
@@ -230,6 +231,7 @@ impl Document {
             edited,
             hidden: width.saturating_sub(visible.len()),
             large: self.session.file_size >= LARGE_FILE,
+            custom_scratch: scratch,
             cli,
             filter_args,
         }))
@@ -277,7 +279,9 @@ impl Input {
 
     pub fn default_mapping(&self, scope: usize) -> Mapping {
         let mut mapping = Mapping::new(&self.headers, self.scopes[scope].columns.iter().copied());
-        if self.large {
+        if self.large
+            && self.scopes[scope].source.row_count() > quarry_core::json_export::MAX_PREVIEW_ROWS
+        {
             mapping.format = Format::Ndjson;
         } else {
             mapping.indent = 2;
@@ -582,9 +586,6 @@ impl Workflow {
             return Err("The document changed. Reopen Export to JSON.".into());
         }
         input.validate_scope(scope, &mapping)?;
-        if input.large && matches!(action, Action::Write(_, None)) {
-            return Err("Check the complete file before exporting a large result.".into());
-        }
         let control = Control::default();
         let worker_control = control.clone();
         let snapshot = input.clone();
@@ -608,6 +609,12 @@ impl Workflow {
             .spawn(move || {
                 let control = &worker_control;
                 let source = &snapshot.scopes[scope].source;
+                if mapping.shape == Shape::Map
+                    && matches!(action, Action::Check | Action::Copy | Action::Write(..))
+                    && let Some(dir) = snapshot.custom_scratch.as_deref()
+                {
+                    quarry_core::validate_scratch_directory(dir).map_err(|e| e.to_string())?;
+                }
                 let done = match action {
                     Action::Suggest => Done::Suggested(source.suggest_types(
                         &mapping,

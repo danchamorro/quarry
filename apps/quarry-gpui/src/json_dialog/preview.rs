@@ -2,8 +2,12 @@ use super::render::{column, detail, frame, label, row, tab};
 use super::*;
 use quarry_workbench::{CellFormat, Palette, inspector_token_color, tokenize_line};
 impl JsonDialog {
-    fn preview_code(&self, sample: &Sample, cx: &mut Context<Self>) -> Div {
-        let text = &sample.text;
+    fn preview_code(
+        &self,
+        text: &str,
+        links: &[quarry_core::json_export::SourceLink],
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut offset = 0;
         let theme = self.target.controller.read(cx).resolved_theme();
         let p = theme.palette;
@@ -34,10 +38,8 @@ impl JsonDialog {
                 )
             });
             let end = offset + tokens.text.len();
-            let first = sample
-                .links
-                .partition_point(|link| link.range.end <= offset);
-            let (ranges, columns): (Vec<_>, Vec<_>) = sample.links[first..]
+            let first = links.partition_point(|link| link.range.end <= offset);
+            let (ranges, columns): (Vec<_>, Vec<_>) = links[first..]
                 .iter()
                 .take_while(|link| link.range.start < end)
                 .map(|link| {
@@ -178,7 +180,7 @@ impl JsonDialog {
         let count = self.rows.min(self.count());
         let view = match self.pane {
             Pane::Preview => match &self.preview {
-                Some(Ok(sample)) => self.preview_code(sample, cx),
+                Some(Ok(sample)) => self.preview_code(&sample.text, &sample.links, cx),
                 Some(Err(error)) => column()
                     .p_4()
                     .gap_2()
@@ -211,20 +213,11 @@ impl JsonDialog {
                             "Run in a POSIX shell with Quarry on PATH. Replace --output - with --check to validate first."
                         }
                     };
-                    let display = if self.pane == Pane::Command {
-                        wrap_command(text)
-                    } else {
-                        text.clone()
-                    };
+                    let wrapped = (self.pane == Pane::Command).then(|| wrap_command(text));
+                    let display = wrapped.as_deref().unwrap_or(text);
                     column()
                         .flex_1()
-                        .child(self.preview_code(
-                            &Sample {
-                                text: display,
-                                links: vec![],
-                            },
-                            cx,
-                        ))
+                        .child(self.preview_code(display, &[], cx))
                         .child(
                             detail(description, cx)
                                 .px_3()

@@ -30,6 +30,14 @@ use controls::{Editors, FieldRow};
 const SAMPLES: [u64; 5] = [1, 3, 10, 25, 100];
 const PAGE_SIZE: usize = 10;
 
+fn row_label(n: u64) -> String {
+    format!(
+        "{} {}",
+        group_digits(n),
+        if n == 1 { "row" } else { "rows" }
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Output,
@@ -391,17 +399,17 @@ impl JsonDialog {
             self.notice = Some(match result {
                 Err(e) => Err(e),
                 Ok(Done::Suggested(suggestions)) => {
-                    let rows = group_digits(suggestions.rows);
+                    let rows = row_label(suggestions.rows);
                     if suggestions.fields.is_empty() {
                         Ok(format!(
-                            "No consistent types to suggest in {rows} sampled rows. Text fields are unchanged."
+                            "No consistent types to suggest from {rows}. Text fields are unchanged."
                         ))
                     } else {
                         self.pane = Pane::Preview;
                         self.type_review = Some(TypeReview::new(suggestions));
                         self.schedule_preview(false, cx);
                         Ok(format!(
-                            "Previewing suggestions from {rows} rows. Apply your choices or go back."
+                            "Previewing suggestions from {rows}. Apply your choices or go back."
                         ))
                     }
                 }
@@ -429,16 +437,16 @@ impl JsonDialog {
                     }
                     self.checked = Some(report);
                     Ok(format!(
-                        "All {} rows validated · {} bytes",
-                        group_digits(report.rows),
+                        "{} validated · {} bytes",
+                        row_label(report.rows),
                         group_digits(report.bytes)
                     ))
                 }
                 Ok(Done::Written(path, report)) => {
                     self.checked = Some(report);
                     Ok(format!(
-                        "Exported {} rows · {} bytes to {}",
-                        group_digits(report.rows),
+                        "Exported {} · {} bytes to {}",
+                        row_label(report.rows),
                         group_digits(report.bytes),
                         path.display()
                     ))
@@ -457,8 +465,8 @@ impl JsonDialog {
                             bytes: len,
                         });
                         Ok(format!(
-                            "Copied all {} rows · {} bytes",
-                            group_digits(self.count()),
+                            "Copied {} · {} bytes",
+                            row_label(self.count()),
                             group_digits(len)
                         ))
                     } else {
