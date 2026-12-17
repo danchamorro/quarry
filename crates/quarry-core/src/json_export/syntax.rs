@@ -9,6 +9,33 @@ const MAX_DEPTH: usize = 64;
 const MAX_OBJECT_KEYS: usize = 65_536;
 const MAX_KEY_BYTES: usize = 8 * 1024 * 1024;
 
+/// Avoid growing an oversized row up to six times its input length before
+/// rejecting it. Ordinary short values avoid the extra scan entirely.
+pub(super) fn quote_fits(value: &str, allowance: usize) -> bool {
+    let Some(budget) = allowance.checked_sub(2) else {
+        return false;
+    };
+    if value.len() > budget {
+        return false;
+    }
+    if value.len() <= budget / 6 {
+        return true;
+    }
+    let mut extra = budget - value.len();
+    for b in value.bytes() {
+        let cost = match b {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 1,
+            0..=31 => 5,
+            _ => continue,
+        };
+        if extra < cost {
+            return false;
+        }
+        extra -= cost;
+    }
+    true
+}
+
 /// Escape only the characters JSON requires, copying ordinary UTF-8 in spans.
 pub(super) fn quote(out: &mut String, value: &str) {
     const HEX: &[u8] = b"0123456789abcdef";
@@ -50,9 +77,48 @@ pub(super) fn integer(value: &str) -> bool {
         && digits.as_bytes().iter().all(u8::is_ascii_digit)
 }
 
+/// True for non-integral JSON numbers and integers in -(2^53-1)..=2^53-1.
+/// Work on the spelling. Parsing as f64 could round a fraction to an integer
+/// or turn two distinct IDs into the same value before we check their range.
 pub(super) fn js_safe_integer(value: &str) -> bool {
     let digits = value.strip_prefix('-').unwrap_or(value);
-    digits.len() < 16 || (digits.len() == 16 && digits <= "9007199254740991")
+    if !digits.contains(['.', 'e', 'E']) {
+        return digits.len() < 16 || (digits.len() == 16 && digits <= "9007199254740991");
+    }
+    let (mantissa, exponent) = digits
+        .split_once(['e', 'E'])
+        .map_or((digits, 0i64), |(m, e)| {
+            let exp = e.parse::<i64>().unwrap_or(if e.starts_with('-') {
+                i64::MIN
+            } else {
+                i64::MAX
+            });
+            (m, exp)
+        });
+    let point = mantissa.find('.').unwrap_or(mantissa.len()) as i64;
+    let mut leading = 0i64;
+    let mut significant = 0i64;
+    let mut last_nonzero = 0;
+    let mut prefix = 0u64;
+    for b in mantissa.bytes().filter(|&b| b != b'.') {
+        if b == b'0' && significant == 0 {
+            leading += 1;
+            continue;
+        }
+        significant += 1;
+        if b != b'0' {
+            last_nonzero = significant;
+        }
+        if significant <= 16 {
+            prefix = prefix * 10 + u64::from(b - b'0');
+        }
+    }
+    let positions = exponent.saturating_add(point - leading);
+    if significant == 0 || positions < last_nonzero || positions < 16 {
+        return true;
+    }
+    positions == 16
+        && prefix * 10_u64.pow(16u32.saturating_sub(significant as u32)) <= 9_007_199_254_740_991
 }
 
 pub(super) struct Cursor<'a> {
@@ -61,6 +127,7 @@ pub(super) struct Cursor<'a> {
     key_bytes: usize,
     keys: usize,
     key_limit: usize,
+    safe_integers: bool,
 }
 
 impl<'a> Cursor<'a> {
@@ -71,6 +138,7 @@ impl<'a> Cursor<'a> {
             key_bytes: 0,
             keys: 0,
             key_limit: MAX_OBJECT_KEYS,
+            safe_integers: false,
         }
     }
 
@@ -255,15 +323,22 @@ impl<'a> Cursor<'a> {
             }
             Some(b't' | b'f') => out.push_str(if self.boolean()? { "true" } else { "false" }),
             Some(b'n') if self.null() => out.push_str("null"),
-            Some(b'-' | b'0'..=b'9') => out.push_str(self.numeric()?),
+            Some(b'-' | b'0'..=b'9') => {
+                let value = self.numeric()?;
+                if self.safe_integers && !js_safe_integer(value) {
+                    return Err(self.fail("Embedded integer exceeds the JavaScript safe range"));
+                }
+                out.push_str(value);
+            }
             _ => return Err(self.fail("Expected a JSON value")),
         }
         Ok(())
     }
 }
 
-pub(super) fn embedded(out: &mut String, input: &str) -> Result<(), String> {
+pub(super) fn embedded(out: &mut String, input: &str, safe_integers: bool) -> Result<(), String> {
     let mut cursor = Cursor::new(input);
+    cursor.safe_integers = safe_integers;
     cursor.compact(out, 0)?;
     cursor.finish()
 }

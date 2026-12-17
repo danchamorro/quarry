@@ -1,5 +1,5 @@
 use super::review::Collector;
-use super::syntax::{embedded, integer, js_safe_integer, number, quote};
+use super::syntax::{embedded, integer, js_safe_integer, number, quote, quote_fits};
 use super::{
     Empty, Field, Format, KeyStyle, Kind, MAX_INDENT, MAX_PROFILE_BYTES, Mapping, Missing, Shape,
 };
@@ -30,6 +30,7 @@ pub(super) struct Encoder {
     pub(super) review: Option<Arc<Collector>>,
     pub(super) members: Vec<Vec<Member>>,
     pub(super) row_overhead: usize,
+    pub(super) record_limit: usize,
 }
 
 fn normalize(name: &str, style: KeyStyle) -> String {
@@ -164,11 +165,11 @@ impl Encoder {
                         ));
                     }
                     let mut key = String::new();
-                    quote(&mut key, &path.1);
-                    key_bytes += key.len();
-                    if key_bytes > MAX_PROFILE_BYTES {
+                    if !quote_fits(&path.1, MAX_PROFILE_BYTES - key_bytes) {
                         return Err("Escaped JSON keys exceed 16 MiB.".into());
                     }
+                    quote(&mut key, &path.1);
+                    key_bytes += key.len();
                     let value = if last {
                         Value::Field(index)
                     } else {
@@ -191,6 +192,7 @@ impl Encoder {
             key_bytes + units * (16 + 2 * (MAX_PATH_DEPTH + 2) * mapping.indent as usize);
         Ok(Self {
             review: None,
+            record_limit: MAX_RECORD_OUTPUT,
             mapping,
             members,
             row_overhead,
@@ -248,7 +250,7 @@ impl Encoder {
         }
         self.line(out, 1);
         if let Some(id) = id {
-            quote(out, id);
+            self.quoted(out, id, row)?;
             self.colon(out);
         }
         if self.mapping.shape == Shape::Arrays {
@@ -261,7 +263,7 @@ impl Encoder {
                 let start_value = out.len();
                 self.field(out, field, get(i), row)?;
                 links(field.column, start_value..out.len());
-                check_size(out.len() - start, row)?;
+                self.check_size(out.len() - start, row)?;
             }
             self.line(out, 1);
             out.push(']');
@@ -271,7 +273,7 @@ impl Encoder {
         if self.mapping.format == Format::Ndjson {
             out.push('\n');
         }
-        check_size(out.len() - start, row)
+        self.check_size(out.len() - start, row)
     }
 
     fn object<'a>(
@@ -311,7 +313,7 @@ impl Encoder {
             } else {
                 out.truncate(mark);
             }
-            check_size(out.len() - start, row)?;
+            self.check_size(out.len() - start, row)?;
         }
         if any {
             self.line(out, depth);
@@ -387,7 +389,7 @@ impl Encoder {
                 ));
             }
             Kind::Auto if number(text) => {
-                if self.mapping.safe_integers && integer(text) && !js_safe_integer(text) {
+                if self.mapping.safe_integers && !js_safe_integer(text) {
                     Kind::Text
                 } else {
                     Kind::Number
@@ -397,7 +399,7 @@ impl Encoder {
             explicit => explicit,
         };
         match kind {
-            Kind::Text => quote(out, text),
+            Kind::Text => self.quoted(out, text, row)?,
             Kind::Integer | Kind::Number => {
                 if kind == Kind::Integer && !integer(text) {
                     return Err(invalid(
@@ -407,7 +409,7 @@ impl Encoder {
                 if !number(text) {
                     return Err(invalid("expected a JSON number without leading zeros."));
                 }
-                if self.mapping.safe_integers && integer(text) && !js_safe_integer(text) {
+                if self.mapping.safe_integers && !js_safe_integer(text) {
                     return Err(invalid(
                         "integer exceeds the JavaScript safe range. Use string to keep every digit.",
                     ));
@@ -417,7 +419,9 @@ impl Encoder {
             Kind::Boolean if text.eq_ignore_ascii_case("true") => out.push_str("true"),
             Kind::Boolean if text.eq_ignore_ascii_case("false") => out.push_str("false"),
             Kind::Boolean => return Err(invalid("expected true or false.")),
-            Kind::Json => embedded(out, text).map_err(|why| invalid(&why))?,
+            Kind::Json => {
+                embedded(out, text, self.mapping.safe_integers).map_err(|why| invalid(&why))?
+            }
             Kind::List => {
                 let start = out.len();
                 out.push('[');
@@ -425,8 +429,8 @@ impl Encoder {
                     if i != 0 {
                         out.push(',');
                     }
-                    quote(out, part);
-                    check_size(out.len() - start, row)?;
+                    self.quoted(out, part, row)?;
+                    self.check_size(out.len() - start, row)?;
                 }
                 out.push(']');
             }
@@ -434,13 +438,26 @@ impl Encoder {
         }
         Ok(true)
     }
-}
 
-fn check_size(n: usize, row: u64) -> Result<(), String> {
-    if n > MAX_RECORD_OUTPUT {
-        return Err(format!(
-            "Data row {row} exceeds 64 MiB after JSON encoding."
-        ));
+    fn quoted(&self, out: &mut String, value: &str, row: u64) -> Result<(), String> {
+        // Worker batches are capped below the per-record budget. Sequential
+        // and preview encoders start a fresh string for every record.
+        if !quote_fits(value, self.record_limit.saturating_sub(out.len())) {
+            return self.check_size(self.record_limit + 1, row);
+        }
+        quote(out, value);
+        Ok(())
     }
-    Ok(())
+
+    fn check_size(&self, n: usize, row: u64) -> Result<(), String> {
+        if n > self.record_limit {
+            if self.record_limit == super::MAX_PREVIEW_BYTES {
+                return Err(super::stream::PREVIEW_LIMIT.into());
+            }
+            return Err(format!(
+                "Data row {row} exceeds 64 MiB after JSON encoding."
+            ));
+        }
+        Ok(())
+    }
 }

@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+pub(super) const PREVIEW_LIMIT: &str =
+    "Preview exceeds 256 KiB. Try fewer rows or check the file without a preview.";
 pub(super) const CANCELLED: &str = "JSON conversion cancelled.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -227,13 +229,11 @@ impl Source {
         sample.count = sample.count.min(rows);
         sample.threads = Some(1);
         let mut out = Sample::default();
-        let encoder = Encoder::compile(mapping, self.width)?;
+        let mut encoder = Encoder::compile(mapping, self.width)?;
+        encoder.record_limit = MAX_PREVIEW_BYTES;
         sample.encode(encoder, control, Some(&mut out.links), |part| {
             if out.text.len() + part.len() > MAX_PREVIEW_BYTES {
-                return Err(
-                    "Preview exceeds 256 KiB. Try fewer rows or check the file without a preview."
-                        .into(),
-                );
+                return Err(PREVIEW_LIMIT.into());
             }
             out.text.push_str(part);
             Ok(())

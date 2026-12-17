@@ -23,6 +23,22 @@ fn strings(out: &mut String, values: impl Iterator<Item = Option<impl AsRef<str>
     out.push(']');
 }
 
+// Escape control characters and bound the amount of untrusted header text
+// shown in a terminal or dialog. Never include data rows in preset diagnostics.
+fn header_label(header: Option<&str>) -> String {
+    match header {
+        None => "an unnamed column".to_owned(),
+        Some(name) => {
+            let mut chars = name.chars();
+            let mut label = chars.by_ref().take(48).collect::<String>();
+            if chars.next().is_some() {
+                label.push('…');
+            }
+            format!("{label:?}")
+        }
+    }
+}
+
 impl Mapping {
     pub fn profile_json(&self, headers: &[Option<String>]) -> Result<String, String> {
         self.validate(headers.len())?;
@@ -80,15 +96,24 @@ impl Mapping {
                         let item = if c.null() { None } else { Some(c.string()?) };
                         if headers.get(n).map(Option::as_deref) != Some(item.as_deref()) {
                             return Err(format!(
-                                "Preset header mismatch at column {}. Review the input schema.",
-                                n + 1
+                                "Preset header mismatch at column {}. Expected {}, found {}.",
+                                n + 1,
+                                header_label(item.as_deref()),
+                                headers
+                                    .get(n)
+                                    .map(|s| header_label(s.as_deref()))
+                                    .unwrap_or_else(|| "a missing column".into())
                             ));
                         }
                         n += 1;
                         Ok(())
                     })?;
                     if n != headers.len() {
-                        return Err("The input has additional columns. Review the preset.".into());
+                        return Err(format!(
+                            "The input has an extra column {} ({}). Review the preset.",
+                            n + 1,
+                            header_label(headers[n].as_deref())
+                        ));
                     }
                     bound = true;
                 }

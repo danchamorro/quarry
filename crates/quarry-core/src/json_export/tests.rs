@@ -117,7 +117,7 @@ fn typed_safe_integers_and_auto_preserve_number_spelling() {
 fn raw_json_validates_unicode_duplicates_depth_and_trailing_content() {
     let raw = " {\n \"ok\" : [null, true, false, 10000000000000000999,\"\\uD83D\\uDE00\"] \n} \t";
     let mut out = String::new();
-    syntax::embedded(&mut out, raw).unwrap();
+    syntax::embedded(&mut out, raw, false).unwrap();
     assert_eq!(
         out,
         r#"{"ok":[null,true,false,10000000000000000999,"\uD83D\uDE00"]}"#
@@ -139,11 +139,18 @@ fn raw_json_validates_unicode_duplicates_depth_and_trailing_content() {
         "nullx",
     ] {
         assert!(
-            syntax::embedded(&mut String::new(), bad).is_err(),
+            syntax::embedded(&mut String::new(), bad, false).is_err(),
             "accepted {bad}"
         );
     }
-    assert!(syntax::embedded(&mut out, &format!("{}0{}", "[".repeat(66), "]".repeat(66))).is_err());
+    assert!(
+        syntax::embedded(
+            &mut out,
+            &format!("{}0{}", "[".repeat(66), "]".repeat(66)),
+            false
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -561,5 +568,104 @@ fn typescript_describes_the_contract_instead_of_guessing_from_sample_rows() {
         m.typescript(s.width())
             .unwrap()
             .contains("Row = [\n  string | null,\n  boolean | null,")
+    );
+}
+
+#[test]
+fn safe_integers_cover_exponents_decimal_zeros_and_embedded_json() {
+    for (value, safe) in [
+        ("9.007199254740991e15", true),
+        ("-9007199254740992.0000", false),
+        ("90071992547409920e-1", false),
+        ("0.009007199254740992E+18", false),
+        ("1e999999999999999999999999999999999", false),
+        ("0e999999999999999999999999999999999", true),
+        ("1e-99999999999999999999999999", true),
+        ("-9.007199254740991999e15", true), // not an integer
+        ("9007199254740993.001", true),     // decimals need a string for exact JS parsing
+    ] {
+        let (_d, source, mut map) = input(format!("v\n{value}\n").as_bytes(), true);
+        map.safe_integers = true;
+        map.fields[0].kind = Kind::Auto;
+        let value_json = if safe {
+            value.to_owned()
+        } else {
+            format!("\"{value}\"")
+        };
+        assert_eq!(
+            render(&source, &map).trim(),
+            format!("[{{\"v\":{value_json}}}]")
+        );
+        map.fields[0].kind = Kind::Number;
+        assert_eq!(
+            source.check(&map, &Control::default()).is_ok(),
+            safe,
+            "{value}"
+        );
+    }
+    let (_d, s, mut m) = input(b"doc\n\"{\"\"nested\"\":[1,9007199254740992]}\"\n", true);
+    m.fields[0].kind = Kind::Json;
+    assert!(render(&s, &m).contains("[1,9007199254740992]"));
+    m.safe_integers = true;
+    let error = s.check(&m, &Control::default()).unwrap_err();
+    assert!(
+        error.contains("safe range") && !error.contains("9007199254740992"),
+        "{error}"
+    );
+}
+
+#[test]
+fn reject_compressed_output_names_and_explain_schema_drift() {
+    let (dir, s, m) = input(b"customer,quantity\nAda,22\n", true);
+    for path in ["out.json.gz", "out.jsonl.zst"] {
+        let path = dir.path().join(path);
+        assert!(s.export(&m, &path, None, &Control::default()).is_err());
+        assert!(!path.exists());
+    }
+    let mut headers = vec![Some("customer".to_owned()), Some("quantity".to_owned())];
+    let preset = m.profile_json(&headers).unwrap();
+    headers[1] = Some("count\nchanged".into());
+    let error = Mapping::from_profile_json(&preset, &headers).unwrap_err();
+    assert!(
+        error.contains("column 2")
+            && error.contains("quantity")
+            && error.contains("count")
+            && !error.contains('\n'),
+        "{error}"
+    );
+    headers.pop();
+    let missing = Mapping::from_profile_json(&preset, &headers).unwrap_err();
+    assert!(
+        missing.contains("column 2") && missing.contains("quantity") && missing.contains("missing"),
+        "{missing}"
+    );
+    let preset = Mapping::new(&headers, [0]).profile_json(&headers).unwrap();
+    headers.push(Some("extra".into()));
+    let extra = Mapping::from_profile_json(&preset, &headers).unwrap_err();
+    assert!(
+        extra.contains("column 2") && extra.contains("extra"),
+        "{extra}"
+    );
+}
+
+#[test]
+fn escaping_obeys_exact_byte_limits_and_does_not_block_streaming_larger_samples() {
+    for value in ["", "a", "\0\n", "\u{0001}中\"💚\t", "\\", "\u{001f}"] {
+        let mut quoted = String::new();
+        syntax::quote(&mut quoted, value);
+        assert!(syntax::quote_fits(value, quoted.len()));
+        assert!(!syntax::quote_fits(value, quoted.len() - 1));
+    }
+    let raw = format!("value\n{}\n", "\u{0001}".repeat(65_536));
+    let (_dir, source, mapping) = input(raw.as_bytes(), true);
+    assert!(
+        source
+            .sample(&mapping, 1, &Control::default())
+            .unwrap_err()
+            .contains("256 KiB")
+    );
+    assert_eq!(
+        source.check(&mapping, &Control::default()).unwrap().bytes,
+        6 * 65_536 + 15
     );
 }
