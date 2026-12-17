@@ -35,7 +35,7 @@ Output
   --schema                  Print JSON Schema for the document, or each JSON Lines record
   --pretty | --indent N     Indent JSON by 2 or 0 to 8 spaces. JSON Lines is compact
   --shape objects|arrays|map  Default objects with headers, arrays without
-  --key COL                 Index a single JSON object by unique, nonempty text IDs
+  --key COL                 Index a single JSON object by unique, nonblank text IDs
 
 Mapping
   --columns COL,COL,...     Select columns in output order. Use headers or one-based #N

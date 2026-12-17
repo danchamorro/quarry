@@ -32,9 +32,9 @@ impl Keys {
     }
 
     pub fn add(&mut self, value: &str, row: u64, control: &Control) -> Result<(), String> {
-        if value.is_empty() || value.len() > MAX_ID {
+        if value.len() > MAX_ID || value.trim().is_empty() {
             return Err(format!(
-                "Data row {row} needs a nonempty ID of at most 64 KiB."
+                "Data row {row} needs a nonblank ID of at most 64 KiB."
             ));
         }
         self.bytes += value.len() + std::mem::size_of::<Entry>();

@@ -11620,12 +11620,14 @@ fn json_match_example_reviews_columns_and_preserves_original_mapping_until_apply
         w.render_frame(cx);
         w.click("json-example-page", cx);
         w.render_frame(cx);
-        cx.write_to_clipboard(ClipboardItem::new_string(r#"{"unknown":42}"#.into()));
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            r#"{"unknown":42,"name":""}"#.into(),
+        ));
         w.click("json-example-paste", cx);
     })
     .unwrap();
     wait_for_ui(cx, win, &controller, &view, |_, w, _| {
-        w.try_find("json-match-apply").is_some()
+        w.try_find("json-match-apply").is_some() && w.try_find("json-show-unmatched").is_some()
     });
     cx.update_window(win.into(), |_, w, cx| {
         assert_eq!(
@@ -11633,6 +11635,10 @@ fn json_match_example_reviews_columns_and_preserves_original_mapping_until_apply
             Some(true)
         );
         assert!(w.try_find("json-export").is_none());
+        w.click("json-show-unmatched", cx);
+        w.render_frame(cx);
+        assert!(w.find(("json-match-source", 0usize)).visible());
+        assert_eq!(w.find("json-copy-sample").disabled(), Some(true));
         w.click("json-match-back", cx);
         w.render_frame(cx);
         assert!(w.try_find("json-copy").is_some());

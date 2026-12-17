@@ -290,7 +290,8 @@ fn print_help() {
          [--header first-row|none] [--source-file-column] [--source-file-column-name NAME] \
          [--sort-natural] [--delimiter ,] \
          [--encoding auto|utf8|utf16le|utf16be|windows1252|latin1]\n  \
-           quarry convert <FILE> [--to json|ndjson] [--profile PRESET] (--output FILE|- | --check | --preview N) [--help]\n  \
+           quarry convert <FILE>|- [--to json|ndjson] [--profile PRESET | --example FILE] \
+         (--output FILE|- | --check | --preview N | --typescript | --schema) [--help]\n  \
            quarry convert-utf8 <FILE> --output FILE [--edit DATA_ROW COLUMN VALUE]... \
          [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry clear-index-cache [--index-cache-dir DIRECTORY]\n  \

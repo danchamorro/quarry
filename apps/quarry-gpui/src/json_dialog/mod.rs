@@ -238,7 +238,16 @@ impl JsonDialog {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let mapping = if let Some(example) = example {
+                    let mapping = if let Some(mut example) = example {
+                        // A proposal may be partially matched. Filter only this
+                        // preview, keeping the review and Apply validation intact.
+                        if example.fields.iter().any(|f| f.column.is_none())
+                            && example.fields.iter().any(|f| f.column.is_some())
+                        {
+                            Arc::make_mut(&mut example)
+                                .fields
+                                .retain(|f| f.column.is_some());
+                        }
                         example.apply(&mapping, input.headers.len())?
                     } else {
                         mapping

@@ -983,3 +983,39 @@ fn example_literal_dots_raw_arrays_null_guesses_and_limits() {
             .is_err()
     );
 }
+
+#[test]
+fn example_rematches_previous_aliases_and_does_not_confuse_renamed_columns() {
+    let (_d, s, mut m) = input(b"ship_city,order_id,other\nLima,007,ignored\n", true);
+    let headers = m
+        .fields
+        .iter()
+        .map(|f| Some(f.key.clone()))
+        .collect::<Vec<_>>();
+    let text = r#"{"customer":{"address":{"city":""}},"orderId":""}"#;
+    let parse = |m: &Mapping| {
+        s.match_example(m, &headers, text, &Control::default())
+            .unwrap()
+    };
+    let mut first = parse(&m);
+    assert_eq!(first.fields[0].column, None);
+    first.fields[0].column = Some(0);
+    let applied = first.apply(&m, headers.len()).unwrap();
+    assert_eq!(
+        parse(&applied).apply(&applied, headers.len()).unwrap(),
+        applied
+    );
+    m.fields[0].key = "customer.address.city".into();
+    m.fields[2].key = "customer.address.city".into();
+    assert_eq!(parse(&m).fields[0].column, None);
+}
+
+#[test]
+fn map_requires_a_nonblank_id_without_trimming_real_values() {
+    let (_d, s, mut m) = input("id,x\n \u{2003},a\n 42 ,b\n".as_bytes(), true);
+    m.shape = Shape::Map;
+    m.key_column = Some(0);
+    assert!(s.check(&m, &Control::default()).is_err());
+    let (_d, s, _) = input(b"id,x\n 42 ,a\n42,b\n", true);
+    assert!(render(&s, &m).starts_with("{\" 42 \":"));
+}

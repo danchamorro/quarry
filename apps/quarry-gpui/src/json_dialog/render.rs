@@ -710,15 +710,15 @@ impl Render for JsonDialog {
         let scope = &self.input.scopes[self.scope];
         let height = (window.viewport_size().height - px(218.)).clamp(px(200.), px(510.));
         let compact = window.viewport_size().width < px(780.);
+        let (fields, kind) = match &self.review {
+            Some(Review::Example(review)) => (review.example.fields.len(), "target field"),
+            _ => (self.mapping.field_count(), "field"),
+        };
         let mut detail_text = format!(
-            "{}  ·  {} {}",
+            "{}  ·  {} {kind}{}",
             row_label(self.count()),
-            group_digits(self.mapping.field_count() as u64),
-            if self.mapping.field_count() == 1 {
-                "field"
-            } else {
-                "fields"
-            }
+            group_digits(fields as u64),
+            if fields == 1 { "" } else { "s" }
         );
         if self.input.edited {
             detail_text.push_str("  ·  Includes edits");

@@ -13,6 +13,7 @@ pub(super) struct ExampleReview {
     page: usize,
     page_size: usize,
     rows: Vec<MatchRow>,
+    scroll: ScrollHandle,
 }
 
 struct MatchRow {
@@ -50,6 +51,7 @@ impl ExampleReview {
             page,
             page_size,
             rows: Vec::new(),
+            scroll: ScrollHandle::new(),
         };
         this.refresh(&dialog.input, window, cx);
         this
@@ -76,13 +78,21 @@ impl ExampleReview {
                         let column = value
                             .checked_sub(1)
                             .and_then(|idx| review.columns.get(idx).copied());
-                        Arc::make_mut(&mut review.example).fields[i].column = column;
+                        let Some(field) = Arc::make_mut(&mut review.example).fields.get_mut(i)
+                        else {
+                            return;
+                        };
+                        field.column = column;
                         s.schedule_preview(false, cx);
                     }
                 });
                 let kind_changed = on_select(&kind, window, cx, move |s, value, _, cx| {
                     if let Some(Review::Example(review)) = &mut s.review {
-                        Arc::make_mut(&mut review.example).fields[i].kind = Kind::ALL[value];
+                        let Some(field) = Arc::make_mut(&mut review.example).fields.get_mut(i)
+                        else {
+                            return;
+                        };
+                        field.kind = Kind::ALL[value];
                         s.schedule_preview(false, cx);
                     }
                 });
@@ -95,6 +105,14 @@ impl ExampleReview {
             })
             .collect();
     }
+    pub(super) fn missing(&self) -> usize {
+        self.example
+            .fields
+            .iter()
+            .filter(|field| field.column.is_none())
+            .count()
+    }
+
     fn assigned(&self) -> usize {
         self.example
             .fields
@@ -136,7 +154,7 @@ impl JsonDialog {
         let hint = if self.mapping.field_count() == 0 {
             "Include at least one column in Fields to start matching."
         } else {
-            "Only checked fields are considered. You can review each match before applying."
+            "Quarry checks the headers and current keys of included columns. Review each match before applying."
         };
         column().gap_3()
             .child(label("Start from an example JSON object"))
@@ -199,6 +217,7 @@ impl JsonDialog {
             .flex_1()
             .id(("json-matches", review.page))
             .overflow_y_scroll()
+            .track_scroll(&review.scroll)
             .gap_2()
             .child(detail(hint, cx))
             .child(headings)
@@ -247,8 +266,33 @@ impl JsonDialog {
                 review.page.saturating_sub(1)
             };
             review.refresh(&self.input, window, cx);
+            review.scroll.scroll_to_item(0);
             cx.notify();
         }
+    }
+
+    pub(super) fn first_unmatched(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Review::Example(review)) = &mut self.review else {
+            return;
+        };
+        let Some(index) = review
+            .example
+            .fields
+            .iter()
+            .position(|f| f.column.is_none())
+        else {
+            return;
+        };
+        let page = index / review.page_size;
+        if page != review.page {
+            review.page = page;
+            review.refresh(&self.input, window, cx);
+        }
+        let row = index % review.page_size;
+        // The hint and column headings precede the match rows.
+        review.scroll.scroll_to_item(row + 2);
+        review.rows[row].source.focus_handle(cx).focus(window, cx);
+        cx.notify();
     }
 
     pub(super) fn example_footer(&self, review: &ExampleReview, cx: &mut Context<Self>) -> Div {

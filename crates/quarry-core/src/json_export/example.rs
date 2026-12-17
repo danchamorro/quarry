@@ -122,13 +122,21 @@ impl<'a> Names<'a> {
     fn insert(&mut self, name: &'a str, column: usize) {
         self.exact
             .entry(name)
-            .and_modify(|slot| *slot = None)
+            .and_modify(|slot| {
+                if *slot != Some(column) {
+                    *slot = None;
+                }
+            })
             .or_insert(Some(column));
         let normalized = canonical(name);
         if !normalized.is_empty() {
             self.folded
                 .entry(normalized)
-                .and_modify(|slot| *slot = None)
+                .and_modify(|slot| {
+                    if *slot != Some(column) {
+                        *slot = None;
+                    }
+                })
                 .or_insert(Some(column));
         }
     }
@@ -290,6 +298,14 @@ impl Source {
             }
             if let Some(name) = headers.get(field.column).and_then(Option::as_deref) {
                 names.insert(name, field.column);
+            }
+            // Preserve user-supplied bindings when revisiting a mapping or
+            // starting from a preset. A second spelling of the same column is
+            // not a conflict. Two different columns still require a choice.
+            if !field.key.is_empty()
+                && headers.get(field.column).and_then(Option::as_deref) != Some(field.key.as_str())
+            {
+                names.insert(&field.key, field.column);
             }
             if field.kind == Kind::Json {
                 names.json.insert(field.column);

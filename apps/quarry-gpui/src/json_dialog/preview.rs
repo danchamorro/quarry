@@ -315,10 +315,41 @@ impl JsonDialog {
                     cx,
                 ))
             });
+        let missing = match &self.review {
+            Some(Review::Example(review)) if sample.is_some() => review.missing(),
+            _ => 0,
+        };
         frame(p)
             .flex_1()
             .bg(rgb(p.canvas.to_rgb_hex()))
             .child(header)
+            .when(missing > 0, |el| {
+                el.child(
+                    row()
+                        .px_2()
+                        .py_1()
+                        .child(
+                            detail(
+                                format!(
+                                    "Partial preview  ·  {} {} to match",
+                                    group_digits(missing as u64),
+                                    if missing == 1 { "field" } else { "fields" }
+                                ),
+                                cx,
+                            )
+                            .flex_1()
+                            .id("json-partial-preview")
+                            .role(Role::Status)
+                            .text_color(cx.theme().warning),
+                        )
+                        .child(
+                            Button::new("json-show-unmatched")
+                                .small()
+                                .label("Show unmatched")
+                                .on_click(cx.listener(|s, _, w, cx| s.first_unmatched(w, cx))),
+                        ),
+                )
+            })
             .child(view.flex_1())
             .when(self.pane == Pane::Preview, |el| el.child(footer))
     }
