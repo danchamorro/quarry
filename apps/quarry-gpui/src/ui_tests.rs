@@ -12034,6 +12034,68 @@ fn json_picker_restores_modal_keyboard_navigation(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn json_tiled_window_keeps_export_actions_inside_the_dialog(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, _, _) =
+        open_json_fixture(cx, &dir.path().join("tiled.csv"), "id,qty\n007,2\n008,4\n");
+    let mut vcx = gpui_kit::VisualTestContext::from_window(win.into(), cx);
+    // Tiling compositors can give a window less than its requested minimum.
+    for (width, height) in [
+        (493., 288.),
+        (860., 310.),
+        (610., 410.),
+        (493., 450.),
+        (860., 398.),
+    ] {
+        vcx.simulate_resize(size(px(width), px(height)));
+        vcx.run_until_parked();
+        vcx.update(|w, cx| {
+            w.render_frame(cx);
+            let status = w.find("json-status").bounds();
+            for id in [
+                "json-load",
+                "json-save",
+                "json-close",
+                "json-check",
+                "json-copy",
+                "json-export",
+            ] {
+                let control = w.find(id);
+                let bounds = control.bounds();
+                assert!(
+                    control.visible()
+                        && bounds.origin.x >= px(0.)
+                        && bounds.origin.y >= status.bottom()
+                        && bounds.size.width > px(0.)
+                        && bounds.right() <= px(width)
+                        && bounds.bottom() <= px(height - 16.),
+                    "{id} outside {width} x {height}: {bounds:?}"
+                );
+            }
+            if height == 288. {
+                let editor = w.find("json-short-editor").bounds();
+                assert!(editor.size.height >= px(64.));
+                assert!(editor.bottom() <= status.top());
+                let export = w.find("json-export").bounds();
+                let before = w.find("json-lines-format").bounds();
+                w.scroll(
+                    "json-short-editor",
+                    ScrollDelta::Pixels(point(px(0.), px(-68.))),
+                    cx,
+                );
+                w.render_frame(cx);
+                let after = w.find("json-lines-format").bounds();
+                assert!(
+                    after.origin.y < before.origin.y && after.bottom() <= editor.bottom(),
+                    "{editor:?} {before:?} {after:?}"
+                );
+                assert_eq!(w.find("json-export").bounds(), export);
+            }
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn json_narrow_mapping_and_preview_have_room_and_keep_settings_across_resize(
     cx: &mut TestAppContext,
 ) {

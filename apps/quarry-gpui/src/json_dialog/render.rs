@@ -789,7 +789,8 @@ impl Render for JsonDialog {
         let scope = &self.input.scopes[self.scope];
         let compact = window.viewport_size().width < px(780.);
         let chrome = if compact { 270. } else { 218. };
-        let height = (window.viewport_size().height - px(chrome)).clamp(px(180.), px(510.));
+        let available = window.viewport_size().height - px(chrome);
+        let height = available.clamp(px(180.), px(510.));
         let (fields, kind) = match &self.review {
             Some(Review::Example(review)) => (review.example.fields.len(), "target field"),
             Some(Review::Preset(review)) => (review.profile.mapping.field_count(), "field"),
@@ -832,67 +833,81 @@ impl Render for JsonDialog {
             .when(!compact || self.show_preview, |el| {
                 el.child(self.preview_panel(p, locked || reviewing, cx))
             });
-        column()
+        let source = row()
+            .id("json-source")
+            .role(Role::Group)
+            .aria_label(format!(
+                "Export to JSON · {} · {detail_text}",
+                filename(&self.input.path)
+            ))
+            .test_support()
+            .pb_1()
+            .when(compact, |el| {
+                el.child(
+                    Button::new("json-toggle-preview")
+                        .small()
+                        .outline()
+                        .label(match (self.show_preview, reviewing) {
+                            (true, true) => "Back to review",
+                            (true, _) => "Edit mapping",
+                            (false, true) => "Preview",
+                            (false, _) if self.pane == Pane::Issues => "See issues",
+                            _ => "Preview & code",
+                        })
+                        .disabled(locked)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.anchor.focus(w, cx);
+                            s.show_preview = !s.show_preview;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                label(filename(&self.input.path))
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+            )
+            .child(detail(detail_text, cx))
+            .child(
+                div().w(px(160.)).flex_shrink_0().child(
+                    Select::new(&self.editors.scope)
+                        .id("json-scope")
+                        .small()
+                        .accessibility_label("Export scope")
+                        .disabled(locked || reviewing || self.input.scopes.len() == 1),
+                ),
+            );
+        let footer = match &self.review {
+            Some(Review::Types(review)) => self.suggestions_footer(review, cx),
+            Some(Review::Example(review)) => self.example_footer(review, cx),
+            Some(Review::Preset(_)) => self.preset_footer(cx),
+            None => self.footer(locked, cx),
+        };
+        // Tiling compositors can give Quarry less than its minimum height.
+        // Reserve the dialog margins, title and padding. Let the editor scroll
+        // before it pushes the job controls out of reach.
+        let body = column()
             .gap_2()
             .text_color(rgb(p.text.to_rgb_hex()))
             .relative()
-            .child(self.anchor.element())
-            .child(
-                row()
-                    .id("json-source")
-                    .role(Role::Group)
-                    .aria_label(format!(
-                        "Export to JSON · {} · {detail_text}",
-                        filename(&self.input.path)
-                    ))
-                    .test_support()
-                    .pb_1()
-                    .when(compact, |el| {
-                        el.child(
-                            Button::new("json-toggle-preview")
-                                .small()
-                                .outline()
-                                .label(match (self.show_preview, reviewing) {
-                                    (true, true) => "Back to review",
-                                    (true, _) => "Edit mapping",
-                                    (false, true) => "Preview",
-                                    (false, _) if self.pane == Pane::Issues => "See issues",
-                                    _ => "Preview & code",
-                                })
-                                .disabled(locked)
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    s.anchor.focus(w, cx);
-                                    s.show_preview = !s.show_preview;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(
-                        label(filename(&self.input.path))
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis(),
-                    )
-                    .child(detail(detail_text, cx))
-                    .child(
-                        div().w(px(160.)).flex_shrink_0().child(
-                            Select::new(&self.editors.scope)
-                                .id("json-scope")
-                                .small()
-                                .accessibility_label("Export scope")
-                                .disabled(locked || reviewing || self.input.scopes.len() == 1),
-                        ),
-                    ),
-            )
-            .child(panels)
-            .child(self.status(p, cx))
-            .child(match &self.review {
-                Some(Review::Types(review)) => self.suggestions_footer(review, cx),
-                Some(Review::Example(review)) => self.example_footer(review, cx),
-                Some(Review::Preset(_)) => self.preset_footer(cx),
-                None => self.footer(locked, cx),
-            })
+            .child(self.anchor.element());
+        let body = if available < height {
+            body.max_h((window.viewport_size().height - px(96.)).max(px(120.)))
+                .child(
+                    column()
+                        .id("json-short-editor")
+                        .test_support()
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .child(column().gap_2().flex_shrink_0().child(source).child(panels)),
+                )
+        } else {
+            body.child(source).child(panels)
+        };
+        body.child(self.status(p, cx).flex_shrink_0())
+            .child(footer.flex_shrink_0())
     }
 }

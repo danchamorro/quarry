@@ -538,7 +538,9 @@ For JavaScript, turn on **Values → Protect JavaScript integers** or use `--saf
 
 ### Check, save and repeat
 
-In narrow windows, **Preview & code** and **Edit mapping** switch between the two panels. **Preview** shows up to 100 records within 256 KiB. **Copy sample** copies just those records. The estimate comes from the sample. **Check all** validates every row in the chosen scope and reports the exact output size on success. When a typed value fails, **Issues** shows the first problem for each of up to 20 columns. Use **Edit field** or copy the issue report. Data row numbers start at 1 before filtering.
+In narrow windows, **Preview & code** and **Edit mapping** switch between the two panels. In a short window, scroll through the settings above the export buttons.
+
+**Preview** shows up to 100 records within 256 KiB. **Copy sample** copies just those records. The estimate comes from the sample. **Check all** validates every row in the chosen scope and reports the exact output size on success. When a typed value fails, **Issues** shows the first problem for each of up to 20 columns. Use **Edit field** or copy the issue report. Data row numbers start at 1 before filtering.
 
 **Copy JSON** or **Copy JSONL** copies the entire result up to 64 MiB. **Export…** validates as it writes and publishes a new UTF-8 file only after success. Choose a fresh name. **Cancel job** stops a running conversion. Export leaves the source and any unsaved edits in place.
 
