@@ -68,6 +68,7 @@ impl JsonDialog {
         let objects = m.shape != Shape::Arrays;
         let auto = m.fields.iter().any(|f| f.kind == Kind::Auto);
         let plain = m.fields.iter().any(|f| f.kind == Kind::Text);
+        let unnamed = m.unnamed_count(&self.input.headers);
         let tips = "Review fixed types from up to 1,000 rows. ID-like names, leading zeros and mixed values stay text.";
         let actions = row()
             .flex_wrap()
@@ -79,6 +80,30 @@ impl JsonDialog {
                     .disabled(locked || !plain || self.count() == 0)
                     .on_click(cx.listener(|s, _, _, cx| s.start(Operation::Suggest, cx))),
             )
+            .when(unnamed > 0 && unnamed < m.field_count(), |el| {
+                el.child(
+                    Button::new("json-skip-unnamed")
+                        .label(format!("Skip unnamed ({unnamed})"))
+                        .accessibility_label(format!(
+                            "Exclude {unnamed} columns with blank or missing source headers"
+                        ))
+                        .small()
+                        .disabled(locked)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            let result = s.mapping.skip_unnamed(&s.input.headers);
+                            if result.is_ok() {
+                                s.changed(cx);
+                            }
+                            s.notice = Some(result.map(|n| {
+                                let noun = if n == 1 { "column" } else { "columns" };
+                                format!(
+                                    "Excluded {n} unnamed {noun}. Review the selection in Fields."
+                                )
+                            }));
+                            cx.notify();
+                        })),
+                )
+            })
             .when(objects, |el| {
                 el.child(
                     Button::new("json-repair")
@@ -275,7 +300,8 @@ impl JsonDialog {
 
     fn fields(&self, locked: bool, cx: &mut Context<Self>) -> Div {
         let arrays = self.mapping.shape == Shape::Arrays;
-        let num_pages = self.field_total.div_ceil(PAGE_SIZE);
+        let total = self.field_matches.len();
+        let num_pages = total.div_ceil(PAGE_SIZE);
         let searching = !self.editors.search.read(cx).value().is_empty();
         column()
             .gap_2()
@@ -303,36 +329,39 @@ impl JsonDialog {
                         .child(
                             div().flex_1().min_w_0().child(
                                 Input::new(&self.editors.search)
+                                    .id("json-field-search")
                                     .small()
                                     .aria_label("Find a source column or JSON key")
                                     .disabled(locked),
                             ),
                         )
-                        .child(
-                            Button::new("json-all")
-                                .label("All")
-                                .small()
-                                .disabled(locked)
-                                .accessibility_label("Include all columns")
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    for f in &mut s.mapping.fields {
-                                        f.included = true;
-                                    }
-                                    s.changed(cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("json-none")
-                                .label("None")
-                                .small()
-                                .disabled(locked)
-                                .accessibility_label("Exclude all columns")
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    for f in &mut s.mapping.fields {
-                                        f.included = false;
-                                    }
-                                    s.changed(cx);
-                                })),
+                        .children(
+                            [
+                                ("json-all", "All", "Include", true),
+                                ("json-none", "None", "Exclude", false),
+                            ]
+                            .map(|(id, all, verb, include)| {
+                                let (caption, label) = if searching {
+                                    (
+                                        format!("{verb} {total}"),
+                                        format!("{verb} all {total} search results"),
+                                    )
+                                } else {
+                                    (all.to_owned(), format!("{verb} all columns"))
+                                };
+                                Button::new(id)
+                                    .label(caption)
+                                    .small()
+                                    .disabled(locked || total == 0)
+                                    .accessibility_label(label)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        // Use the same result set the user is paging through.
+                                        for &i in &s.field_matches {
+                                            s.mapping.fields[i].included = include;
+                                        }
+                                        s.changed(cx);
+                                    }))
+                            }),
                         ),
                 )
             })

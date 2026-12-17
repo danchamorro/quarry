@@ -129,6 +129,42 @@ impl Mapping {
         }
     }
 
+    fn named(headers: &[Option<String>], column: usize) -> bool {
+        headers
+            .get(column)
+            .and_then(Option::as_deref)
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    pub fn unnamed_count(&self, headers: &[Option<String>]) -> usize {
+        self.fields
+            .iter()
+            .filter(|f| f.included && !Self::named(headers, f.column))
+            .count()
+    }
+
+    /// Explicitly skip blank and absent source headers, including fields that
+    /// occur only in a preamble or a late ragged record. Keep prior exclusions.
+    pub fn skip_unnamed(&mut self, headers: &[Option<String>]) -> Result<usize, String> {
+        if self.shape == Shape::Map
+            && self
+                .key_column
+                .is_some_and(|col| !Self::named(headers, col))
+        {
+            return Err("The map key uses an unnamed column. Choose a named ID first.".into());
+        }
+        let skipped = self.unnamed_count(headers);
+        if skipped == self.field_count() {
+            return Err(
+                "Include at least one named column before skipping unnamed columns.".into(),
+            );
+        }
+        for field in &mut self.fields {
+            field.included &= Self::named(headers, field.column);
+        }
+        Ok(skipped)
+    }
+
     pub fn field_count(&self) -> usize {
         self.fields.iter().filter(|f| f.included).count()
     }

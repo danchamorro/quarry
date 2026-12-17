@@ -317,6 +317,34 @@ impl Input {
         Ok(())
     }
 
+    /// A preset made from a selection or CLI projection can list only some
+    /// source columns. Present the rest of this view as unchecked choices.
+    /// Required fields outside the scope must still fail before any preview.
+    fn load_preset(&self, scope: usize, path: &Path) -> Result<ProfileMatch, String> {
+        let mut profile = Mapping::review_profile(path, &self.headers)?;
+        let mapping = &mut profile.mapping;
+        self.validate_scope(scope, mapping)?;
+        let columns = &self.scopes[scope].columns;
+        let mut available = vec![false; self.headers.len()];
+        for &i in columns {
+            available[i] = true;
+        }
+        if mapping.key_column.is_some_and(|i| !available[i]) {
+            // A saved, inactive choice in a non-keyed output shape.
+            mapping.key_column = None;
+        }
+        mapping
+            .fields
+            .retain(|f| std::mem::take(&mut available[f.column]));
+        let missing = columns.iter().copied().filter(|&i| available[i]);
+        let mut extra = Mapping::new(&self.headers, missing).fields;
+        for f in &mut extra {
+            f.included = false;
+        }
+        mapping.fields.extend(extra);
+        Ok(profile)
+    }
+
     pub fn suggested_path(&self, format: Format, preset: bool) -> PathBuf {
         let input = crate::compressed::uncompressed_name(&self.path);
         let name = input.file_stem().unwrap_or_else(|| OsStr::new("rows"));
@@ -675,8 +703,7 @@ impl Workflow {
                         Done::Copied(source.clipboard(&mapping, MAX_COPY_BYTES, control)?)
                     }
                     Action::LoadPreset(path) => {
-                        let proposal = Mapping::review_profile(&path, &snapshot.headers)?;
-                        snapshot.validate_scope(scope, &proposal.mapping)?;
+                        let proposal = snapshot.load_preset(scope, &path)?;
                         Done::Loaded(path, proposal)
                     }
                     Action::SavePreset(path) => {
@@ -960,6 +987,37 @@ mod tests {
         doc.bump_view_revision();
         assert!(finish(&mut w, &doc).is_err());
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn loaded_field_list_contains_only_in_scope_columns_and_retains_unmapped_choices() {
+        let (dir, mut doc) = document();
+        doc.columns.visible = vec![0, 1];
+        doc.bump_view_revision();
+        let input = capture(&doc);
+        let mut mapping = Mapping::new(&input.headers, [1, 2]);
+        mapping.fields[0].key = "buyer".into();
+        mapping.fields[1].included = false;
+        let path = dir.path().join("one-field.json");
+        mapping.save_profile(&path, &input.headers).unwrap();
+        let mut w = Workflow::default();
+        start(&mut w, &doc, &input, Action::LoadPreset(path));
+        let Done::Loaded(_, mut profile) = finish(&mut w, &doc).unwrap() else {
+            panic!()
+        };
+        let m = &mut profile.mapping;
+        assert_eq!(
+            m.fields
+                .iter()
+                .map(|f| (f.column, f.key.as_str(), f.included))
+                .collect::<Vec<_>>(),
+            [(1, "buyer", true), (0, "ID", false)]
+        );
+        for field in &mut m.fields {
+            field.included = true;
+        }
+        let text = input.preview(0, m, 1, &Control::default()).unwrap().text;
+        assert_eq!(text, "[{\"buyer\":\"Al\",\"ID\":\"007\"}]\n");
     }
 
     #[test]

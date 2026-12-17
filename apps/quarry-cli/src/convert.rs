@@ -45,6 +45,7 @@ Mapping
   --bind PATH=COL           Bind an example field explicitly, e.g. customer.city=City
   --rename COL=KEY          Set an output name. Repeat for more columns
   --keys original|camel|snake  Change key style after renaming
+  --skip-unnamed            Exclude columns with missing or blank source headers
   --repair-keys             Give blank and duplicate headers deterministic names
   --nest SEPARATOR          Turn paths such as user.city into objects using .
   --type COL=TYPE           string (default), auto, integer, number, boolean, null,
@@ -110,6 +111,7 @@ struct Rules {
     rename: Vec<(String, String)>,
     keys: Option<KeyStyle>,
     repair: bool,
+    skip_unnamed: bool,
     nest: Option<String>,
     kinds: Vec<(String, Kind, Option<String>)>,
     auto: bool,
@@ -193,6 +195,7 @@ impl Options {
                         "--rename" => rules.rename.push(pair(arg, next()?)?),
                         "--keys" => rules.keys = Some(next()?.parse()?),
                         "--repair-keys" => rules.repair = true,
+                        "--skip-unnamed" => rules.skip_unnamed = true,
                         "--nest" => rules.nest = Some(next()?.into()),
                         "--type" => {
                             let (col, kind) = pair(arg, next()?)?;
@@ -333,6 +336,9 @@ impl Options {
                 return Err(
                     "array rows have no keys. Choose --shape objects for key mapping".into(),
                 );
+            }
+            if rules.skip_unnamed {
+                m.skip_unnamed(headers)?;
             }
             m.nest = rules.nest.clone();
             m.safe_integers = rules.safe;

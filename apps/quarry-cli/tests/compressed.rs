@@ -1345,3 +1345,64 @@ fn convert_interrupt_with_a_stalled_output_pipe_cleans_private_input() {
     );
     assert!(f.leftovers().is_empty());
 }
+
+#[test]
+fn convert_can_explicitly_exclude_unnamed_columns_without_losing_a_named_field() {
+    let f = Fixture::new();
+    let path = f.path("feed.csv");
+    std::fs::write(
+        &path,
+        "Export,from,supplier,with,extra,cells\nid, ,city\n007,hidden,Lima\n009,,Oslo,extra\n",
+    )
+    .unwrap();
+    let input = text(&path);
+    let convert = |options: &[&str]| {
+        let mut args = vec![
+            "convert",
+            &input,
+            "--header",
+            "first-row",
+            "--header-offset",
+            "1",
+            "--delimiter",
+            ",",
+        ];
+        args.extend_from_slice(options);
+        args.extend(["--output", "-"]);
+        f.run(&args)
+    };
+    assert!(failure(&convert(&[])).contains("blank key"));
+    let expected = r#"[{"id":"007","city":"Lima"},{"id":"009","city":"Oslo"}]"#;
+    let profile = text(&f.path("named.json"));
+    assert_eq!(success(&convert(&["--skip-unnamed"])).trim(), expected);
+    assert!(failure(&convert(&["--skip-unnamed", "--key", "#2"])).contains("unnamed"));
+    let checked = f.run(&[
+        "convert",
+        &input,
+        "--header",
+        "first-row",
+        "--header-offset",
+        "1",
+        "--delimiter",
+        ",",
+        "--skip-unnamed",
+        "--check",
+        "--save-profile",
+        &profile,
+    ]);
+    success(&checked);
+    assert_eq!(success(&convert(&["--profile", &profile])).trim(), expected);
+    assert!(
+        failure(&f.run(&[
+            "convert",
+            &input,
+            "--header",
+            "none",
+            "--skip-unnamed",
+            "--check"
+        ]))
+        .contains("named")
+    );
+    std::fs::write(&path, "intro,info\nid,,id\n007,hidden,1\n").unwrap();
+    assert!(failure(&convert(&["--skip-unnamed"])).contains("duplicate"));
+}

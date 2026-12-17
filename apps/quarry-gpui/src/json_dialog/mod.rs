@@ -84,7 +84,7 @@ struct JsonDialog {
     issues: Option<Problems>,
     review: Option<Review>,
     field_page: usize,
-    field_total: usize,
+    field_matches: Vec<usize>,
     editors: Editors,
     fields: Vec<FieldRow>,
     rows: u64,
@@ -159,7 +159,7 @@ pub fn open(
             issues: None,
             review: None,
             field_page: 0,
-            field_total: 0,
+            field_matches: Vec::new(),
             editors,
             fields: vec![],
             rows: SAMPLES[1],
@@ -399,6 +399,7 @@ impl JsonDialog {
         self.issues = None;
         self.pane = Pane::Preview;
         self.fields.clear();
+        self.field_matches.clear();
         if self.page == Page::Fields {
             self.refresh_fields(window, cx);
         }

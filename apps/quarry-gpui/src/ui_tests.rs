@@ -11847,3 +11847,80 @@ fn json_preset_header_review_requires_a_decision_and_replays_that_decision(
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn json_skip_unnamed_keeps_prior_exclusions_and_data_intact(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("supplier.csv");
+    let csv = "ID,,city,private\n007,hidden,Lima,note\n009,,Oslo,secret,extra\n";
+    let (win, view, controller) = open_json_fixture(cx, &path, csv);
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("json-fields-page", cx);
+        w.render_frame(cx);
+        w.click(("json-include", 3usize), cx);
+        w.render_frame(cx);
+        w.click("json-output-page", cx);
+        w.render_frame(cx);
+        w.click("json-skip-unnamed", cx);
+        w.render_frame(cx);
+        w.click("json-copy", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |_, _, cx| {
+        cx.read_from_clipboard()
+            .and_then(|i| i.text())
+            .is_some_and(|s| s.contains("Oslo"))
+    });
+    let text = cx.read_from_clipboard().and_then(|i| i.text()).unwrap();
+    assert_eq!(
+        text,
+        "[\n  {\n    \"ID\": \"007\",\n    \"city\": \"Lima\"\n  },\n  {\n    \"ID\": \"009\",\n    \"city\": \"Oslo\"\n  }\n]\n"
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), csv);
+}
+
+#[gpui_kit::test]
+fn json_field_search_changes_only_matches_across_multiple_pages(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("many.csv");
+    let names = (1..=21)
+        .map(|i| format!("private_{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let csv = format!(
+        "ID,{names},city\n007,{}Lima\n009,{}Oslo\n",
+        "secret,".repeat(21),
+        "hidden,".repeat(21)
+    );
+    let (win, view, controller) = open_json_fixture(cx, &path, &csv);
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("json-fields-page", cx);
+        w.render_frame(cx);
+        w.click("json-field-search", cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("PRIVATE_".into()));
+        w.press(&format!("{PRIMARY_MOD}-v"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("json-page-next").is_some());
+        assert!(w.try_find(("json-include", 0usize)).is_none());
+        w.click("json-none", cx);
+        w.render_frame(cx);
+        w.click("json-copy", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |_, _, cx| {
+        cx.read_from_clipboard()
+            .and_then(|i| i.text())
+            .is_some_and(|s| s.contains("Oslo"))
+    });
+    let text = cx.read_from_clipboard().and_then(|i| i.text()).unwrap();
+    assert_eq!(
+        text,
+        "[\n  {\n    \"ID\": \"007\",\n    \"city\": \"Lima\"\n  },\n  {\n    \"ID\": \"009\",\n    \"city\": \"Oslo\"\n  }\n]\n"
+    );
+}

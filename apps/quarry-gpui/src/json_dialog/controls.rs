@@ -342,12 +342,14 @@ impl JsonDialog {
                 .then_some(i)
             })
             .collect();
-        self.field_total = matches.len();
+        self.field_matches = matches;
         self.field_page = self
             .field_page
-            .min(self.field_total.saturating_sub(1) / PAGE_SIZE);
-        self.fields = matches
-            .into_iter()
+            .min(self.field_matches.len().saturating_sub(1) / PAGE_SIZE);
+        self.fields = self
+            .field_matches
+            .iter()
+            .copied()
             .skip(self.field_page * PAGE_SIZE)
             .take(PAGE_SIZE)
             .map(|i| FieldRow::new(i, &self.mapping.fields[i], window, cx))
