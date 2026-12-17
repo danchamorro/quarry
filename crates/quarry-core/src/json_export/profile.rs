@@ -1,13 +1,12 @@
 //! Versioned, opt-in, local JSON presets. A preset binds to the exact input
 //! schema. It contains no rows, paths, filters or destination permissions.
 use super::syntax::{Cursor, quote, quote_fits};
-use super::{Field, Kind, MAX_PROFILE_BYTES, Mapping, Shape};
+use super::{Control, Field, Kind, MAX_PROFILE_BYTES, Mapping, Shape};
 use crate::{FilterExportOutcome, MAX_TRANSFORMATION_COLUMNS, export::ExportTarget};
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 
 const PROFILE_LIMIT: &str = "Preset exceeds 16 MiB.";
 
@@ -407,6 +406,16 @@ fn positions<'a>(
 
 impl Mapping {
     pub fn save_profile(&self, path: &Path, headers: &[Option<String>]) -> Result<(), String> {
+        self.save_profile_with_control(path, headers, &Control::default())
+    }
+
+    /// Cancellation remains possible until the staged preset is published.
+    pub fn save_profile_with_control(
+        &self,
+        path: &Path,
+        headers: &[Option<String>],
+        control: &Control,
+    ) -> Result<(), String> {
         let data = self.profile_json(headers)?;
         crate::reject_compressed_destination(path).map_err(|e| e.to_string())?;
         if path.try_exists().map_err(|e| e.to_string())? {
@@ -418,7 +427,7 @@ impl Mapping {
             .write_raw_all(data.as_bytes())
             .map_err(|e| e.to_string())?;
         match target
-            .publish(0, data.len() as u64, &AtomicBool::new(false))
+            .publish(0, data.len() as u64, &control.cancel)
             .map_err(|e| e.to_string())?
         {
             FilterExportOutcome::Complete(_) => Ok(()),

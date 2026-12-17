@@ -48,11 +48,13 @@ impl StreamInput {
         writer
             .flush()
             .map_err(|e| format!("Cannot store standard input: {e}"))?;
-        let guard = SourceGuard::from_stamp(
-            SourceStamp::from_file(writer.get_ref()).map_err(|e| e.to_string())?,
-        );
+        // Windows can defer the last-write timestamp until the writer closes.
+        // Reopen through the workspace so a replacement cannot become our baseline.
         drop(writer);
-        if !guard.matches_path(&file).map_err(|e| e.to_string())? {
+        let stored = file.open().map_err(|e| e.to_string())?;
+        let guard =
+            SourceGuard::from_stamp(SourceStamp::from_file(&stored).map_err(|e| e.to_string())?);
+        if guard.file_size() != total || !guard.matches_path(&file).map_err(|e| e.to_string())? {
             return Err("The private input changed before conversion.".into());
         }
         Ok(Self { file, workspace })

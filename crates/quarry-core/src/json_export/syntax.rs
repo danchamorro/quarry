@@ -135,8 +135,17 @@ pub(super) struct Cursor<'a> {
     key_bytes: usize,
     keys: usize,
     key_limit: usize,
-    safe_integers: bool,
+    // Examples consume only the type hint. Exported values must also fit
+    // the numeric range of JSON consumers.
+    numbers: Numbers,
     output_limit: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Numbers {
+    SyntaxOnly,
+    Finite,
+    SafeIntegers,
 }
 
 impl<'a> Cursor<'a> {
@@ -147,8 +156,15 @@ impl<'a> Cursor<'a> {
             key_bytes: 0,
             keys: 0,
             key_limit: MAX_OBJECT_KEYS,
-            safe_integers: false,
+            numbers: Numbers::Finite,
             output_limit: usize::MAX,
+        }
+    }
+
+    pub fn for_example(input: &'a str) -> Self {
+        Self {
+            numbers: Numbers::SyntaxOnly,
+            ..Self::new(input)
         }
     }
 
@@ -292,10 +308,10 @@ impl<'a> Cursor<'a> {
     // Use a bounded recursive walk. A row with embedded newlines must still be
     // exactly one physical line in NDJSON. Never convert numbers through f64.
     pub(super) fn compact(&mut self, out: &mut String, depth: usize) -> Result<(), String> {
-        if depth > MAX_DEPTH {
-            return Err(self.fail("Embedded JSON exceeds 64 levels"));
-        }
         match self.peek() {
+            Some(b'{' | b'[') if depth >= MAX_DEPTH => {
+                return Err(self.fail("Embedded JSON exceeds 64 levels"));
+            }
             Some(b'{') => {
                 self.append(out, "{")?;
                 let mut first = true;
@@ -344,12 +360,12 @@ impl<'a> Cursor<'a> {
             Some(b'n') if self.null() => self.append(out, "null")?,
             Some(b'-' | b'0'..=b'9') => {
                 let value = self.numeric()?;
-                if !finite_magnitude(value) {
+                if self.numbers != Numbers::SyntaxOnly && !finite_magnitude(value) {
                     return Err(
                         self.fail("Embedded number exceeds the finite 64-bit floating-point range")
                     );
                 }
-                if self.safe_integers && !js_safe_integer(value) {
+                if self.numbers == Numbers::SafeIntegers && !js_safe_integer(value) {
                     return Err(self.fail("Embedded integer exceeds the JavaScript safe range"));
                 }
                 self.append(out, value)?;
@@ -387,7 +403,9 @@ pub(super) fn embedded_bounded(
     limit: usize,
 ) -> Result<(), String> {
     let mut cursor = Cursor::new(input);
-    cursor.safe_integers = safe_integers;
+    if safe_integers {
+        cursor.numbers = Numbers::SafeIntegers;
+    }
     cursor.output_limit = limit;
     cursor.compact(out, 0)?;
     cursor.finish()

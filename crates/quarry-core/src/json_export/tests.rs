@@ -50,6 +50,150 @@ fn render(source: &Source, mapping: &Mapping) -> String {
 }
 
 #[test]
+fn stdin_capture_checks_closed_files_including_windows_write_times() {
+    let dir = tempfile::tempdir().unwrap();
+    // Exercise both a buffered final write and a capture spanning several writes.
+    for size in [37, 800_001] {
+        let bytes = vec![b'x'; size];
+        let capture =
+            StreamInput::capture(bytes.as_slice(), dir.path(), Some(size as u64)).unwrap();
+        assert_eq!(fs::read(capture.path()).unwrap(), bytes);
+        capture.cleanup().unwrap();
+        assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+}
+
+#[test]
+fn cancelled_preset_does_not_publish_or_leave_staging_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cancelled.json");
+    let headers = [Some("id".to_owned())];
+    let mapping = Mapping::new(&headers, [0]);
+    let control = Control::default();
+    control.cancel();
+    let result = mapping.save_profile_with_control(&path, &headers, &control);
+    assert!(!path.exists() && fs::read_dir(dir.path()).unwrap().next().is_none());
+    assert!(result.unwrap_err().contains("cancelled"));
+    mapping.save_profile(&path, &headers).unwrap();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        mapping.profile_json(&headers).unwrap()
+    );
+}
+
+#[test]
+fn depth_counts_empty_containers_and_allows_a_scalar_at_the_limit() {
+    for (open, close, empty) in [("[", "]", "[]"), ("{\"k\":", "}", "{}")] {
+        for (levels, leaf, ok) in [(64, "0", true), (63, empty, true), (64, empty, false)] {
+            let text = format!("{}{leaf}{}", open.repeat(levels), close.repeat(levels));
+            let result = syntax::embedded(&mut String::new(), &text, false);
+            assert_eq!(result.is_ok(), ok, "{text}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn example_numbers_only_supply_type_hints_even_inside_arrays() {
+    let (_d, source, m) = input(b"amount,items\n42,[1]\n", true);
+    let headers = ["amount", "items"].map(|s| Some(s.to_string()));
+    let parse = |text| source.match_example(&m, &headers, text, &Control::default());
+    let ex = parse(r#"{"amount":1e400,"items":[{"value":-1e999}]}"#).unwrap();
+    assert_eq!(
+        render(&source, &ex.apply(&m, 2).unwrap()),
+        "[{\"amount\":42,\"items\":[1]}]\n"
+    );
+    for invalid in [
+        r#"{"amount":1e}"#,
+        r#"{"items":[1e+]}"#,
+        r#"{"amount":Infinity}"#,
+    ] {
+        assert!(parse(invalid).is_err());
+    }
+    assert!(syntax::embedded(&mut String::new(), "[1e400]", false).is_err());
+}
+
+#[test]
+fn nesting_separator_ignores_children_of_a_whole_cell_binding() {
+    let (_d, source, m) = input(b"payload,user\n{},Ada\n", true);
+    let headers = ["payload", "user"].map(|s| Some(s.to_string()));
+    let text = r#"{"payload":{"./|→⁄›":0},"customer":{"name":""}}"#;
+    let ex = source
+        .match_example_with_bindings(
+            &m,
+            &headers,
+            text,
+            &[("payload", 0), ("customer.name", 1)],
+            &Control::default(),
+        )
+        .unwrap();
+    assert_eq!(ex.fields[1].key, "customer.name");
+    assert_eq!(
+        render(&source, &ex.apply(&m, 2).unwrap()),
+        "[{\"payload\":{},\"customer\":{\"name\":\"Ada\"}}]\n"
+    );
+}
+
+#[test]
+fn displayed_paths_round_trip_after_a_whole_cell_hides_conflicting_separators() {
+    let (_d, source, m) = input(b"payload,literal,nested\n{},one,two\n", true);
+    let headers = ["payload", "literal", "nested"].map(|s| Some(s.to_string()));
+    let text = r#"{"payload":{"field./|→⁄›":0},"person.name":"","person":{"name":""}}"#;
+    let control = Control::default();
+    let shown = source.match_example(&m, &headers, text, &control).unwrap();
+    assert_eq!(shown.fields[2].key, "person/name");
+    for explicit in [false, true] {
+        let mut bindings = vec![("person.name", 1), ("person/name", 2)];
+        if explicit {
+            bindings.push(("payload", 0));
+        }
+        let ex = source
+            .match_example_with_bindings(&m, &headers, text, &bindings, &control)
+            .unwrap();
+        assert_eq!(
+            render(&source, &ex.apply(&m, 3).unwrap()),
+            "[{\"payload\":{},\"person.name\":\"one\",\"person\":{\"name\":\"two\"}}]\n"
+        );
+    }
+}
+
+#[test]
+fn repair_retries_a_suffix_that_creates_a_nested_path() {
+    for sep in ["a_2", "a_"] {
+        let headers = ["a", "a", "a_4"].map(|s| Some(s.to_string()));
+        let mut m = Mapping::new(&headers, 0..2);
+        m.nest = Some(sep.into());
+        assert_eq!(m.repair_keys(), 1, "{sep}");
+        if sep == "a_2" {
+            assert_eq!(m.fields[1].key, "a_3");
+        }
+        assert!(!m.fields[1].key.contains(sep));
+        m.validate(3).unwrap();
+        assert_eq!(m.repair_keys(), 0);
+    }
+}
+
+#[test]
+fn acronyms_in_identifier_headers_protect_strings_only_on_word_boundaries() {
+    let (_d, source, mut m) = input(
+        b"customerIDNumber,customerId,paid,valid,SKUCode\n42,42,true,2,111\n",
+        true,
+    );
+    let headers = m
+        .fields
+        .iter()
+        .map(|f| Some(f.key.clone()))
+        .collect::<Vec<_>>();
+    source
+        .suggest_types(&m, &headers, &Control::default())
+        .unwrap()
+        .apply(&mut m, |_| true);
+    assert_eq!(
+        render(&source, &m),
+        "[{\"customerIDNumber\":\"42\",\"customerId\":\"42\",\"paid\":true,\"valid\":2,\"SKUCode\":\"111\"}]\n"
+    );
+}
+
+#[test]
 fn strings_first_escape_all_control_bytes_and_preserve_utf8() {
     let (_d, s, m) = input(
         "id,price,zip,x\r\n007,20.00,00110,\"line1\r\n雪\"\"😎\\\u{0}\t\u{1f}\"\r\n".as_bytes(),

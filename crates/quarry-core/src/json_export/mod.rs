@@ -203,6 +203,11 @@ impl Mapping {
         // Keep generated components free of the separator's first character,
         // even for input with a digit or an underscore as the separator.
         let avoid = nest.and_then(|s| s.chars().next());
+        let stem = if avoid.is_some_and(|ch| "column".contains(ch)) {
+            "key"
+        } else {
+            "column"
+        };
         let suffix = |n: usize| {
             let mut s = format!("_{n}");
             if let Some(ch) = avoid {
@@ -226,11 +231,6 @@ impl Mapping {
             };
             let generated;
             if blank.is_some() {
-                let stem = if avoid.is_some_and(|ch| "column".contains(ch)) {
-                    "key"
-                } else {
-                    "column"
-                };
                 generated = format!("{stem}{}", suffix(field.column + 1));
                 for (segment, normalized) in raw.iter_mut().zip(&parts) {
                     if normalized.trim().is_empty() {
@@ -241,28 +241,38 @@ impl Mapping {
             // Claim a fresh prefix at the first missing component. A generated
             // parent must neither shadow a scalar nor merge with a real object.
             let at = blank.unwrap_or(parts.len() - 1);
-            let base = raw[at];
+            let mut base = raw[at];
             let mut prefix = parts[..at].to_vec();
             prefix.push(writer::normalize(base, style));
             let number = next.entry(prefix.clone()).or_insert(2usize);
             let mut replacement = base.to_owned();
-            while reserved
-                .range(prefix.clone()..)
-                .next()
-                .is_some_and(|p| p.starts_with(&prefix))
-            {
+            let mut retry = false;
+            loop {
+                if !reserved
+                    .range(prefix.clone()..)
+                    .next()
+                    .is_some_and(|p| p.starts_with(&prefix))
+                {
+                    let mut candidate = raw.clone();
+                    candidate[at] = &replacement;
+                    let name = candidate.join(nest.unwrap_or(""));
+                    if nest.is_none_or(|sep| name.split(sep).eq(candidate.iter().copied())) {
+                        reserved.insert(path(&name));
+                        field.key = name;
+                        repaired += 1;
+                        break;
+                    }
+                    // A separator can straddle the base and suffix ("a_2").
+                    // Try the next number. If the overlap persists ("a_"),
+                    // switch to a stem free of the separator's first character.
+                    if retry {
+                        base = stem;
+                    }
+                    retry = true;
+                }
                 replacement = format!("{base}{}", suffix(*number));
                 *number += 1;
                 prefix[at] = writer::normalize(&replacement, style);
-            }
-            raw[at] = &replacement;
-            let name = raw.join(nest.unwrap_or(""));
-            // Avoid changing the hierarchy with a multi-character separator
-            // that overlaps the end of an existing segment.
-            if nest.is_none_or(|sep| name.split(sep).eq(raw.iter().copied())) {
-                reserved.insert(path(&name));
-                field.key = name;
-                repaired += 1;
             }
         }
         repaired

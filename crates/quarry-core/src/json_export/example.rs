@@ -10,6 +10,7 @@ pub const MAX_EXAMPLE_BYTES: usize = 256 * 1024;
 const MAX_FIELDS: usize = 4096;
 const MAX_PATH_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DEPTH: usize = 32;
+const SEPARATORS: [&str; 6] = [".", "/", "|", "→", "⁄", "›"];
 
 #[derive(Clone, Debug)]
 pub struct Example {
@@ -155,6 +156,7 @@ impl<'a> Names<'a> {
 
 /// Keep object boundaries until explicit bindings and child matches are known.
 /// An inferred JSON column is a fallback, never a reason to skip its children.
+#[derive(Clone)]
 struct Target {
     path: Vec<String>,
     kind: Kind,
@@ -169,30 +171,45 @@ impl Target {
         rules: &mut HashMap<&str, (usize, bool)>,
         separator: &str,
     ) -> Result<(), String> {
-        // Dotted paths are stable even when a literal key elsewhere forces a
-        // different separator. Keep accepting the displayed spelling too.
-        let alias = (separator != "." && self.path.len() > 1).then_some(separator);
-        for sep in std::iter::once(".").chain(alias) {
-            let key = self.path.join(sep);
-            if let Some((column, used)) = rules.get_mut(key.as_str()) {
-                if *used {
-                    return Err(format!(
-                        "Ambiguous example path {}. Use distinct example keys.",
-                        label(&key)
-                    ));
-                }
-                if self.explicit {
-                    return Err(format!("Multiple --bind rules for {}.", label(&key)));
-                }
-                self.column = Some(*column);
-                self.explicit = true;
-                *used = true;
+        let key = self.path.join(separator);
+        if let Some((column, used)) = rules.get_mut(key.as_str()) {
+            if *used {
+                return Err(format!(
+                    "Ambiguous example path {}. Use distinct example keys.",
+                    label(&key)
+                ));
             }
+            if self.explicit {
+                return Err(format!("Multiple --bind rules for {}.", label(&key)));
+            }
+            self.column = Some(*column);
+            self.explicit = true;
+            *used = true;
         }
         for child in &mut self.children {
             child.bind(rules, separator)?;
         }
         Ok(())
+    }
+
+    fn selected(
+        targets: impl IntoIterator<Item = Self>,
+        names: &Names<'_>,
+    ) -> Result<Vec<Self>, String> {
+        let mut selected = Vec::new();
+        for target in targets {
+            target.collect(names, &mut selected)?;
+        }
+        Ok(selected)
+    }
+
+    fn separator(selected: &[Self]) -> Option<&'static str> {
+        SEPARATORS.into_iter().find(|sep| {
+            selected
+                .iter()
+                .flat_map(|t| &t.path)
+                .all(|part| !part.contains(sep))
+        })
     }
 
     /// Return whether any source matched this path, even ambiguously. The
@@ -235,7 +252,7 @@ struct Layout {
     parts: Vec<String>,
     bytes: usize,
     leaves: usize,
-    separators: Vec<&'static str>,
+    has_literal_dot: bool,
 }
 
 impl Layout {
@@ -254,7 +271,7 @@ impl Layout {
                 return Err("The expanded example paths exceed 4 MiB.".into());
             }
             self.parts.push(key.to_owned());
-            self.separators.retain(|sep| !key.contains(sep));
+            self.has_literal_dot |= key.contains('.');
             let mut children = Vec::new();
             let kind = match c.peek() {
                 Some(b'{') => {
@@ -316,8 +333,29 @@ impl Layout {
                     return Err(format!("Multiple --bind rules for {}.", label(path)));
                 }
             }
+            // A literal top-level key owns its spelling regardless of order.
+            // A binding here can also turn a parent into a single JSON field.
             for target in &mut targets {
-                target.bind(&mut rules, self.separators.first().copied().unwrap_or("."))?;
+                if let Some((column, _)) = rules.remove(target.path[0].as_str()) {
+                    target.column = Some(column);
+                    target.explicit = true;
+                }
+            }
+            // If dots collide, resolve the displayed paths before dotted
+            // aliases. Use only visible fields, just as the desktop does.
+            if self.has_literal_dot && !rules.is_empty() {
+                let shown = Target::selected(targets.iter().cloned(), names)?;
+                if let Some(separator) = Target::separator(&shown).filter(|&s| s != ".") {
+                    for target in &mut targets {
+                        target.bind(&mut rules, separator)?;
+                    }
+                    rules.retain(|_, (_, used)| !*used);
+                }
+            }
+            if !rules.is_empty() {
+                for target in &mut targets {
+                    target.bind(&mut rules, ".")?;
+                }
             }
             for (path, (_, used)) in rules {
                 if !used {
@@ -328,14 +366,10 @@ impl Layout {
                 }
             }
         }
-        let mut selected = Vec::new();
-        for target in targets {
-            target.collect(names, &mut selected)?;
-        }
+        let selected = Target::selected(targets, names)?;
         let separator = if selected.iter().any(|t| t.path.len() > 1) {
             Some(
-                self.separators
-                    .first()
+                Target::separator(&selected)
                     .ok_or("Cannot find a separator for these nested example keys.")?
                     .to_string(),
             )
@@ -387,7 +421,7 @@ impl Source {
     ) -> Result<Example, String> {
         check_size(text)?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let mut c = Cursor::new(text);
+        let mut c = Cursor::for_example(text);
         let message = "Use one JSON object, or an array containing exactly one object.";
         if !matches!(c.peek(), Some(b'{' | b'[')) {
             return Err(message.into());
@@ -425,7 +459,7 @@ impl Source {
             parts: Vec::new(),
             bytes: 0,
             leaves: 0,
-            separators: vec![".", "/", "|", "→", "⁄", "›"],
+            has_literal_dot: false,
         };
         let mut targets = Vec::new();
         if c.peek() == Some(b'[') {

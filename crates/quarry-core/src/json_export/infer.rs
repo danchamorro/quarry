@@ -61,7 +61,6 @@ impl From<String> for Stop {
 // customer_id, customerId, and "Postal Code" without matching "paid".
 fn identifier(name: &str) -> bool {
     let mut token = String::new();
-    let mut lower = false;
     let matched = |word: &str| {
         matches!(
             word,
@@ -86,8 +85,13 @@ fn identifier(name: &str) -> bool {
                 | "pin"
         )
     };
-    for ch in name.chars() {
-        if !ch.is_alphanumeric() || (lower && ch.is_uppercase()) {
+    let mut chars = name.chars().peekable();
+    let mut upper = false;
+    while let Some(ch) = chars.next() {
+        // In customerIDNumber the N starts a new word after the acronym.
+        let boundary =
+            ch.is_uppercase() && (!upper || chars.peek().is_some_and(|c| c.is_lowercase()));
+        if !ch.is_alphanumeric() || boundary {
             if matched(&token) {
                 return true;
             }
@@ -96,7 +100,7 @@ fn identifier(name: &str) -> bool {
         if ch.is_alphanumeric() {
             token.push(ch.to_ascii_lowercase());
         }
-        lower = ch.is_lowercase() || ch.is_numeric();
+        upper = ch.is_uppercase();
     }
     matched(&token)
 }
