@@ -11631,9 +11631,21 @@ fn json_type_controls_only_consider_included_fields(cx: &mut TestAppContext) {
         w.click("json-output-page", cx);
         w.render_frame(cx);
         assert_eq!(w.find("json-suggest").disabled(), Some(true));
+        assert!(
+            w.find("json-suggest")
+                .label()
+                .is_some_and(|name| name.contains("included field to String"))
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(w.find("json-suggest").role(), Some(gpui_kit::Role::Status));
         w.click("json-auto", cx);
         w.render_frame(cx);
         assert_ne!(w.find("json-suggest").disabled(), Some(true));
+        assert_eq!(w.find("json-suggest").role(), Some(gpui_kit::Role::Button));
+        // The previously focused field dropdown no longer exists on Output.
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(w, cx));
     })
     .unwrap();
 }
@@ -12148,6 +12160,30 @@ fn json_skip_unnamed_keeps_prior_exclusions_and_data_intact(cx: &mut TestAppCont
         "[\n  {\n    \"ID\": \"007\",\n    \"city\": \"Lima\"\n  },\n  {\n    \"ID\": \"009\",\n    \"city\": \"Oslo\"\n  }\n]\n"
     );
     assert_eq!(std::fs::read_to_string(path).unwrap(), csv);
+}
+
+#[gpui_kit::test]
+fn json_changing_field_pages_preserves_keyboard_navigation(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, _, _) = open_json_fixture(
+        cx,
+        &dir.path().join("pages.csv"),
+        "a,b,c,d,e,f,g,h,i,j,k\n1,2,3,4,5,6,7,8,9,10,11\n",
+    );
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("json-fields-page", cx);
+        w.render_frame(cx);
+        w.click(("json-field-key", 0usize), cx);
+        w.render_frame(cx);
+        w.click("json-page-next", cx);
+        w.render_frame(cx);
+        assert!(w.try_find(("json-field-type", 10usize)).is_some());
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(w, cx));
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

@@ -338,6 +338,18 @@ impl FieldRow {
 
 impl JsonDialog {
     pub(super) fn refresh_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Replacing a page discards its editors. Keep focus in the dialog,
+        // without interrupting typing in the persistent search field.
+        if self.fields.iter().any(|field| {
+            field.key.focus_handle(cx).contains_focused(window, cx)
+                || field.kind.focus_handle(cx).contains_focused(window, cx)
+                || field
+                    .separator
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+        }) {
+            self.anchor.focus(window, cx);
+        }
         // Never create a widget tree per column for a wide document.
         let query = self.editors.search.read(cx).value().to_lowercase();
         let matches: Vec<usize> = self
@@ -384,6 +396,7 @@ impl JsonDialog {
         if self.review.is_some() {
             return;
         }
+        self.anchor.focus(window, cx);
         self.show_preview = false;
         self.isolated = column;
         self.field_page = 0;

@@ -69,7 +69,16 @@ impl JsonDialog {
         let auto = m.fields.iter().any(|f| f.included && f.kind == Kind::Auto);
         let plain = m.fields.iter().any(|f| f.included && f.kind == Kind::Text);
         let unnamed = m.unnamed_count(&self.input.headers);
-        let tips = "Review fixed types from up to 1,000 rows. ID-like names, leading zeros and mixed values stay text.";
+        let unavailable = if self.count() == 0 {
+            Some("Choose a scope with at least one row.")
+        } else if !plain {
+            Some("Set an included field to String to suggest types.")
+        } else if locked {
+            Some("Wait for the current operation to finish.")
+        } else {
+            None
+        };
+        let tips = unavailable.unwrap_or("Review fixed types from up to 1,000 rows. ID-like names, leading zeros and mixed values stay text.");
         let actions = row()
             .flex_wrap()
             .child(
@@ -77,7 +86,14 @@ impl JsonDialog {
                     .label("Suggest types…")
                     .small()
                     .outline()
-                    .disabled(locked || !plain || self.count() == 0)
+                    .disabled(unavailable.is_some())
+                    .when_some(unavailable, |button, reason| {
+                        // AccessKit's AT-SPI bridge reports disabled buttons as
+                        // enabled. Expose the reason as a non-actionable status.
+                        button
+                            .accessibility_label(format!("Suggest types unavailable. {reason}"))
+                            .when(cfg!(target_os = "linux"), |b| b.role(Role::Status))
+                    })
                     .on_click(cx.listener(|s, _, _, cx| s.start(Operation::Suggest, cx))),
             )
             .when(unnamed > 0 && unnamed < m.field_count(), |el| {
@@ -462,6 +478,7 @@ impl JsonDialog {
                         el.child(
                             div().flex_1().min_w_0().child(
                                 Input::new(&editor.key)
+                                    .id(("json-field-key", i))
                                     .small()
                                     .aria_label(format!("JSON key for {header}"))
                                     .disabled(disabled),
@@ -558,6 +575,9 @@ impl JsonDialog {
                         tab(id, title, page == current)
                             .disabled(locked)
                             .on_click(cx.listener(move |s, _, window, cx| {
+                                // A dropdown on the old page can own focus.
+                                // Keep Escape and Tab inside the dialog.
+                                s.anchor.focus(window, cx);
                                 s.page = page;
                                 if page == Page::Fields {
                                     s.refresh_fields(window, cx);

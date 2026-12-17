@@ -225,6 +225,18 @@ impl JsonDialog {
             .overflow_y_scroll()
             .track_scroll(&review.scroll)
             .gap_2()
+            .child(detail(hint, cx))
+            .child(headings)
+            .children(
+                review
+                    .rows
+                    .iter()
+                    .map(|editor| self.match_row(review, editor, cx)),
+            );
+        column()
+            .flex_1()
+            .gap_2()
+            .child(header)
             .when(
                 review.example.fields.iter().any(|f| f.kind == Kind::Json),
                 |el| {
@@ -238,18 +250,6 @@ impl JsonDialog {
                     )
                 },
             )
-            .child(detail(hint, cx))
-            .child(headings)
-            .children(
-                review
-                    .rows
-                    .iter()
-                    .map(|editor| self.match_row(review, editor, cx)),
-            );
-        column()
-            .flex_1()
-            .gap_2()
-            .child(header)
             .child(body)
             .when(total > review.page_size, |el| {
                 el.child(self.match_pages(review, cx))
@@ -278,6 +278,7 @@ impl JsonDialog {
 
     fn match_page(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Review::Example(review)) = &mut self.review {
+            self.anchor.focus(window, cx);
             let last = review.example.fields.len().saturating_sub(1) / review.page_size;
             review.page = if next {
                 (review.page + 1).min(last)
