@@ -576,7 +576,8 @@ quarry convert orders.csv --header first-row --columns order_id,amount,tags \
 - Use `--skip-unnamed` to exclude columns with missing or blank source headers, or `--repair-keys` to include them with generated names.
 - `--infer-types` proposes and enforces fixed column types. `--auto-types` decides per cell.
 - With `--profile`, headers must match in order. Add `--match-headers` to accept reordered, unique, nonblank names with exactly the same spelling. New columns stay excluded, and missing unused columns are allowed. Use `--check --save-profile next-week.quarry-json.json` to validate and save the revised layout.
-- The preset sets the format unless you pass `--to`. If a JSON preset conflicts with a `.ndjson` or `.jsonl` destination, choose `--to ndjson` for compact records or `--to json` to keep the JSON document. Without a preset, these extensions select JSON Lines. Other output names and stdout default to JSON. Run `quarry convert --help` for all options.
+- The preset sets the format unless you pass `--to`. If a JSON preset conflicts with a `.ndjson` or `.jsonl` destination, choose `--to ndjson` for compact records or `--to json` to keep the JSON document. Without a preset, these extensions select JSON Lines. Other output names and stdout default to JSON.
+- The CLI writes compact JSON by default. Use `--pretty` or `--indent 2` to match the desktop’s two-space indentation. Run `quarry convert --help` for all options.
 
 For standard input (`-`), Quarry makes a private temporary copy so it can index the entire input. Use `--max-input-bytes` to cap that copy, `--max-decompressed-bytes` to cap expansion, and `--temp-dir` to choose scratch storage. `--progress` writes to standard error. Press `Ctrl+C` to interrupt. A pipe can contain partial output after a late error. Use a new output file for all-or-nothing publication.
 
