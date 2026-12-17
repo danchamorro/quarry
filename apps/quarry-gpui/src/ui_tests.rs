@@ -12248,6 +12248,72 @@ fn json_changing_field_pages_preserves_keyboard_navigation(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn json_keyboard_pagination_keeps_escape_in_the_dialog(cx: &mut TestAppContext) {
+    keyboard_change_json_page(cx, false);
+}
+
+#[gpui_kit::test]
+fn json_keyboard_reorder_across_pages_keeps_escape_in_the_dialog(cx: &mut TestAppContext) {
+    keyboard_change_json_page(cx, true);
+}
+
+fn keyboard_change_json_page(cx: &mut TestAppContext, reorder: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, _, _) = open_json_fixture(
+        cx,
+        &dir.path().join("pages.csv"),
+        "a,b,c,d,e,f,g,h,i,j,k\n1,2,3,4,5,6,7,8,9,10,11\n",
+    );
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("json-fields-page", cx);
+        w.render_frame(cx);
+        if reorder {
+            w.click(("json-field-key", 9usize), cx);
+        }
+        for tabs in 0..=80 {
+            w.render_frame(cx);
+            let focused = if reorder {
+                w.find(("json-down", 9usize)).focused()
+            } else {
+                w.find("json-page-next").focused()
+            };
+            if focused == Some(true) {
+                break;
+            }
+            assert!(tabs < 80, "Tab did not reach the expected Fields button");
+            w.press("tab", cx);
+        }
+        w.press("space", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.try_find(("json-field-type", 10usize)).is_some(),
+            "did not reach page two"
+        );
+        assert_eq!(
+            w.find(("json-down", 10usize)).label(),
+            Some(if reorder {
+                "Move j down"
+            } else {
+                "Move k down"
+            })
+        );
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(
+            !gpui_kit::component::WindowExt::has_active_dialog(w, cx),
+            "keyboard focus left the dialog"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn json_field_search_changes_only_matches_across_multiple_pages(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("many.csv");

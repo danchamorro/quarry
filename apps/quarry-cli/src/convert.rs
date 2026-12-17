@@ -624,8 +624,13 @@ fn from_path(options: Options) -> CliResult<()> {
             None
         } else if let Some(path) = options.output.as_deref() {
             if path == Path::new("-") {
-                let writer = BufWriter::with_capacity(stdio::BUFFER_BYTES, stdio::output()?);
-                let report = source.write_to(&mapping, writer, control)?;
+                let mut writer = BufWriter::with_capacity(stdio::BUFFER_BYTES, stdio::output()?);
+                // write_to flushes on success. On failure, dropping a BufWriter
+                // would retry a partial buffer and could block on a stalled reader
+                // before reporting the error and removing the private input.
+                let result = source.write_to(&mapping, &mut writer, control);
+                drop(writer.into_parts());
+                let report = result?;
                 if options.progress {
                     eprintln!("Wrote {} rows, {} bytes", report.rows, report.bytes);
                 }

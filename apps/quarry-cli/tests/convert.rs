@@ -995,7 +995,86 @@ fn convert_reports_compressed_cleanup_failures_after_dropping_the_source() {
 
 #[cfg(unix)]
 #[test]
+fn convert_reports_a_late_error_even_when_the_reader_stops_draining_stdout() {
+    use std::process::Stdio;
+    let f = Fixture::new();
+    let path = f.path("late.csv.gz");
+    let mut csv = b"id,amount\n".to_vec();
+    // The first 512 KiB can still be held by the writer when the next
+    // (partial) buffer encounters a bad row. Never drain the read end.
+    csv.extend(b"00001,0\n".repeat(22_500));
+    csv.extend(b"00002,bad\n");
+    std::fs::write(&path, gzip(&csv)).unwrap();
+    for threads in ["1", "4"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
+            .arg("convert")
+            .arg(&path)
+            .args([
+                "--header",
+                "first-row",
+                "--type",
+                "amount=number",
+                "--to",
+                "ndjson",
+                "--threads",
+                threads,
+                "--output",
+                "-",
+                "--temp-dir",
+            ])
+            .arg(f.scratch())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("validation error stalled behind stdout with {threads} threads");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let error = failure(&child.wait_with_output().unwrap());
+        assert!(
+            error.contains("row 22501, column 2") && error.contains("number"),
+            "{error}"
+        );
+        assert!(f.leftovers().is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn convert_interrupt_with_a_stalled_output_pipe_cleans_private_input() {
+    check_interrupted_output(None);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn convert_interrupt_with_a_paused_terminal_cleans_private_input() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: both fd outputs have storage. Null optional arguments select
+    // default terminal settings and omit the device name.
+    let result = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(result, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: openpty succeeded and returns two newly owned descriptors.
+    let pair = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    check_interrupted_output(Some(pair));
+}
+
+#[cfg(unix)]
+fn check_interrupted_output(terminal: Option<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)>) {
     use std::os::fd::AsRawFd;
     use std::process::Stdio;
     let f = Fixture::new();
@@ -1003,6 +1082,10 @@ fn convert_interrupt_with_a_stalled_output_pipe_cleans_private_input() {
     let mut csv = b"order_id,name\n".to_vec();
     csv.extend(b"00001,customer\n".repeat(150_000));
     std::fs::write(&path, gzip(&csv)).unwrap();
+    let (reader, output) = match terminal {
+        Some((master, slave)) => (Some(master), Stdio::from(slave)),
+        None => (None, Stdio::piped()),
+    };
     let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
         .arg("convert")
         .arg(path)
@@ -1016,18 +1099,21 @@ fn convert_interrupt_with_a_stalled_output_pipe_cleans_private_input() {
             "--temp-dir",
         ])
         .arg(f.scratch())
-        .stdout(Stdio::piped())
+        .stdout(output)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     // Wait for actual output, then leave the reader open without draining.
     // Closing it early would let even a blocking writer escape via EPIPE.
     let mut fd = libc::pollfd {
-        fd: child.stdout.as_ref().unwrap().as_raw_fd(),
+        fd: reader.as_ref().map_or_else(
+            || child.stdout.as_ref().unwrap().as_raw_fd(),
+            AsRawFd::as_raw_fd,
+        ),
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: fd is initialized and the Child still owns the pipe.
+    // SAFETY: fd is initialized and the pipe or PTY reader is still owned here.
     let ready = unsafe { libc::poll(&mut fd, 1, 10_000) };
     if ready != 1 || fd.revents & libc::POLLIN == 0 {
         let _ = child.kill();

@@ -274,9 +274,10 @@ PY
 
 1. Open **File → Export to JSON…**. Press Escape once before clicking in the dialog. Expect the grid to regain focus. Repeat through the command palette and the selection menu.
 2. In `api-orders.csv`, choose **Fields**. Set `tags` to List and clear its separator. Verify the error names column 6. Uncheck `tags`. The error should clear and **Check all** should validate six rows with seven fields. Copy JSON and verify all six records omit `tags`.
-3. In **Values**, add the null marker `X-MISSING` with Enter. Tab to its remove button and press Space. The marker disappears. Press Escape once to close the dialog. Repeat with **Skip unnamed** on the blank-header fixture below. Activate the button with the keyboard, then check Escape.
+3. In **Values**, add the null marker `X-MISSING` with Enter. Tab to its remove button and press Space. The marker disappears. Press Escape once to close the dialog. Repeat with **Skip unnamed** in `supplier.csv`. Activate the button with the keyboard, then check Escape.
 4. Use the keyboard to open the exporter through the command palette. Tab to a format, select it with the keyboard and check the preview. Cancel a file picker and confirm Tab still moves inside the dialog. Escape should close an idle dialog and restore focus to the grid.
 5. After cancelling a large export, wait for the job to stop. Press Escape once to confirm the dialog closes even after **Cancel job** disappears.
+6. Open `supplier.csv` and choose **Fields**. Tab to **Next** and press Space. Confirm page two starts with `private_10`. Escape should close the dialog immediately. Reopen it, return to page two and use Tab and Space to move `private_10` up. Confirm it moves to the end of page one and a single Escape closes the dialog. The CSV column order must stay unchanged.
 
 Inspect the live macOS accessibility tree and the Linux AT-SPI tree in the test VMs. Confirm the export identifies its source, row and field counts, and any warnings about scope. Verify that field controls include the source name. With the fixtures above, check for the partial match count, the excluded new column during preset review, the invalid row and column details and the successful validation byte count. A role with no readable name is insufficient. Record audible screen reader checks separately and restore any test settings.
 

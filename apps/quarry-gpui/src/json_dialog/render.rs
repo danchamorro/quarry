@@ -392,6 +392,7 @@ impl JsonDialog {
                                 .xsmall()
                                 .disabled(locked || self.field_page == 0)
                                 .on_click(cx.listener(|s, _, w, cx| {
+                                    s.anchor.focus(w, cx);
                                     s.field_page = s.field_page.saturating_sub(1);
                                     s.refresh_fields(w, cx);
                                 })),
@@ -403,6 +404,7 @@ impl JsonDialog {
                                 .xsmall()
                                 .disabled(locked || self.field_page + 1 >= num_pages)
                                 .on_click(cx.listener(|s, _, w, cx| {
+                                    s.anchor.focus(w, cx);
                                     s.field_page += 1;
                                     s.refresh_fields(w, cx);
                                 })),

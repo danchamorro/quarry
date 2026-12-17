@@ -426,6 +426,10 @@ impl JsonDialog {
             return;
         }
         self.mapping.fields.swap(index, destination);
+        // Changing pages unmounts the focused row's reorder button.
+        if self.field_page != destination / PAGE_SIZE {
+            self.anchor.focus(window, cx);
+        }
         self.field_page = destination / PAGE_SIZE;
         self.refresh_fields(window, cx);
         self.changed(cx);
