@@ -56,7 +56,7 @@ impl JsonDialog {
                 row()
                     .id(("json-header-change", index))
                     .role(Role::Label)
-                    .aria_label(format!("{display}. Preset {before}. This file {after}."))
+                    .aria_value(format!("{display}. Preset {before}. This file {after}."))
                     .test_support()
                     .py_2()
                     .flex_shrink_0()

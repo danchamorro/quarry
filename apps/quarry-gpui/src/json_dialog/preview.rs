@@ -164,7 +164,7 @@ impl JsonDialog {
                             div()
                                 .id(("json-issue", col))
                                 .role(Role::Label)
-                                .aria_label(format!("{} {count} in this column.", issue.message))
+                                .aria_value(format!("{} {count} in this column.", issue.message))
                                 .test_support()
                                 .text_size(px(12.))
                                 .child(issue.message.clone()),

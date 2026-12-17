@@ -11604,7 +11604,7 @@ fn json_review_issues_outside_preview_and_fix_with_enter(cx: &mut TestAppContext
         );
         assert!(
             w.find(("json-issue", 1usize))
-                .label()
+                .value()
                 .is_some_and(|s| s.contains("Data row 4, column 2") && !s.contains("N/A"))
         );
         w.click("json-copy-issues", cx);
@@ -11676,6 +11676,8 @@ fn json_match_example_reviews_columns_and_preserves_original_mapping_until_apply
             Some(true)
         );
         assert!(w.try_find("json-export").is_none());
+        // AT-SPI uses the native value for static labels.
+        assert_eq!(w.find("json-match-count").value(), Some("1 of 2 matched"));
         let partial = w.find("json-partial-preview");
         assert_eq!(partial.role(), Some(gpui_kit::Role::Status));
         assert!(
@@ -11850,8 +11852,10 @@ fn json_preset_header_review_requires_a_decision_and_replays_that_decision(
             assert!(w.try_find("json-export").is_none());
             assert_eq!(w.find("json-copy-sample").disabled(), Some(true));
             assert!(snapshots(w).iter().any(|node| {
-                node.label()
-                    .is_some_and(|s| s.contains("secret") && s.contains("Excluded"))
+                node.role() == Some(gpui_kit::Role::Label)
+                    && node
+                        .value()
+                        .is_some_and(|s| s.contains("secret") && s.contains("Excluded"))
             }));
             assert_eq!(
                 cx.read_from_clipboard().and_then(|c| c.text()).unwrap(),
