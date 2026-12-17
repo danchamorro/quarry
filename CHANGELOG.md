@@ -20,6 +20,10 @@ GitHub pull requests.
 
 ### Fixed
 
+- Exporting a filtered selection after scrolling it out of view could close Quarry. You can now select the cells again, and Escape closes the export dialog on the first press.
+- Matching a JSON example now favors the requested fields over a whole JSON cell. The review flags types that copy entire cells, including any extra keys. Numeric headers must match by name unless you use `#N` for a position.
+- JSON export repairs blank parts of nested keys, ignores excluded fields when suggesting types, and recovers from invalid separators when you switch to arrays or match a list.
+- `quarry convert` accepts dotted bindings alongside literal dots, returns empty pages after the last match, and supports help after the filename and `--` before filenames that start with a dash.
 - Fast indexing could report completion before the last columns were available. Quarry now applies the full column count before reporting that a file is ready for export.
 
 ## [2026-12-08]

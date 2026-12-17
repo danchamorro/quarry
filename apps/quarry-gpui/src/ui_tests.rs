@@ -11424,7 +11424,7 @@ fn json_export_uses_live_options_and_releases_document_on_close(cx: &mut TestApp
     assert_eq!(std::fs::read_to_string(path).unwrap(), csv);
 }
 
-fn open_json_fixture(
+fn json_grid_fixture(
     cx: &mut TestAppContext,
     path: &std::path::Path,
     rows: &str,
@@ -11454,12 +11454,188 @@ fn open_json_fixture(
     wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
         q.snapshot(cx).is_some_and(|s| s.index_done)
     });
+    (win, view, controller)
+}
+
+fn open_json_fixture(
+    cx: &mut TestAppContext,
+    path: &std::path::Path,
+    rows: &str,
+) -> (
+    WindowHandle<Root>,
+    Entity<QuarryWindow>,
+    Entity<WorkbenchController>,
+) {
+    let (win, view, controller) = json_grid_fixture(cx, path, rows);
     cx.update_window(win.into(), |_, window, cx| {
         window.dispatch_action(Box::new(super::ExportJson), cx);
     })
     .unwrap();
     cx.run_until_parked();
     (win, view, controller)
+}
+
+#[gpui_kit::test]
+fn json_missing_selection_keeps_the_window_usable_and_never_widens_scope(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, view, _) = json_grid_fixture(
+        cx,
+        &dir.path().join("selection.csv"),
+        "seq,note\n1,one\n2,two\n",
+    );
+    cx.update_window(win.into(), |_, w, cx| {
+        view.update(cx, |q, cx| {
+            q.controller
+                .update(cx, |c, cx| c.select_cell_active(q.window_id, None, cx));
+            assert!(q.command_enabled(super::CommandId::ExportJson, cx));
+            q.open_json_export(true, w, cx);
+            assert!(!q.editing);
+        });
+        w.render_frame(cx);
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        view.update(cx, |q, cx| {
+            q.apply_display_range((0, 0), (1, 0), w, cx);
+            q.open_json_export(true, w, cx);
+        });
+        w.render_frame(cx);
+        assert!(w.find("json-source").label().unwrap().contains("1 field"));
+        assert!(w.find("json-copy").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn json_cell_menu_gives_the_dialog_immediate_keyboard_focus(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, view, _) = json_grid_fixture(cx, &dir.path().join("menu.csv"), "id,name\n007,Ada\n");
+    cx.update_window(win.into(), |_, w, cx| {
+        view.update(cx, |q, cx| {
+            q.handle_grid_action(
+                crate::GridAction::CellContextMenu {
+                    table_row: 0,
+                    table_col: 1,
+                    source_row: 1,
+                    source_col: 0,
+                    position: point(px(200.), px(100.)),
+                },
+                w,
+                cx,
+            );
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let item = snapshots(w)
+            .into_iter()
+            .find(|e| e.label() == Some("Export Selection to JSON…"))
+            .unwrap();
+        w.within("popup-menu")
+            .click(item.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("json-close").visible());
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(w, cx));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn json_arrays_never_require_a_hidden_nesting_separator(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, view, controller) = open_json_fixture(
+        cx,
+        &dir.path().join("rows.csv"),
+        "id,name\n007,Ada\n008,Kim\n",
+    );
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("json-nested", cx);
+        w.render_frame(cx);
+        let separator = snapshots(w)
+            .into_iter()
+            .find(|e| e.label() == Some("Nesting separator"))
+            .unwrap();
+        w.within("dialog")
+            .click(separator.path().last().unwrap().clone(), cx);
+        w.press(&format!("{PRIMARY_MOD}-a"), cx);
+        w.press("backspace", cx);
+        w.render_frame(cx);
+        w.click("json-shape", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.press("down", cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("json-nested").is_none());
+        w.click("json-check", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |_, w, cx| {
+        !controller.read(cx).json().busy() && w.try_find("json-status").is_some()
+    });
+    cx.update_window(win.into(), |_, w, _| {
+        let message = w.find("json-status").label().unwrap().to_string();
+        assert!(message.contains("2 rows validated"), "{message}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn json_type_controls_only_consider_included_fields(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, _, _) = open_json_fixture(
+        cx,
+        &dir.path().join("types.csv"),
+        "count,note\n7,one\n8,two\n",
+    );
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("json-fields-page", cx);
+        w.render_frame(cx);
+        w.click(("json-include", 1usize), cx);
+        w.render_frame(cx);
+        w.click(("json-field-type", 0usize), cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.press("down", cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("json-output-page", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("json-suggest").disabled(), Some(true));
+        w.click("json-auto", cx);
+        w.render_frame(cx);
+        assert_ne!(w.find("json-suggest").disabled(), Some(true));
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -11646,6 +11822,44 @@ fn json_review_issues_outside_preview_and_fix_with_enter(cx: &mut TestAppContext
                 .and_then(|i| i.text())
                 .is_some_and(|t| t.contains("\"qty\": null"))
     });
+}
+
+#[gpui_kit::test]
+fn json_example_distinguishes_selected_children_from_whole_cells(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, view, controller) = open_json_fixture(
+        cx,
+        &dir.path().join("customers.csv"),
+        "customer,customer.name\n\"{\"\"extra\"\":true}\",Ada\n",
+    );
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("json-example-page", cx);
+    })
+    .unwrap();
+    for (example, whole) in [
+        (r#"{"customer":{"name":""}}"#, false),
+        (r#"{"customer":{}}"#, true),
+    ] {
+        cx.update_window(win.into(), |_, w, cx| {
+            w.render_frame(cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(example.into()));
+            w.click("json-example-paste", cx);
+        })
+        .unwrap();
+        wait_for_ui(cx, win, &controller, &view, |_, w, _| {
+            w.try_find("json-match-apply")
+                .is_some_and(|e| e.disabled() != Some(true))
+        });
+        cx.update_window(win.into(), |_, w, cx| {
+            assert_eq!(
+                w.try_find("json-whole-cell").is_some_and(|el| el.visible()),
+                whole
+            );
+            w.click("json-match-back", cx);
+        })
+        .unwrap();
+    }
 }
 
 #[gpui_kit::test]

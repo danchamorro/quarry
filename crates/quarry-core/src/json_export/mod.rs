@@ -35,6 +35,12 @@ pub const MAX_PROFILE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PREVIEW_BYTES: usize = 256 * 1024;
 pub const MAX_PREVIEW_ROWS: u64 = 100;
 pub const MAX_INDENT: u8 = 8;
+const MAX_SEPARATOR_BYTES: usize = 128;
+
+/// Nesting and list values both use nonempty, literal UTF-8 separators.
+pub fn valid_separator(s: &str) -> bool {
+    !s.is_empty() && s.len() <= MAX_SEPARATOR_BYTES
+}
 
 macro_rules! choice {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
@@ -172,7 +178,7 @@ impl Mapping {
     /// Explicit repair only, never rename output fields during serialization.
     /// Reserve genuine names first, including later names such as "id_2".
     pub fn repair_keys(&mut self) -> usize {
-        use std::collections::HashMap;
+        use std::collections::{BTreeSet, HashMap};
 
         // Compare the paths as the encoder sees them. Two distinct source
         // headers can collapse to one key after converting to camelCase.
@@ -186,7 +192,7 @@ impl Mapping {
                 .map(|part| writer::normalize(part, style))
                 .collect(),
         };
-        let mut reserved: HashSet<_> = self
+        let mut reserved: BTreeSet<_> = self
             .fields
             .iter()
             .filter(|f| f.included)
@@ -194,43 +200,67 @@ impl Mapping {
             .collect();
         let mut seen = HashSet::new();
         let mut next = HashMap::new();
-        let joiner = if nest == Some("_") { "-" } else { "_" };
+        // Keep generated components free of the separator's first character,
+        // even for input with a digit or an underscore as the separator.
+        let avoid = nest.and_then(|s| s.chars().next());
+        let suffix = |n: usize| {
+            let mut s = format!("_{n}");
+            if let Some(ch) = avoid {
+                s = s.replace(ch, if ch == '_' { "-" } else { "x" });
+            }
+            s
+        };
         let mut repaired = 0;
         for field in self.fields.iter_mut().filter(|f| f.included) {
             let parts = path(&field.key);
             if parts.len() > writer::MAX_PATH_DEPTH {
                 continue; // Leave invalid nesting to schema validation.
             }
-            let blank = parts.last().is_none_or(|part| part.trim().is_empty());
-            if !blank && seen.insert(parts.clone()) {
+            let blank = parts.iter().position(|part| part.trim().is_empty());
+            if blank.is_none() && seen.insert(parts.clone()) {
                 continue;
             }
-            let base = if blank {
-                let name = format!("column{joiner}{}", field.column + 1);
-                match nest
-                    .and_then(|sep| field.key.rsplit_once(sep).map(|(parent, _)| (parent, sep)))
-                {
-                    Some((parent, sep)) => format!("{parent}{sep}{name}"),
-                    None => name,
-                }
-            } else {
-                field.key.clone()
+            let mut raw = match nest {
+                Some(sep) => field.key.split(sep).collect::<Vec<_>>(),
+                None => vec![field.key.as_str()],
             };
-            let suffix = next.entry(path(&base)).or_insert(2usize);
-            let mut name = base.clone();
-            let mut candidate = path(&name);
-            while reserved.contains(&candidate) {
-                name = format!("{base}{joiner}{suffix}");
-                *suffix += 1;
-                candidate = path(&name);
-                if candidate.len() != parts.len() {
-                    break;
+            let generated;
+            if blank.is_some() {
+                let stem = if avoid.is_some_and(|ch| "column".contains(ch)) {
+                    "key"
+                } else {
+                    "column"
+                };
+                generated = format!("{stem}{}", suffix(field.column + 1));
+                for (segment, normalized) in raw.iter_mut().zip(&parts) {
+                    if normalized.trim().is_empty() {
+                        *segment = &generated;
+                    }
                 }
             }
-            // Exotic separators can split a suffix. Do not turn a simple
-            // rename into a different object hierarchy in that case.
-            if candidate.len() == parts.len() {
-                reserved.insert(candidate);
+            // Claim a fresh prefix at the first missing component. A generated
+            // parent must neither shadow a scalar nor merge with a real object.
+            let at = blank.unwrap_or(parts.len() - 1);
+            let base = raw[at];
+            let mut prefix = parts[..at].to_vec();
+            prefix.push(writer::normalize(base, style));
+            let number = next.entry(prefix.clone()).or_insert(2usize);
+            let mut replacement = base.to_owned();
+            while reserved
+                .range(prefix.clone()..)
+                .next()
+                .is_some_and(|p| p.starts_with(&prefix))
+            {
+                replacement = format!("{base}{}", suffix(*number));
+                *number += 1;
+                prefix[at] = writer::normalize(&replacement, style);
+            }
+            raw[at] = &replacement;
+            let name = raw.join(nest.unwrap_or(""));
+            // Avoid changing the hierarchy with a multi-character separator
+            // that overlaps the end of an existing segment.
+            if nest.is_none_or(|sep| name.split(sep).eq(raw.iter().copied())) {
+                reserved.insert(path(&name));
                 field.key = name;
                 repaired += 1;
             }
@@ -258,7 +288,8 @@ pub fn headers_for_session(session: &Session, width: usize) -> Result<Vec<Option
 }
 
 /// Resolve a CLI column by header or by a one-based physical column number.
-/// The #N spelling always denotes a position, including with duplicate headers.
+/// Only headerless inputs accept a bare number as a position. A missing
+/// numeric header must never silently redirect a mapping to a different field.
 pub fn resolve_column(headers: &[Option<String>], value: &str) -> Result<usize, String> {
     if !value.starts_with('#') {
         let mut found = headers
@@ -276,9 +307,8 @@ pub fn resolve_column(headers: &[Option<String>], value: &str) -> Result<usize, 
     }
     value
         .strip_prefix('#')
-        .unwrap_or(value)
-        .parse::<usize>()
-        .ok()
+        .or_else(|| headers.iter().all(Option::is_none).then_some(value))
+        .and_then(|n| n.parse::<usize>().ok())
         .and_then(|n| n.checked_sub(1))
         .filter(|n| *n < headers.len())
         .ok_or_else(|| format!("Unknown column {value:?}. Use a header or a #N column number."))

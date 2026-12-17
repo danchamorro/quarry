@@ -217,12 +217,27 @@ impl JsonDialog {
         } else {
             "Choose a different CSV column for each key. An empty match means a name is missing, ambiguous or already used."
         };
+        let whole_cell =
+            "The JSON type copies the entire cell, including keys missing from the example.";
         let body = column()
             .flex_1()
             .id(("json-matches", review.page))
             .overflow_y_scroll()
             .track_scroll(&review.scroll)
             .gap_2()
+            .when(
+                review.example.fields.iter().any(|f| f.kind == Kind::Json),
+                |el| {
+                    el.child(
+                        detail(whole_cell, cx)
+                            .id("json-whole-cell")
+                            .role(Role::Label)
+                            .aria_value(whole_cell)
+                            .test_support()
+                            .text_color(cx.theme().warning),
+                    )
+                },
+            )
             .child(detail(hint, cx))
             .child(headings)
             .children(

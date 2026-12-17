@@ -4775,7 +4775,7 @@ impl QuarryWindow {
                     .disabled(!can_export_json)
                     .on_click(move |_, window, cx| {
                         let _ = w_export_json.update(cx, |this, cx| {
-                            this.close_grid_context_menu_and_restore_focus(window, cx);
+                            this.close_grid_context_menu(cx);
                             this.open_json_export(true, window, cx);
                         });
                     }),
@@ -5806,9 +5806,23 @@ impl QuarryWindow {
         let input = self
             .controller
             .read(cx)
-            .json_input(self.window_id, info.document_id);
-        let input = match input {
-            Ok(input) => input,
+            .json_input(self.window_id, info.document_id)
+            .and_then(|input| {
+                // A filtered row can leave the buffer while its menu is open.
+                // Fail before entering edit mode or installing a close callback.
+                let scope = if use_selection {
+                    input
+                        .scopes
+                        .iter()
+                        .position(|s| s.scope == quarry_workbench::json_export::Scope::Selection)
+                        .ok_or("Select the cells to export again.")?
+                } else {
+                    0
+                };
+                Ok((input, scope))
+            });
+        let (input, scope) = match input {
+            Ok(target) => target,
             Err(message) => {
                 self.controller.update(cx, |c, _| {
                     c.release_workflow_dialog(WorkflowDialogKind::Json, self.window_id)
@@ -5824,7 +5838,7 @@ impl QuarryWindow {
         self.panels.update(cx, |p, cx| p.close(window, cx));
         let target = self.dialog_target(info.document_id);
         let closed = self.workflow_dialog_closed_callback(WorkflowDialogKind::Json, cx);
-        json_dialog::open(target, input, use_selection, closed, window, cx);
+        json_dialog::open(target, input, scope, closed, window, cx);
     }
 
     fn split_file_action(&mut self, _: &SplitFile, window: &mut Window, cx: &mut Context<Self>) {

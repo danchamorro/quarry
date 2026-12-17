@@ -10,6 +10,202 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 #[test]
+fn convert_requires_explicit_positions_when_headers_are_present() {
+    let f = Fixture::new();
+    let file = text(&f.path("numbers.csv"));
+    let example = text(&f.path("record.json"));
+    std::fs::write(&example, r#"{"name":""}"#).unwrap();
+    let base = [
+        "convert",
+        &file,
+        "--header",
+        "first-row",
+        "--delimiter",
+        ",",
+    ];
+    let project = ["--columns", "2", "--rename", "2=name"];
+    let bind = ["--example", &example, "--bind", "name=2"];
+    for flags in [project, bind] {
+        let args = [&base[..], &flags, &["--output", "-"]].concat();
+        std::fs::write(&file, "2,internal_note\nAna,NEVER_EXPORT\n").unwrap();
+        assert_eq!(success(&f.run(&args)), "[{\"name\":\"Ana\"}]\n");
+        std::fs::write(&file, "display_name,internal_note\nAna,NEVER_EXPORT\n").unwrap();
+        let rejected = f.run(&args);
+        assert!(failure(&rejected).contains("Unknown column"));
+        assert!(rejected.stdout.is_empty());
+        failure(&f.run(&[&base[..], &flags, &["--check"]].concat()));
+    }
+    let selected = f.run(&[&base[..], &["--columns", "#1", "--output", "-"]].concat());
+    assert_eq!(success(&selected), "[{\"display_name\":\"Ana\"}]\n");
+    let bare = f.run(&[
+        "convert",
+        &file,
+        "--header",
+        "none",
+        "--columns",
+        "1",
+        "--output",
+        "-",
+    ]);
+    assert_eq!(success(&bare), "[[\"display_name\"],[\"Ana\"]]\n");
+}
+
+#[test]
+fn convert_offsets_beyond_filtered_rows_emit_complete_empty_results() {
+    let f = Fixture::new();
+    let path = text(&f.path("page.csv"));
+    std::fs::write(&path, "id,name\n1,Ada\n2,Kim\n").unwrap();
+    let base = ["convert", &path, "--header", "first-row", "--limit", "10"];
+    for (shape, expected) in [
+        (&["--shape", "objects"][..], "[]\n"),
+        (&["--key", "id"], "{}\n"),
+        (&["--to", "ndjson"], ""),
+    ] {
+        for page in [
+            &["--offset", "2"][..],
+            &["--offset", "18446744073709551615"],
+            &["--where", "id > 99", "--offset", "1"],
+        ] {
+            let result = f.run(&[&base[..], shape, page, &["--output", "-"]].concat());
+            assert_eq!(success(&result), expected);
+            let check = f.run(&[&base[..], shape, page, &["--check"]].concat());
+            assert!(success(&check).contains("0 rows"));
+        }
+    }
+}
+
+#[test]
+fn convert_help_respects_values_and_the_end_of_options() {
+    let f = Fixture::new();
+    for help in ["-h", "--help"] {
+        let result = f.run(&["convert", "absent.csv", help]);
+        assert!(success(&result).contains("Convert a delimited file"));
+    }
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_quarry"))
+            .current_dir(f.path("."))
+            .args(["convert", "--header", "first-row", "--output", "-"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    std::fs::write(f.path("-input.csv"), "id,value\n1,--help\n").unwrap();
+    let result = run(&["--null-value", "--help", "--", "-input.csv"]);
+    assert_eq!(success(&result), "[{\"id\":\"1\",\"value\":null}]\n");
+    std::fs::write(f.path("--help"), "id,value\n1,ok\n").unwrap();
+    assert_eq!(
+        success(&run(&["--", "--help"])),
+        "[{\"id\":\"1\",\"value\":\"ok\"}]\n"
+    );
+    failure(&run(&["--", "-input.csv", "second.csv"]));
+    failure(&run(&["--"]));
+}
+
+#[test]
+fn convert_binds_leaves_even_when_a_parent_cell_contains_json() {
+    let f = Fixture::new();
+    let path = text(&f.path("nested.csv"));
+    let example = text(&f.path("api.json"));
+    std::fs::write(
+        &path,
+        "customer,customer.name,alias\n\"{\"\"secret\"\":true}\",Ana,Ada\n",
+    )
+    .unwrap();
+    std::fs::write(&example, r#"{"customer":{"name":"sample"}}"#).unwrap();
+    let args = [
+        "convert",
+        &path,
+        "--header",
+        "first-row",
+        "--example",
+        &example,
+        "--output",
+        "-",
+    ];
+    let run = |flags: &[&str]| f.run(&[&args[..], flags].concat());
+    assert_eq!(success(&run(&[])), "[{\"customer\":{\"name\":\"Ana\"}}]\n");
+    for flags in [
+        &["--bind", "customer.name=#3"][..],
+        &["--columns", "#1,#3", "--bind", "customer.name=alias"],
+    ] {
+        assert_eq!(
+            success(&run(flags)),
+            "[{\"customer\":{\"name\":\"Ada\"}}]\n"
+        );
+    }
+    assert_eq!(
+        success(&run(&["--bind", "customer=#1"])),
+        "[{\"customer\":{\"secret\":true}}]\n"
+    );
+    failure(&run(&[
+        "--bind",
+        "customer=#1",
+        "--bind",
+        "customer.name=#2",
+    ]));
+    failure(&run(&["--columns", "#1,#2", "--bind", "customer.name=#3"]));
+    failure(&run(&[
+        "--bind",
+        "customer.name=#2",
+        "--bind",
+        "customer.name=#3",
+    ]));
+    failure(&run(&["--bind", "customer.missing=#3"]));
+}
+
+#[test]
+fn convert_nested_binding_keeps_its_spelling_beside_a_literal_dot() {
+    let f = Fixture::new();
+    let input = text(&f.path("addresses.csv"));
+    let example = text(&f.path("address.json"));
+    std::fs::write(
+        &input,
+        "order.id,location.city,delivery\n00042,Oslo,today\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &example,
+        r#"{"order.id":"","location":{"city":"","when":""}}"#,
+    )
+    .unwrap();
+    let base = [
+        "convert",
+        &input,
+        "--header",
+        "first-row",
+        "--example",
+        &example,
+        "--output",
+        "-",
+    ];
+    for key in ["location.when=delivery", "location/when=delivery"] {
+        let output = f.run(&[&base[..], &["--bind", key]].concat());
+        assert_eq!(
+            success(&output),
+            "[{\"order.id\":\"00042\",\"location\":{\"city\":\"Oslo\",\"when\":\"today\"}}]\n"
+        );
+    }
+    failure(
+        &f.run(
+            &[
+                &base[..],
+                &[
+                    "--bind",
+                    "location.when=delivery",
+                    "--bind",
+                    "location/when=delivery",
+                ],
+            ]
+            .concat(),
+        ),
+    );
+    std::fs::write(&example, r#"{"location.when":"","location":{"when":""}}"#).unwrap();
+    let ambiguous = f.run(&[&base[..], &["--bind", "location.when=delivery"]].concat());
+    assert!(failure(&ambiguous).contains("Ambiguous example path"));
+    assert!(ambiguous.stdout.is_empty());
+}
+
+#[test]
 fn convert_gzip_and_zstd_share_presets_and_keep_stdout_pipe_clean() {
     let f = Fixture::new();
     let gz = text(&write_source(&f));

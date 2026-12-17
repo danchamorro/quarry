@@ -38,6 +38,7 @@ This guide covers all user-facing features shipped through **v0.2.0-beta.10** (a
   - [Export filtered rows](#export-filtered-rows)
 - [Convert CSV to JSON or JSON Lines](#convert-csv-to-json-or-json-lines)
   - [Match an API example](#match-an-api-example)
+  - [Choose individual keys or a whole JSON cell](#choose-individual-keys-or-a-whole-json-cell)
   - [Choose rows, keys and values](#choose-rows-keys-and-values)
   - [Check, save and repeat](#check-save-and-repeat)
   - [Convert from the terminal](#convert-from-the-terminal)
@@ -475,7 +476,7 @@ The export contains the header (and any frozen preamble rows), when present, plu
 
 ## Convert CSV to JSON or JSON Lines
 
-Choose **File → Export to JSON…** or search for **Export to JSON** with `Command+K` on macOS or `Ctrl+K` on Linux. For a rectangle, right-click inside it and choose **Export Selection to JSON…**. Wait for indexing and any filter to finish. On a compressed file, choose **Decompress Full File** first. Verify a speculative section boundary or stop Live Watch before exporting.
+Choose **File → Export to JSON…** or search for **Export to JSON** with `Command+K` on macOS or `Ctrl+K` on Linux. For a rectangle, right-click inside it and choose **Export Selection to JSON…**. Press **Esc** to close the dialog. If a filter or scroll makes that selection unavailable, Quarry asks you to select the cells again. Wait for indexing and any filter to finish. On a compressed file, choose **Decompress Full File** first. Verify a speculative section boundary or stop Live Watch before exporting.
 
 ### Match an API example
 
@@ -511,14 +512,20 @@ order_id,customer_name,ship_city,amount,paid,tags,private_note
    }
    ```
 
-Use one nonempty object or an array containing one object, up to 256 KiB. Each target field needs a distinct source column. An array of strings suggests **List** with `|` as the separator. A cell that already holds JSON can supply a complete object or array. An example `null` defaults to **String**. One input row produces one record.
+Use one nonempty object or an array containing one object, up to 256 KiB. Each target field needs a distinct source column. An array of strings suggests **List**. Quarry keeps a valid custom separator or starts with `|`. An example `null` defaults to **String**. One input row produces one record.
+
+### Choose individual keys or a whole JSON cell
+
+Suppose the CSV contains a `customer` cell with `{"name":"Ada","privateNote":"internal"}` and a separate `customer.name` column. With `{"customer":{"name":""}}` as the example, Quarry uses the name column. If only some requested keys match, it asks you to choose a source for the rest.
+
+**JSON** in the Type column means the entire cell will be copied, including extra keys on rows beyond the preview. Quarry can suggest this when no child matches and the cell already contains JSON. To request the whole cell intentionally, use `{"customer":{}}` as the example. Review the source and type before applying. **Check all** validates JSON syntax. It does not restrict keys to those in the example.
 
 ### Choose rows, keys and values
 
 - **Scope** defaults to the filtered or current view when it differs from the whole file. It respects visible column order and includes committed cell edits and header renames, even before saving. **Whole file** uses all columns in file order and ignores the filter. **Selection** follows the selected cells. **Open section** stays within the verified section. Frozen preamble rows and the header are never data rows.
 - **Output** offers an array of objects, an array of arrays, or a single object **Keyed by ID**. Headerless inputs start with arrays. If the first preview row contains your column names, close the dialog, choose **Format → Header → First row is header** and click **Reopen**. Map IDs remain text and must be present, nonblank and unique. You can uncheck the ID field to omit its copy inside each record. JSON supports compact output or 1–8 spaces of indentation. **JSON Lines** writes one compact record per line and excludes keyed maps. The desktop starts with JSON Lines for inputs at least 256 MiB when the scope exceeds 100 rows.
-- **Fields** lets you search, include, reorder, rename and type columns. Search for `private_`, for example, then choose **Exclude** to remove every match across all pages. Clear the search to see the remaining fields. Click a value or key in the preview to find its field. Choose **Key style** for `camelCase` or `snake_case`. Select **Nest keys by separator** to turn `user.address.city` into a nested object. Otherwise dots stay literal. Use **Repair blank or duplicate keys** to assign distinct names. **Skip unnamed** excludes columns whose source headers are blank or missing. This can happen when a preamble or later row has extra cells. Review the unchecked fields before exporting. Resolve a conflict like `user` and `user.name` by renaming one key.
-- **Suggest types…** examines up to 1,000 rows. Review the proposed rules and apply only the ones you want to enforce on later rows. **Detect numbers and booleans** uses **Auto** per cell instead. Strings are the default, so identifiers like `007` and long account numbers stay intact. Set a field explicitly to **String** to keep it as text.
+- **Fields** lets you search, include, reorder, rename and type columns. Search for `private_`, for example, then choose **Exclude** to remove every match across all pages. Clear the search to see the remaining fields. Click a value or key in the preview to find its field. Choose **Key style** for `camelCase` or `snake_case`. Select **Nest keys by separator** to turn `user.address.city` into a nested object. Otherwise dots stay literal. Use **Repair blank or duplicate keys** to assign distinct names, including missing parts of paths such as `.id` or `user..name`. Switching to **Arrays** discards an invalid nesting separator. **Skip unnamed** excludes columns whose source headers are blank or missing. This can happen when a preamble or later row has extra cells. Review the unchecked fields before exporting. Resolve a conflict like `user` and `user.name` by renaming one key.
+- **Suggest types…** examines up to 1,000 rows of the included String fields. Excluded columns keep their types when you toggle **Detect numbers and booleans**. Review the proposed rules and apply only the ones you want to enforce on later rows. **Detect numbers and booleans** uses **Auto** per cell instead. Strings are the default, so identifiers like `007` and long account numbers stay intact. Set a field explicitly to **String** to keep it as text.
 - **Integer** and **Number** require valid numeric spellings and preserve the written digits. **Boolean** accepts `true` and `false` regardless of case. **JSON** validates an embedded JSON value and writes it directly. **List** splits on a literal separator and preserves empty items. **Null** always produces `null`. If the consumer uses JavaScript, **Values → Protect JavaScript integers** keeps integers beyond ±9,007,199,254,740,991 as strings in Auto and flags them in numeric or embedded JSON fields.
 - **Values** distinguishes an empty cell (default `""`) from a missing cell in a short row (default `null`). Object fields can also be omitted. Array positions always stay fixed. Enter each exact, case-sensitive null marker such as `N/A` and press Enter or **Add**. Without a marker, `NULL` stays text in string fields.
 
@@ -547,14 +554,16 @@ quarry convert orders.csv --header first-row --profile orders.quarry-json.json -
 quarry convert - --header first-row --profile orders.quarry-json.json --to ndjson --output - < orders.csv
 ```
 
-To write the rules directly, refer to each column by header or its one-based position, such as `'#3'`. This command previews just three fields.
+To write the rules directly, use the header or a one-based position such as `'#3'`. With headers, `2` means the column named `2`. If that name disappears, the command fails. Use `'#2'` for the second column. Headerless files also accept bare numbers as positions. This command previews just three fields.
 
 ```sh
 quarry convert orders.csv --header first-row --columns order_id,amount,tags \
   --rename order_id=orderId --type amount=number --split 'tags=|' --preview 2
 ```
 
-- Use `--where` to filter, then `--offset` and `--limit` to select a range.
+- Use dotted paths such as `--bind customer.name=display_name` even when another key contains a literal dot. Bind a parent such as `--bind customer=payload` to include a whole JSON cell. Choose the parent or its children. Ambiguous or repeated bindings fail before export.
+- Use `--where` to filter, then `--offset` and `--limit` to select a range. An offset past the last match produces `[]`, `{}` for a keyed map or zero lines for JSON Lines.
+- For a filename starting with a dash, put all options first and use `--` before the name, as in `quarry convert --check -- -orders.csv`. Both `quarry convert -h` and `quarry convert orders.csv --help` show the available options.
 - Use `--skip-unnamed` to exclude columns with missing or blank source headers, or `--repair-keys` to include them with generated names.
 - `--infer-types` proposes and enforces fixed column types. `--auto-types` decides per cell.
 - With `--profile`, headers must match in order. Add `--match-headers` to accept reordered, unique, nonblank names with exactly the same spelling. New columns stay excluded, and missing unused columns are allowed. Use `--check --save-profile next-week.quarry-json.json` to validate and save the revised layout.

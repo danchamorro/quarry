@@ -41,8 +41,11 @@ Output
 
 Mapping
   --columns COL,COL,...     Select columns in output order. Use headers or one-based #N
+                            With headers, a bare number is a name, never a position
   --example FILE            Match one JSON object to headers. Use keys and types only
   --bind PATH=COL           Bind an example field explicitly, e.g. customer.city=City
+                            A parent binding embeds the entire JSON cell, including
+                            extra keys. Child matches take priority over inferred JSON
   --rename COL=KEY          Set an output name. Repeat for more columns
   --keys original|camel|snake  Change key style after renaming
   --skip-unnamed            Exclude columns with missing or blank source headers
@@ -65,6 +68,7 @@ Input
   --header auto|first-row|none  --header-offset N  --delimiter BYTE|tab
   --encoding auto|utf8|utf16le|utf16be|windows1252|latin1
   --where EXPR [--ignore-case]   --offset N (rows to skip)  --limit N (after filtering)
+  -- FILE                   End options before a filename starting with a dash
   -                         Read stdin through a private temporary file before conversion
   --max-input-bytes SIZE    Cap stdin before decompression, e.g. 1GiB
   --threads N   --temp-dir DIR   --max-decompressed-bytes SIZE   --require-checksum
@@ -131,24 +135,36 @@ fn pair(arg: &str, raw: &str) -> CliResult<(String, String)> {
 }
 
 impl Options {
-    fn parse(args: &[String]) -> CliResult<Self> {
+    fn parse(args: &[String]) -> CliResult<Option<Self>> {
+        if args.is_empty() || args[0] == "help" {
+            return Ok(None);
+        }
         let mut options = Self::default();
         let mut seen = HashSet::new();
         let mut custom = false;
         let mut cursor = 0;
+        let mut positional = false;
         while cursor < args.len() {
             let arg = args[cursor].as_str();
-            if arg.starts_with('-')
-                && !matches!(
-                    arg,
-                    "--type" | "--rename" | "--split" | "--null-value" | "--bind"
-                )
-                && !seen.insert(arg)
+            if positional || !arg.starts_with('-') || arg == "-" {
+                if !options.path.as_os_str().is_empty() {
+                    return Err(format!("unexpected argument {arg:?}").into());
+                }
+                options.path = arg.into();
+                cursor += 1;
+                continue;
+            }
+            if !matches!(
+                arg,
+                "--type" | "--rename" | "--split" | "--null-value" | "--bind"
+            ) && !seen.insert(arg)
             {
                 return Err(format!("{arg} may only be specified once").into());
             }
             let mut next = || value(args, &mut cursor, arg);
             match arg {
+                "--help" | "-h" => return Ok(None),
+                "--" => positional = true,
                 "--output" => options.output = Some(next()?.into()),
                 "--preview" => options.preview = Some(next()?.parse()?),
                 "--check" => options.check = true,
@@ -179,7 +195,7 @@ impl Options {
                         raw.parse()?
                     });
                 }
-                _ if arg != "-" && arg.starts_with('-') => {
+                _ => {
                     custom = true;
                     let rules = &mut options.mapping;
                     match arg {
@@ -219,8 +235,6 @@ impl Options {
                         }
                     }
                 }
-                _ if options.path.as_os_str().is_empty() => options.path = arg.into(),
-                _ => return Err(format!("unexpected argument {arg:?}").into()),
             }
             cursor += 1;
         }
@@ -289,7 +303,7 @@ impl Options {
         if options.mapping.key.is_some() && options.mapping.shape.is_some_and(|s| s != Shape::Map) {
             return Err("--key requires --shape map".into());
         }
-        Ok(options)
+        Ok(Some(options))
     }
 
     fn mapping(
@@ -359,19 +373,13 @@ impl Options {
             }
             if let Some(path) = &rules.example {
                 let text = Example::read(path)?;
-                let mut example = source.match_example(&m, headers, &text, control)?;
-                let mut used = HashSet::new();
-                for (key, selector) in &rules.bindings {
-                    if !used.insert(key) {
-                        return Err(format!("Multiple --bind rules for {key:?}").into());
-                    }
-                    let target = example
-                        .fields
-                        .iter_mut()
-                        .find(|field| field.key == *key)
-                        .ok_or_else(|| format!("Unknown example path {key:?}."))?;
-                    target.column = Some(resolve(selector)?);
-                }
+                let bindings = rules
+                    .bindings
+                    .iter()
+                    .map(|(key, selector)| resolve(selector).map(|col| (key.as_str(), col)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let example =
+                    source.match_example_with_bindings(&m, headers, &text, &bindings, control)?;
                 m = example
                     .apply(&m, headers.len())
                     .map_err(|e| format!("{e} Check --bind PATH=COLUMN and --columns."))?;
@@ -502,13 +510,10 @@ fn open(options: &Options) -> CliResult<(Source, Vec<Option<String>>, super::Cle
         let (filter, _, _) = wait_for_filter(job, None, Duration::from_millis(2))?;
         source = source.filtered(Arc::new(filter))?;
     }
-    let available = source.row_count().saturating_sub(options.offset);
+    let start = options.offset.min(source.row_count());
+    let available = source.row_count() - start;
     let count = options.limit.unwrap_or(available).min(available);
-    Ok((
-        source.range(options.offset, count)?,
-        headers,
-        input._cleanup,
-    ))
+    Ok((source.range(start, count)?, headers, input._cleanup))
 }
 
 /// Bridge the CLI's async-signal-safe flag to the core's cancellable reader and
@@ -548,16 +553,10 @@ fn monitored<T>(
 }
 
 pub(super) fn run(args: Vec<String>) -> CliResult<()> {
-    if args.is_empty()
-        || matches!(
-            args.first().map(String::as_str),
-            Some("--help" | "-h" | "help")
-        )
-    {
+    let Some(mut options) = Options::parse(&args)? else {
         println!("{HELP}");
         return Ok(());
-    }
-    let mut options = Options::parse(&args)?;
+    };
     interrupt::install();
     if options.path != Path::new("-") {
         return from_path(options);

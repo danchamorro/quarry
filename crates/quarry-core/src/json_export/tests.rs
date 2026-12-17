@@ -845,6 +845,57 @@ fn estimated_size_counts_framing_once_and_never_substitutes_for_a_size_check() {
 }
 
 #[test]
+fn example_prefers_requested_leaves_over_a_sampled_json_container() {
+    let (_dir, source, m) = input(
+        concat!(
+            "customer,customer.name\n",
+            "\"{\"\"name\"\":\"\"Ada\"\"}\",Ada\n",
+            "\"{\"\"name\"\":\"\"Kim\"\",\"\"private\"\":true}\",Kim\n",
+            "\"[\"\"unexpected\"\"]\",Eve\n"
+        )
+        .as_bytes(),
+        true,
+    );
+    let headers = [Some("customer".into()), Some("customer.name".into())];
+    let parse = |text| {
+        source
+            .match_example(&m, &headers, text, &Control::default())
+            .unwrap()
+    };
+    let example = parse(r#"{"customer":{"name":"placeholder"}}"#);
+    let result = example.apply(&m, 2).unwrap();
+    assert_eq!(result.fields[0].column, 1);
+    assert!(!result.fields[1].included);
+    assert_eq!(
+        render(&source, &result).trim(),
+        r#"[{"customer":{"name":"Ada"}},{"customer":{"name":"Kim"}},{"customer":{"name":"Eve"}}]"#
+    );
+    // A partially matched object must still surface its missing child.
+    let partial = parse(r#"{"customer":{"name":"","age":0}}"#);
+    assert!(partial.apply(&m, 2).unwrap_err().contains("customer.age"));
+    // An empty object is an explicit request for the entire JSON cell.
+    let raw = parse(r#"{"customer":{}}"#).apply(&m, 2).unwrap();
+    assert_eq!(raw.fields[0].kind, Kind::Json);
+    assert!(render(&source, &raw).contains("private"));
+}
+
+#[test]
+fn example_recovers_an_empty_list_separator_and_keeps_a_custom_one() {
+    let (_dir, source, mut m) = input(b"tags,id\na|b,1\n", true);
+    let headers = [Some("tags".into()), Some("id".into())];
+    m.fields[0].separator.clear();
+    let example = source
+        .match_example(&m, &headers, r#"{"tags":["sample"]}"#, &Control::default())
+        .unwrap();
+    let applied = example.apply(&m, 2).unwrap();
+    assert_eq!(render(&source, &applied).trim(), r#"[{"tags":["a","b"]}]"#);
+    m.fields[0].separator = ";".into();
+    assert_eq!(example.apply(&m, 2).unwrap().fields[0].separator, ";");
+    m.fields[0].separator = "x".repeat(129);
+    assert_eq!(example.apply(&m, 2).unwrap().fields[0].separator, "|");
+}
+
+#[test]
 fn example_from_api_binds_nested_columns_in_order_with_no_example_values() {
     let (_d, s, m) = input(
         concat!(
@@ -1018,6 +1069,53 @@ fn map_requires_a_nonblank_id_without_trimming_real_values() {
     assert!(s.check(&m, &Control::default()).is_err());
     let (_d, s, _) = input(b"id,x\n 42 ,a\n42,b\n", true);
     assert!(render(&s, &m).starts_with("{\" 42 \":"));
+}
+
+#[test]
+fn repair_blank_parent_paths_reserves_existing_keys_and_avoids_prefix_conflicts() {
+    let (_dir, source, mut m) = input(
+        b".id,user..name,user..,column_1,user.column_2.name,user.column_3.child\n1,Ada,3,4,5,6\n",
+        true,
+    );
+    m.nest = Some(".".into());
+    assert_eq!(m.repair_keys(), 3);
+    assert_eq!(m.repair_keys(), 0);
+    let out = render(&source, &m);
+    assert!(out.contains(r#""column_1":"4""#), "{out}");
+    assert!(out.contains(r#""column_2":{"name":"5"}"#), "{out}");
+    assert!(out.contains(r#""column_3":{"child":"6"}"#), "{out}");
+    assert!(out.contains(r#""id":"1""#) && out.contains(r#""name":"Ada""#));
+    for f in &m.fields[..3] {
+        assert!(!f.key.split('.').any(|s| s.trim().is_empty()));
+    }
+    let mut m = Mapping::new(&[Some("!!!.id".into()), Some("user.  .name".into())], 0..2);
+    m.nest = Some(".".into());
+    m.key_style = KeyStyle::Camel;
+    assert_eq!(m.repair_keys(), 2);
+    m.validate(2).unwrap();
+    assert_eq!(m.repair_keys(), 0);
+}
+
+#[test]
+fn key_repair_avoids_nested_suffixes_and_the_delimiter_itself() {
+    for sep in [".", "_", "::", "1", "o", "→"] {
+        let reserved = if sep == "_" { "id-2" } else { "id_2" };
+        let headers = [
+            "id".to_owned(),
+            "id".to_owned(),
+            format!("{reserved}{sep}real"),
+            format!("{sep}leaf"),
+        ]
+        .map(Some);
+        let mut m = Mapping::new(&headers, 0..4);
+        m.nest = Some(sep.to_owned());
+        assert_eq!(m.repair_keys(), 2, "separator {sep}");
+        assert!(!m.fields[1].key.contains(sep));
+        assert_ne!(m.fields[1].key, reserved);
+        assert_eq!(m.fields[3].key.split(sep).count(), 2);
+        m.validate(4).unwrap();
+        assert_eq!(m.repair_keys(), 0);
+    }
 }
 
 #[test]

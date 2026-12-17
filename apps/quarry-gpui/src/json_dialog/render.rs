@@ -66,8 +66,8 @@ impl JsonDialog {
         let json = m.format == Format::Json;
         let keyed = m.shape == Shape::Map;
         let objects = m.shape != Shape::Arrays;
-        let auto = m.fields.iter().any(|f| f.kind == Kind::Auto);
-        let plain = m.fields.iter().any(|f| f.kind == Kind::Text);
+        let auto = m.fields.iter().any(|f| f.included && f.kind == Kind::Auto);
+        let plain = m.fields.iter().any(|f| f.included && f.kind == Kind::Text);
         let unnamed = m.unnamed_count(&self.input.headers);
         let tips = "Review fixed types from up to 1,000 rows. ID-like names, leading zeros and mixed values stay text.";
         let actions = row()

@@ -108,33 +108,11 @@ impl Drop for JsonDialog {
 pub fn open(
     target: DialogTarget,
     input: Arc<Snapshot>,
-    selection: bool,
+    scope: usize,
     closed: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let scope = if selection {
-        let Some(scope) = input
-            .scopes
-            .iter()
-            .position(|s| s.scope == Scope::Selection)
-        else {
-            target.controller.update(cx, |c, cx| {
-                c.set_window_message(
-                    target.window_id,
-                    Some(quarry_workbench::AppMessage::warning(
-                        "Select the cells to export again.",
-                    )),
-                    cx,
-                )
-            });
-            closed(window, cx);
-            return;
-        };
-        scope
-    } else {
-        0
-    };
     let anchor = DialogAnchor::new(cx);
     let body = cx.new(|cx| {
         let observer = cx.observe_in(

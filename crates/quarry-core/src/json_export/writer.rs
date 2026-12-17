@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 pub(super) const MAX_PATH_DEPTH: usize = 32;
 const MAX_PATH_COMPONENTS: usize = 262_144;
-const MAX_SEPARATOR: usize = 128;
 const MAX_RECORD_OUTPUT: usize = 64 * 1024 * 1024;
 
 pub(super) struct Member {
@@ -85,7 +84,7 @@ impl Encoder {
             return Err("Choose a unique ID column for the keyed object.".into());
         }
         if let Some(nest) = &mapping.nest
-            && (nest.is_empty() || nest.len() > MAX_SEPARATOR)
+            && !super::valid_separator(nest)
         {
             return Err("Use a nesting separator between 1 and 128 bytes.".into());
         }
@@ -108,7 +107,7 @@ impl Encoder {
             if field.column >= width || !seen.insert(field.column) {
                 return Err("Every mapped column must exist and occur only once.".into());
             }
-            if field.separator.len() > MAX_SEPARATOR
+            if field.separator.len() > super::MAX_SEPARATOR_BYTES
                 || (field.kind == Kind::List && field.separator.is_empty())
             {
                 return Err(format!(

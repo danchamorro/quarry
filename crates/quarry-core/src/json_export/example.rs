@@ -72,6 +72,9 @@ impl Example {
             .clone();
             field.key.clone_from(&binding.key);
             field.kind = binding.kind;
+            if field.kind == Kind::List && !super::valid_separator(&field.separator) {
+                field.separator = "|".into();
+            }
             mapping.fields.push(field);
         }
         for source in &base.fields {
@@ -148,51 +151,115 @@ impl<'a> Names<'a> {
     }
 }
 
+/// Keep object boundaries until explicit bindings and child matches are known.
+/// An inferred JSON column is a fallback, never a reason to skip its children.
 struct Target {
     path: Vec<String>,
-    column: Option<usize>,
     kind: Kind,
+    children: Vec<Target>,
+    column: Option<usize>,
+    explicit: bool,
 }
 
-#[derive(Default)]
+impl Target {
+    fn bind(
+        &mut self,
+        rules: &mut HashMap<&str, (usize, bool)>,
+        separator: &str,
+    ) -> Result<(), String> {
+        // Dotted paths are stable even when a literal key elsewhere forces a
+        // different separator. Keep accepting the displayed spelling too.
+        let alias = (separator != "." && self.path.len() > 1).then_some(separator);
+        for sep in std::iter::once(".").chain(alias) {
+            let key = self.path.join(sep);
+            if let Some((column, used)) = rules.get_mut(key.as_str()) {
+                if *used {
+                    return Err(format!(
+                        "Ambiguous example path {}. Use distinct example keys.",
+                        label(&key)
+                    ));
+                }
+                if self.explicit {
+                    return Err(format!("Multiple --bind rules for {}.", label(&key)));
+                }
+                self.column = Some(*column);
+                self.explicit = true;
+                *used = true;
+            }
+        }
+        for child in &mut self.children {
+            child.bind(rules, separator)?;
+        }
+        Ok(())
+    }
+
+    /// Return whether any source matched this path, even ambiguously. The
+    /// caller must not discard those matches in favor of a broader JSON cell.
+    fn collect(mut self, names: &Names<'_>, fields: &mut Vec<Self>) -> Result<bool, String> {
+        let found = names
+            .lookup(&self.path.join("."))
+            .or_else(|| names.lookup(self.path.last().unwrap()));
+        self.column = self.column.or(found.flatten());
+        let embedded = self.column.is_some_and(|col| names.json.contains(&col));
+        if !self.children.is_empty() {
+            let start = fields.len();
+            let mut matched = false;
+            for child in std::mem::take(&mut self.children) {
+                matched |= child.collect(names, fields)?;
+            }
+            if self.explicit {
+                if fields[start..].iter().any(|t| t.explicit) {
+                    return Err(format!(
+                        "Cannot bind both {} and one of its children.",
+                        label(&self.path.join("."))
+                    ));
+                }
+            } else if matched || !embedded {
+                // Even an ambiguous or partial child match needs review.
+                return Ok(matched || found.is_some());
+            }
+            fields.truncate(start);
+        }
+        if self.kind == Kind::List && embedded {
+            self.kind = Kind::Json;
+        }
+        let matched = self.explicit || found.is_some();
+        fields.push(self);
+        Ok(matched)
+    }
+}
+
 struct Layout {
-    fields: Vec<Target>,
-    path: String,
     parts: Vec<String>,
     bytes: usize,
+    leaves: usize,
+    separators: Vec<&'static str>,
 }
 
 impl Layout {
-    fn object(&mut self, c: &mut Cursor<'_>, names: &Names<'_>) -> Result<(), String> {
+    fn object(&mut self, c: &mut Cursor<'_>, path_bytes: usize) -> Result<Vec<Target>, String> {
         if self.parts.len() >= MAX_DEPTH {
             return Err("Example paths support up to 32 levels.".into());
         }
+        let mut targets = Vec::new();
         c.object(|key, c| {
             if key.trim().is_empty() {
                 return Err("Example keys must not be blank.".into());
             }
-            let length = self.path.len();
-            if length != 0 {
-                self.path.push('.');
-            }
-            self.path.push_str(key);
-            self.parts.push(key.to_owned());
-            self.bytes = self.bytes.saturating_add(self.path.len());
+            let bytes = path_bytes + key.len() + usize::from(!self.parts.is_empty());
+            self.bytes += bytes;
             if self.bytes > MAX_PATH_BYTES {
                 return Err("The expanded example paths exceed 4 MiB.".into());
             }
-            let column = names
-                .lookup(&self.path)
-                .or_else(|| names.lookup(key))
-                .flatten();
-            let json = column.is_some_and(|i| names.json.contains(&i));
+            self.parts.push(key.to_owned());
+            self.separators.retain(|sep| !key.contains(sep));
+            let mut children = Vec::new();
             let kind = match c.peek() {
-                Some(b'{') if !json => {
-                    let before = self.fields.len();
-                    self.object(c, names)?;
-                    (self.fields.len() == before).then_some(Kind::Json)
+                Some(b'{') => {
+                    children = self.object(c, bytes)?;
+                    Kind::Json
                 }
-                Some(b'[') if !json => {
+                Some(b'[') => {
                     let mut strings = true;
                     let mut sink = String::new();
                     c.array(|c| {
@@ -200,54 +267,80 @@ impl Layout {
                         sink.clear();
                         c.compact(&mut sink, self.parts.len() + 1)
                     })?;
-                    Some(if strings { Kind::List } else { Kind::Json })
+                    if strings { Kind::List } else { Kind::Json }
                 }
                 first => {
                     c.compact(&mut String::new(), self.parts.len())?;
-                    Some(match first {
-                        Some(b'{' | b'[') => Kind::Json,
+                    match first {
                         Some(b't' | b'f') => Kind::Boolean,
                         Some(b'-' | b'0'..=b'9') => Kind::Number,
                         // An example null carries no positive type information.
                         _ => Kind::Text,
-                    })
+                    }
                 }
             };
-            if let Some(kind) = kind {
-                if self.fields.len() >= MAX_FIELDS {
+            if children.is_empty() {
+                self.leaves += 1;
+                if self.leaves > MAX_FIELDS {
                     return Err("Use an example with at most 4,096 fields.".into());
                 }
-                self.fields.push(Target {
-                    path: self.parts.clone(),
-                    column,
-                    kind,
-                });
             }
+            targets.push(Target {
+                path: self.parts.clone(),
+                kind,
+                children,
+                column: None,
+                explicit: false,
+            });
             self.parts.pop();
-            self.path.truncate(length);
             Ok(())
-        })
+        })?;
+        Ok(targets)
     }
 
-    fn finish(self) -> Result<Example, String> {
-        if self.fields.is_empty() {
+    fn finish(
+        self,
+        mut targets: Vec<Target>,
+        names: &Names<'_>,
+        bindings: &[(&str, usize)],
+    ) -> Result<Example, String> {
+        if targets.is_empty() {
             return Err("Use one nonempty JSON object as the example.".into());
         }
-        let separator = if self.fields.iter().any(|f| f.path.len() > 1) {
-            let sep = [".", "/", "|", "→", "⁄", "›"]
-                .into_iter()
-                .find(|sep| {
-                    self.fields
-                        .iter()
-                        .all(|field| field.path.iter().all(|part| !part.contains(sep)))
-                })
-                .ok_or("Cannot find a separator for these nested example keys.")?;
-            Some(sep.to_string())
+        if !bindings.is_empty() {
+            let mut rules = HashMap::new();
+            for &(path, column) in bindings {
+                if rules.insert(path, (column, false)).is_some() {
+                    return Err(format!("Multiple --bind rules for {}.", label(path)));
+                }
+            }
+            for target in &mut targets {
+                target.bind(&mut rules, self.separators.first().copied().unwrap_or("."))?;
+            }
+            for (path, (_, used)) in rules {
+                if !used {
+                    return Err(format!(
+                        "Unknown example path {}. Use dotted paths such as customer.name.",
+                        label(path)
+                    ));
+                }
+            }
+        }
+        let mut selected = Vec::new();
+        for target in targets {
+            target.collect(names, &mut selected)?;
+        }
+        let separator = if selected.iter().any(|t| t.path.len() > 1) {
+            Some(
+                self.separators
+                    .first()
+                    .ok_or("Cannot find a separator for these nested example keys.")?
+                    .to_string(),
+            )
         } else {
             None
         };
-        let mut fields: Vec<_> = self
-            .fields
+        let mut fields: Vec<_> = selected
             .into_iter()
             .map(|t| Binding {
                 key: t.path.join(separator.as_deref().unwrap_or("")),
@@ -281,6 +374,18 @@ impl Source {
         base: &Mapping,
         headers: &[Option<String>],
         text: &str,
+        control: &Control,
+    ) -> Result<Example, String> {
+        self.match_example_with_bindings(base, headers, text, &[], control)
+    }
+
+    /// Bind requested paths before inferring whether to embed an entire JSON cell.
+    pub fn match_example_with_bindings(
+        &self,
+        base: &Mapping,
+        headers: &[Option<String>],
+        text: &str,
+        bindings: &[(&str, usize)],
         control: &Control,
     ) -> Result<Example, String> {
         check_size(text)?;
@@ -319,7 +424,13 @@ impl Source {
                 .filter(|s| s.kind == Kind::Json)
                 .map(|s| s.column),
         );
-        let mut layout = Layout::default();
+        let mut layout = Layout {
+            parts: Vec::new(),
+            bytes: 0,
+            leaves: 0,
+            separators: vec![".", "/", "|", "→", "⁄", "›"],
+        };
+        let mut targets = Vec::new();
         if c.peek() == Some(b'[') {
             let mut seen = false;
             c.array(|c| {
@@ -327,13 +438,14 @@ impl Source {
                     return Err(message.into());
                 }
                 seen = true;
-                layout.object(c, &names)
+                targets = layout.object(c, 0)?;
+                Ok(())
             })?;
         } else {
-            layout.object(&mut c, &names)?;
+            targets = layout.object(&mut c, 0)?;
         }
         c.finish()?;
         control.check()?;
-        layout.finish()
+        layout.finish(targets, &names, bindings)
     }
 }

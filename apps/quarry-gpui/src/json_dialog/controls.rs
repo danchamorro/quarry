@@ -1,4 +1,5 @@
 use super::*;
+use quarry_core::json_export::valid_separator;
 
 pub(super) struct Editors {
     pub scope: Entity<ChoiceState>,
@@ -210,6 +211,14 @@ impl Editors {
                     }
                 }
                 if s.mapping.shape == Shape::Arrays {
+                    // Keep valid settings for switching back to objects.
+                    if s.mapping
+                        .nest
+                        .as_deref()
+                        .is_some_and(|v| !valid_separator(v))
+                    {
+                        s.mapping.nest = None;
+                    }
                     if s.mapping.empty == Empty::Omit {
                         s.mapping.empty = Empty::Null;
                         s.editors
@@ -297,13 +306,19 @@ impl FieldRow {
         let kind = select(&KIND_LABELS, self::index(Kind::ALL, field.kind), window, cx);
         let separator =
             cx.new(|cx| InputState::new(window, cx).default_value(field.separator.clone()));
+        let list_editor = separator.clone();
         let subs = vec![
             on_input(&key, window, cx, move |s, v, _, cx| {
                 s.mapping.fields[index].key = v;
                 s.changed(cx);
             }),
-            on_select(&kind, window, cx, move |s, i, _, cx| {
-                s.mapping.fields[index].kind = Kind::ALL[i];
+            on_select(&kind, window, cx, move |s, i, w, cx| {
+                let field = &mut s.mapping.fields[index];
+                field.kind = Kind::ALL[i];
+                if !valid_separator(&field.separator) {
+                    field.separator = "|".into();
+                    list_editor.update(cx, |v, cx| v.set_value("|", w, cx));
+                }
                 s.changed(cx);
             }),
             on_input(&separator, window, cx, move |s, v, _, cx| {
@@ -434,7 +449,7 @@ impl JsonDialog {
     }
 
     pub(super) fn auto(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
-        for field in &mut self.mapping.fields {
+        for field in self.mapping.fields.iter_mut().filter(|f| f.included) {
             if enabled && field.kind == Kind::Text {
                 field.kind = Kind::Auto;
             } else if !enabled && field.kind == Kind::Auto {

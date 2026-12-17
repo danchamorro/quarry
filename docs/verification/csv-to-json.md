@@ -169,6 +169,93 @@ assert rows == [{"id": f"{n:03}", "city": city} for n, city in enumerate(cities,
 PY
 ```
 
+## Protect selected rows and example fields
+
+Run these checks in the fixtures directory. Use the first row as headers in each file.
+
+```sh
+python3 - <<'PY'
+import csv, json
+from pathlib import Path
+
+with open("selection.csv", "w", newline="") as f:
+    w = csv.writer(f, lineterminator="\n")
+    w.writerow(["seq", "note"])
+    w.writerows((i, f"row_{i}") for i in range(1, 201))
+with open("customers.csv", "w", newline="") as f:
+    w = csv.writer(f, lineterminator="\n")
+    w.writerow(["customer", "customer.name", "alias"])
+    for i in range(1, 102):
+        raw = {"name": f"name_{i}"}
+        if i == 101:
+            raw["privateNote"] = "EXTRA_NESTED_101"
+        w.writerow([json.dumps(raw), raw["name"], f"alias_{i}"])
+Path("customer-example.json").write_text('{"customer":{"name":""}}')
+Path("paths.csv").write_text(".id,user..name,tags\n1,Ada,a|b\n2,Joe,b|c\n")
+Path("types.csv").write_text("count,note\n7,one\n8,two\n")
+PY
+```
+
+1. In `selection.csv`, right-click the first sequence number and choose **Filter Out This Value**. Expect 199 matches. Right-click the first remaining number. With the menu still open, move over the grid outside the menu and scroll down about 75 rows. Choose **Export Selection to JSON…**. Expect a message asking you to reselect the cells. The window must stay open and no larger scope may be substituted.
+2. Select a visible rectangle and use **Export Selection to JSON…** again. Confirm the scope. Press Escape immediately. The first press should close the dialog and return focus to the grid. Repeat and compare **Copy JSON** with just the selected cells.
+3. Open `customers.csv`. Match `customer-example.json`. Confirm the review maps `customer.name` to the name column as String. Apply, check all 101 rows and export `customers.json`. In a fresh dialog paste `{"customer":{}}` instead. Expect a JSON type and a warning about the entire cell. Back out without applying.
+4. In `paths.csv`, enable nesting with `.` and choose **Repair blank or duplicate keys**. Confirm both blank parts have names and validate. Clear the nesting separator, choose **Arrays**, and verify both rows pass **Check all**. In a fresh dialog set `tags` to List, clear the separator and return to String. Match `{"tags":["sample"]}`, apply and copy. Expect lists `["a","b"]` and `["b","c"]`. Repeat with a valid custom separator and verify it is retained.
+5. In `types.csv`, exclude `note` and set `count` to Auto. **Output** should show number detection checked and **Suggest types…** disabled. Toggle detection off to enable suggestions. Toggle it back on and verify `note` is still excluded and still String.
+
+Compare the desktop export with the CLI and independent expectations. Confirm that a missing numeric header, conflicting bindings and ambiguous paths cannot silently change the result.
+
+```sh
+python3 - <<'PY'
+import json, subprocess
+from pathlib import Path
+
+def run(*args, reject=False):
+    p = subprocess.run(["quarry", "convert", "--header", "first-row", *args],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if reject:
+        assert p.returncode and not p.stdout, (args, p)
+    else:
+        assert p.returncode == 0, (args, p.stderr)
+    return p.stdout
+
+def rows(*args):
+    return json.loads(run("--output", "-", *args))
+
+base = ["customers.csv", "--example", "customer-example.json"]
+expected = [{"customer": {"name": f"name_{i}"}} for i in range(1, 102)]
+assert json.loads(Path("customers.json").read_bytes()) == rows(*base) == expected
+assert rows(*base, "--columns", "#1,#3", "--bind", "customer.name=alias")[-1] == {"customer": {"name": "alias_101"}}
+assert rows(*base, "--bind", "customer=#1")[-1]["customer"]["privateNote"] == "EXTRA_NESTED_101"
+run(*base, "--bind", "customer=#1", "--bind", "customer.name=#2", "--check", reject=True)
+
+Path("mixed.json").write_text('{"order.id":"","location":{"when":""}}')
+Path("mixed.csv").write_text("order.id,delivery\n007,Friday\n")
+for path in ("location.when", "location/when"):
+    assert rows("mixed.csv", "--example", "mixed.json", "--bind", path + "=delivery") == [
+        {"order.id": "007", "location": {"when": "Friday"}}]
+Path("mixed.json").write_text('{"location.when":"","location":{"when":""}}')
+run("mixed.csv", "--example", "mixed.json", "--bind", "location.when=delivery", "--output", "-", reject=True)
+
+Path("name.json").write_text('{"name":""}')
+for flags in (["--columns", "2", "--rename", "2=name"], ["--example", "name.json", "--bind", "name=2"]):
+    Path("numbers.csv").write_text("2,note\nAna,NEVER_EXPORT\n")
+    assert rows("numbers.csv", *flags) == [{"name": "Ana"}]
+    Path("numbers.csv").write_text("display_name,note\nAna,NEVER_EXPORT\n")
+    run("numbers.csv", *flags, "--check", reject=True)
+    run("numbers.csv", *flags, "--output", "-", reject=True)
+    assert rows("numbers.csv", "--columns", "#1") == [{"display_name": "Ana"}]
+for page in (["--offset", "5"], ["--where", "count > 99", "--offset", "1"]):
+    assert rows("types.csv", *page) == []
+    assert rows("types.csv", *page, "--key", "count") == {}
+    assert run("types.csv", *page, "--to", "ndjson", "--output", "-") == b""
+for flag in ("-h", "--help"):
+    assert b"Convert a delimited file" in run("missing.csv", flag)
+Path("-input.csv").write_text("id,value\n1,--help\n")
+assert rows("--null-value", "--help", "--", "-input.csv") == [{"id":"1","value":None}]
+print("Checked all 101 records, bindings, headers, empty pages and option boundaries")
+PY
+```
+
 ## Check keyboard navigation and accessibility
 
 Use the keyboard to open the exporter through the command palette. Tab to a format, select it with the keyboard and check the preview. Cancel a file picker and confirm Tab still moves inside the dialog. Escape should close an idle dialog and restore focus to the grid.
