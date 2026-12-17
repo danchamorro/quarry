@@ -106,9 +106,9 @@ impl Mapping {
                 included: true,
             })
             .collect();
-        let has_headers = fields
-            .iter()
-            .any(|f| headers.get(f.column).is_some_and(Option::is_some));
+        // A projection of unnamed late columns still belongs to a file
+        // with headers. Require explicit names or a choice of array rows.
+        let has_headers = headers.iter().any(Option::is_some);
         Self {
             format: Format::Json,
             shape: if has_headers {
@@ -134,35 +134,71 @@ impl Mapping {
 
     /// Explicit repair only, never rename output fields during serialization.
     /// Reserve genuine names first, including later names such as "id_2".
-    pub fn repair_keys(&mut self) {
+    pub fn repair_keys(&mut self) -> usize {
         use std::collections::HashMap;
+
+        // Compare the paths as the encoder sees them. Two distinct source
+        // headers can collapse to one key after converting to camelCase.
+        let style = self.key_style;
+        let nest = self.nest.as_deref().filter(|s| !s.is_empty());
+        let path = |name: &str| match nest {
+            None => vec![writer::normalize(name, style)],
+            Some(sep) => name
+                .split(sep)
+                .take(writer::MAX_PATH_DEPTH + 1)
+                .map(|part| writer::normalize(part, style))
+                .collect(),
+        };
         let mut reserved: HashSet<_> = self
             .fields
             .iter()
             .filter(|f| f.included)
-            .map(|f| f.key.clone())
+            .map(|f| path(&f.key))
             .collect();
         let mut seen = HashSet::new();
         let mut next = HashMap::new();
+        let joiner = if nest == Some("_") { "-" } else { "_" };
+        let mut repaired = 0;
         for field in self.fields.iter_mut().filter(|f| f.included) {
-            if !field.key.trim().is_empty() && seen.insert(field.key.clone()) {
+            let parts = path(&field.key);
+            if parts.len() > writer::MAX_PATH_DEPTH {
+                continue; // Leave invalid nesting to schema validation.
+            }
+            let blank = parts.last().is_none_or(|part| part.trim().is_empty());
+            if !blank && seen.insert(parts.clone()) {
                 continue;
             }
-            let base = if field.key.trim().is_empty() {
-                format!("column_{}", field.column + 1)
+            let base = if blank {
+                let name = format!("column{joiner}{}", field.column + 1);
+                match nest
+                    .and_then(|sep| field.key.rsplit_once(sep).map(|(parent, _)| (parent, sep)))
+                {
+                    Some((parent, sep)) => format!("{parent}{sep}{name}"),
+                    None => name,
+                }
             } else {
                 field.key.clone()
             };
-            let suffix = next.entry(base.clone()).or_insert(2usize);
+            let suffix = next.entry(path(&base)).or_insert(2usize);
             let mut name = base.clone();
-            while reserved.contains(&name) {
-                name = format!("{base}_{suffix}");
+            let mut candidate = path(&name);
+            while reserved.contains(&candidate) {
+                name = format!("{base}{joiner}{suffix}");
                 *suffix += 1;
+                candidate = path(&name);
+                if candidate.len() != parts.len() {
+                    break;
+                }
             }
-            seen.insert(name.clone());
-            reserved.insert(name.clone());
-            field.key = name;
+            // Exotic separators can split a suffix. Do not turn a simple
+            // rename into a different object hierarchy in that case.
+            if candidate.len() == parts.len() {
+                reserved.insert(candidate);
+                field.key = name;
+                repaired += 1;
+            }
         }
+        repaired
     }
 
     /// Checks schema errors without opening the source or a destination.

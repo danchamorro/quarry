@@ -310,7 +310,8 @@ impl Input {
     }
 
     pub fn suggested_path(&self, format: Format, preset: bool) -> PathBuf {
-        let name = self.path.file_stem().unwrap_or_else(|| OsStr::new("rows"));
+        let input = crate::compressed::uncompressed_name(&self.path);
+        let name = input.file_stem().unwrap_or_else(|| OsStr::new("rows"));
         let mut name = name.to_owned();
         name.push(if preset {
             ".quarry-json.json"
@@ -804,6 +805,28 @@ mod tests {
         }
         assert!(w.reserved_output().is_none());
         w.take_result().unwrap()
+    }
+
+    #[test]
+    fn suggested_filenames_replace_csv_and_compression_suffixes() {
+        let (_dir, doc) = document();
+        let mut input = Arc::try_unwrap(capture(&doc)).ok().unwrap();
+        for name in [
+            "orders.csv.gz",
+            "orders.tsv.zst",
+            "orders.csv",
+            "orders.csv.zstd.gz",
+        ] {
+            input.path = name.into();
+            assert_eq!(
+                input.suggested_path(Format::Json, false),
+                Path::new("orders.json")
+            );
+            assert_eq!(
+                input.suggested_path(Format::Ndjson, true),
+                Path::new("orders.quarry-json.json")
+            );
+        }
     }
 
     #[test]

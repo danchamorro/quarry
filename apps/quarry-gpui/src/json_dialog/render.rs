@@ -86,9 +86,18 @@ impl JsonDialog {
                         .small()
                         .disabled(locked)
                         .on_click(cx.listener(|s, _, w, cx| {
-                            s.mapping.repair_keys();
-                            s.refresh_fields(w, cx);
-                            s.changed(cx);
+                            let repaired = s.mapping.repair_keys();
+                            if repaired > 0 {
+                                s.refresh_fields(w, cx);
+                                s.changed(cx);
+                                let noun = if repaired == 1 { "key" } else { "keys" };
+                                s.notice = Some(Ok(format!(
+                                    "Renamed {repaired} {noun}. Review the new names in Fields."
+                                )));
+                            } else {
+                                s.notice = Some(Ok("No blank or duplicate keys to rename.".into()));
+                                cx.notify();
+                            }
                         })),
                 )
             });
@@ -637,14 +646,13 @@ impl JsonDialog {
             .relative()
             .gap_1()
             .flex_wrap()
-            .child(self.anchor.element())
             .child(
                 Button::new("json-load")
                     .small()
                     .ghost()
                     .label("Load preset…")
                     .disabled(locked)
-                    .on_click(cx.listener(|s, _, _, cx| s.load(false, cx))),
+                    .on_click(cx.listener(|s, _, w, cx| s.load(false, w, cx))),
             )
             .child(
                 Button::new("json-save")
@@ -652,7 +660,7 @@ impl JsonDialog {
                     .ghost()
                     .label("Save preset…")
                     .disabled(locked)
-                    .on_click(cx.listener(|s, _, _, cx| s.pick_new(true, cx))),
+                    .on_click(cx.listener(|s, _, w, cx| s.pick_new(true, w, cx))),
             )
             .child(div().flex_1())
             .when(!locked, |el| {
@@ -698,7 +706,7 @@ impl JsonDialog {
                     .primary()
                     .label("Export…")
                     .disabled(locked || invalid)
-                    .on_click(cx.listener(|s, _, _, cx| s.pick_new(false, cx))),
+                    .on_click(cx.listener(|s, _, w, cx| s.pick_new(false, w, cx))),
             )
     }
 }
@@ -743,6 +751,8 @@ impl Render for JsonDialog {
         column()
             .gap_2()
             .text_color(rgb(p.text.to_rgb_hex()))
+            .relative()
+            .child(self.anchor.element())
             .child(
                 row()
                     .pb_1()

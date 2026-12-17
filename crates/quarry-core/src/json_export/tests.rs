@@ -1019,3 +1019,35 @@ fn map_requires_a_nonblank_id_without_trimming_real_values() {
     let (_d, s, _) = input(b"id,x\n 42 ,a\n42,b\n", true);
     assert!(render(&s, &m).starts_with("{\" 42 \":"));
 }
+
+#[test]
+fn explicit_key_repair_checks_final_paths_and_reserves_real_suffixes() {
+    let (_d, s, mut m) = input(
+        b"user.first name,User.firstName,user.first_name_2,!!!,user.age\nA,B,C,D,E\n",
+        true,
+    );
+    m.nest = Some(".".into());
+    m.key_style = KeyStyle::Camel;
+    assert!(m.validate(5).is_err());
+    m.repair_keys();
+    assert_eq!(
+        render(&s, &m).trim(),
+        r#"[{"user":{"firstName":"A","firstName3":"B","firstName2":"C","age":"E"},"column4":"D"}]"#
+    );
+    let frozen = m.clone();
+    m.repair_keys();
+    assert_eq!(m, frozen);
+    m.fields[1].key = "user".into();
+    m.repair_keys();
+    assert!(m.validate(5).unwrap_err().contains("conflicting"));
+}
+#[test]
+fn unmapped_late_columns_follow_the_input_header_mode() {
+    let headers = [Some("name".to_owned()), None];
+    let mut mapping = Mapping::new(&headers, [1]);
+    assert_eq!(mapping.shape, Shape::Objects);
+    assert!(mapping.validate(2).is_err());
+    mapping.repair_keys();
+    assert!(mapping.validate(2).is_ok());
+    assert_eq!(mapping.fields[0].key, "column_2");
+}

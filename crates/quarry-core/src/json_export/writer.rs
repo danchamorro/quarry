@@ -7,7 +7,7 @@ use crate::MAX_TRANSFORMATION_COLUMNS;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-const MAX_PATH_DEPTH: usize = 32;
+pub(super) const MAX_PATH_DEPTH: usize = 32;
 const MAX_PATH_COMPONENTS: usize = 262_144;
 const MAX_SEPARATOR: usize = 128;
 const MAX_RECORD_OUTPUT: usize = 64 * 1024 * 1024;
@@ -33,7 +33,7 @@ pub(super) struct Encoder {
     pub(super) record_limit: usize,
 }
 
-fn normalize(name: &str, style: KeyStyle) -> String {
+pub(super) fn normalize(name: &str, style: KeyStyle) -> String {
     if style == KeyStyle::Original {
         return name.to_owned();
     }

@@ -374,6 +374,7 @@ impl JsonDialog {
     }
 
     fn rebuild(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.anchor.focus(window, cx);
         self.editors = Editors::new(
             &self.input,
             self.scope,
@@ -430,6 +431,7 @@ impl JsonDialog {
                 Ok(Done::Matched(example)) => {
                     let review = ExampleReview::new(example, self, window, cx);
                     self.pane = Pane::Preview;
+                    self.anchor.focus(window, cx);
                     self.review = Some(Review::Example(Box::new(review)));
                     self.schedule_preview(false, cx);
                     Ok("Review matches before applying. Only the chosen CSV fields will be included.".into())
@@ -442,6 +444,7 @@ impl JsonDialog {
                         ))
                     } else {
                         self.pane = Pane::Preview;
+                        self.anchor.focus(window, cx);
                         self.review = Some(Review::Types(TypeReview::new(suggestions)));
                         self.schedule_preview(false, cx);
                         Ok(format!(
@@ -528,7 +531,7 @@ impl JsonDialog {
         cx.notify();
     }
 
-    fn pick_new(&mut self, preset: bool, cx: &mut Context<Self>) {
+    fn pick_new(&mut self, preset: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.locked(cx) {
             return;
         }
@@ -537,10 +540,11 @@ impl JsonDialog {
         let picker = cx.prompt_for_new_path(directory, Some(&filename(&suggested)));
         self.picking = true;
         cx.notify();
-        cx.spawn(async move |weak, cx| {
+        cx.spawn_in(window, async move |weak, cx| {
             let selection = picker.await;
-            let _ = weak.update(cx, |s, cx| {
+            let _ = weak.update_in(cx, |s, window, cx| {
                 s.picking = false;
+                s.anchor.focus(window, cx);
                 match selection {
                     Ok(Ok(Some(path))) => {
                         let action = if preset {
@@ -559,7 +563,7 @@ impl JsonDialog {
         .detach();
     }
 
-    fn load(&mut self, example: bool, cx: &mut Context<Self>) {
+    fn load(&mut self, example: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.locked(cx) {
             return;
         }
@@ -578,10 +582,11 @@ impl JsonDialog {
         });
         self.picking = true;
         cx.notify();
-        cx.spawn(async move |weak, cx| {
+        cx.spawn_in(window, async move |weak, cx| {
             let selection = picker.await;
-            let _ = weak.update(cx, |s, cx| {
+            let _ = weak.update_in(cx, |s, window, cx| {
                 s.picking = false;
+                s.anchor.focus(window, cx);
                 match selection {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {

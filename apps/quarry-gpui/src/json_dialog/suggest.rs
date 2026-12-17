@@ -170,7 +170,8 @@ impl JsonDialog {
                 Button::new("json-suggest-back")
                     .small()
                     .label("Back")
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.anchor.focus(w, cx);
                         s.review = None;
                         s.notice = None;
                         s.schedule_preview(false, cx);
@@ -189,6 +190,7 @@ impl JsonDialog {
                     .disabled(count == 0)
                     .on_click(cx.listener(|s, _, window, cx| {
                         if let Some(Review::Types(review)) = s.review.take() {
+                            s.anchor.focus(window, cx);
                             review.apply(&mut s.mapping);
                             s.page = Page::Fields;
                             s.isolated = None;

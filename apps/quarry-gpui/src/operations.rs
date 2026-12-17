@@ -49,6 +49,12 @@ impl DialogAnchor {
         div().absolute().size_0().track_focus(&self.handle)
     }
 
+    /// Focus a stable node in the modal when an OS picker or a transient
+    /// panel has removed the control that used to hold keyboard focus.
+    pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.handle.focus(window, cx);
+    }
+
     pub(crate) fn dispatch(&self, action: &dyn Action, window: &mut Window, cx: &mut App) {
         if self.handle.is_focused(window) || self.handle.contains(&self.handle, window) {
             self.handle.dispatch_action(action, window, cx);

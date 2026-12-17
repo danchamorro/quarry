@@ -11689,3 +11689,38 @@ fn json_match_example_reviews_columns_and_preserves_original_mapping_until_apply
     }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), csv);
 }
+
+#[gpui_kit::test]
+fn json_picker_restores_modal_keyboard_navigation(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.csv");
+    let (win, view, _) = open_json_fixture(cx, &path, "id,name\n007,Ada\n");
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("json-export", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.update_window(win.into(), |_, w, cx| {
+        // The OS may reactivate the application window with focus at the
+        // document root rather than on the (now disabled) triggering button.
+        view.read(cx).focus_handle.clone().focus(w, cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("json-close").visible());
+        w.press("tab", cx);
+        w.render_frame(cx);
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(w, cx));
+    })
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "id,name\n007,Ada\n");
+}

@@ -150,7 +150,7 @@ impl JsonDialog {
             .small()
             .label("Open JSON file…")
             .disabled(disabled)
-            .on_click(cx.listener(|s, _, _, cx| s.load(true, cx)));
+            .on_click(cx.listener(|s, _, w, cx| s.load(true, w, cx)));
         let hint = if self.mapping.field_count() == 0 {
             "Include at least one column in Fields to start matching."
         } else {
@@ -310,7 +310,8 @@ impl JsonDialog {
         let back = Button::new("json-match-back")
             .small()
             .label("Back")
-            .on_click(cx.listener(|s, _, _, cx| {
+            .on_click(cx.listener(|s, _, w, cx| {
+                s.anchor.focus(w, cx);
                 s.review = None;
                 s.notice = None;
                 s.schedule_preview(false, cx);
