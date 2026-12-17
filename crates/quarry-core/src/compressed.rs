@@ -2726,7 +2726,10 @@ fn run_worker(worker: Worker, shared: &SharedState) -> Result<CompressedOpenOutc
     let index = shared.index.read().unwrap().clone();
     let completed = CompletedIndex::from_output(index, stamp, dialect.delimiter, encoding)
         .ok_or(QuarryError::SourceChanged)?;
-    let index = session.adopt_completed_index(completed)?;
+    // The published copy has now passed both decoder EOF and source checks.
+    // Only the adopted index is complete, never the worker's live snapshots.
+    let mut index = session.adopt_completed_index(completed)?;
+    index.set_complete(true);
     Ok(CompressedOpenOutcome::Complete { session, index })
 }
 

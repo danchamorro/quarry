@@ -26,6 +26,8 @@ use quarry_core::{
     validate_regex,
 };
 
+mod convert;
+
 type CliResult<T> = Result<T, Box<dyn Error>>;
 type SearchRun = (
     SearchOutcome,
@@ -58,6 +60,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> CliResult<()> {
         Some("filter") => filter_command(args.collect()),
         Some("export") => export_command(args.collect()),
         Some("edit-save-as") => edit_save_as_command(args.collect()),
+        Some("convert") => convert::run(args.collect()),
         Some("convert-utf8") => save_copy_command(args.collect(), true),
         Some("replace-all-save-as") => replace_all_save_as_command(args.collect()),
         Some("transform-save-as") => transform_save_as_command(args.collect()),
@@ -287,6 +290,7 @@ fn print_help() {
          [--header first-row|none] [--source-file-column] [--source-file-column-name NAME] \
          [--sort-natural] [--delimiter ,] \
          [--encoding auto|utf8|utf16le|utf16be|windows1252|latin1]\n  \
+           quarry convert <FILE> [--to json|ndjson] [--profile PRESET] (--output FILE|- | --check | --preview N) [--help]\n  \
            quarry convert-utf8 <FILE> --output FILE [--edit DATA_ROW COLUMN VALUE]... \
          [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry clear-index-cache [--index-cache-dir DIRECTORY]\n  \
@@ -298,7 +302,7 @@ fn print_help() {
          --memory-budget accepts byte counts or size suffixes (for example 512MB, 512MiB, 1GB).\n\
          Indexing commands (open, viewport, search) accept --no-index-cache and --index-cache-dir DIRECTORY.\n\
          Auto detects Unicode BOMs and otherwise uses UTF-8; no legacy guessing.\n\n\
-         Compressed input: inspect, open, viewport, search, filter, export, suggest-date-format, and convert-utf8 read gzip (.gz) and Zstandard (.zst) files.\n\
+         Compressed input: inspect, open, viewport, search, filter, export, suggest-date-format, convert, and convert-utf8 read gzip (.gz) and Zstandard (.zst) files.\n\
          Quarry decompresses the file once into a private temporary copy and indexes it in the same pass.\n\
          The copy goes in --temp-dir (default: the system temporary folder, or $XDG_CACHE_HOME/quarry/tmp on Linux when /tmp is tmpfs) and is removed when the command ends.\n\
          --max-decompressed-bytes caps the copy (for example 512MB, 1GB, or a byte count).\n\

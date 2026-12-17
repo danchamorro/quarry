@@ -1,0 +1,499 @@
+//! CSV, TSV and compressed delimited text to JSON, using the desktop serializer.
+use super::{
+    CliResult, CompressedArgs, interrupt, open_input, open_input_for_filter, parse_delimiter,
+    parse_encoding, parse_header_mode, parse_threads, value, wait_for_filter,
+};
+use quarry_core::json_export::{
+    Control, Empty, Format, KeyStyle, Kind, Mapping, Missing, Shape, Source, headers_for_session,
+    resolve_column,
+};
+use quarry_core::{CaseSensitivity, Encoding, IndexConfig, OpenOptions};
+use std::collections::HashSet;
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const HELP: &str = r#"Convert a delimited file to UTF-8 JSON
+
+  quarry convert FILE [--to json|ndjson] (--output FILE|- | --check | --preview N)
+  quarry convert FILE --profile PRESET.json --output FILE|-
+
+  quarry convert sales.csv --to ndjson --type price=number --output -
+  quarry convert sales.tsv --to json --pretty --rename City=user.city --nest . --output sales.json
+  quarry convert orders.csv.gz --key id --split tags='|' --type details=json-raw --check --save-profile orders.json
+
+Output
+  --to json|ndjson|jsonl    Default JSON, or JSON Lines for .jsonl and .ndjson destinations
+  --output FILE|-           Create a new file atomically or stream to stdout
+  --check                   Validate all rows and report exact output bytes without writing
+  --preview N               Print a complete sample of 1 to 100 rows, up to 256 KiB
+  --pretty | --indent N     Indent JSON by 2 or 0 to 8 spaces. JSON Lines is compact
+  --shape objects|arrays|map  Default objects with headers, arrays without
+  --key COL                 Index a single JSON object by unique, nonempty text IDs
+
+Mapping
+  --columns COL,COL,...     Select columns in output order. Use headers or one-based #N
+  --rename COL=KEY          Set an output name. Repeat for more columns
+  --keys original|camel|snake  Change key style after renaming
+  --repair-keys             Give blank and duplicate headers deterministic names
+  --nest SEPARATOR          Turn paths such as user.city into objects using .
+  --type COL=TYPE           string (default), auto, integer, number, boolean, null,
+                            json-raw (validated embedded JSON), or list
+  --split COL=SEPARATOR     Emit an array of strings split on a literal separator
+  --auto-types              Infer booleans and numbers per value. Preserve leading zeros
+  --safe-integers           Keep unsafe integers as strings in auto mode, reject in numeric modes
+  --empty string|null|omit  Empty cells, default string
+  --missing null|omit       Missing fields in short rows, default null
+  --null-value TEXT         Repeat for exact null markers such as NULL or N/A
+  --profile FILE            Use a local desktop or CLI preset with matching source headers
+  --save-profile FILE       Save settings to a new file with --check or --preview
+
+Input
+  --header auto|first-row|none  --header-offset N  --delimiter BYTE|tab
+  --encoding auto|utf8|utf16le|utf16be|windows1252|latin1
+  --where EXPR [--ignore-case]   --offset N (rows to skip)  --limit N (after filtering)
+  --threads N   --temp-dir DIR   --max-decompressed-bytes SIZE   --require-checksum
+  --progress                Write progress only to stderr. Ctrl-C cancels
+
+Strings retain their original spelling. Null markers are case-sensitive.
+Pipes can contain a partial stream after an error. Use --check first or a new output file."#;
+
+#[derive(Default)]
+struct Options {
+    path: PathBuf,
+    output: Option<PathBuf>,
+    preview: Option<u64>,
+    check: bool,
+    input: OpenOptions,
+    encoding: Option<Encoding>,
+    compressed: CompressedArgs,
+    where_expr: Option<String>,
+    ignore_case: bool,
+    offset: u64,
+    limit: Option<u64>,
+    threads: Option<usize>,
+    progress: bool,
+    profile: Option<PathBuf>,
+    save_profile: Option<PathBuf>,
+    mapping: Rules,
+}
+
+#[derive(Default)]
+struct Rules {
+    format: Option<Format>,
+    shape: Option<Shape>,
+    indent: Option<u8>,
+    key: Option<String>,
+    columns: Option<Vec<String>>,
+    rename: Vec<(String, String)>,
+    keys: Option<KeyStyle>,
+    repair: bool,
+    nest: Option<String>,
+    kinds: Vec<(String, Kind, Option<String>)>,
+    auto: bool,
+    safe: bool,
+    empty: Option<Empty>,
+    missing: Option<Missing>,
+    nulls: Vec<String>,
+}
+
+fn pair(arg: &str, raw: &str) -> CliResult<(String, String)> {
+    let (key, value) = raw
+        .split_once('=')
+        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+        .ok_or_else(|| format!("{arg} expects COLUMN=VALUE"))?;
+    Ok((key.into(), value.into()))
+}
+
+impl Options {
+    fn parse(args: &[String]) -> CliResult<Self> {
+        let mut options = Self::default();
+        let mut seen = HashSet::new();
+        let mut custom = false;
+        let mut cursor = 0;
+        while cursor < args.len() {
+            let arg = args[cursor].as_str();
+            if arg.starts_with('-')
+                && !matches!(arg, "--type" | "--rename" | "--split" | "--null-value")
+                && !seen.insert(arg)
+            {
+                return Err(format!("{arg} may only be specified once").into());
+            }
+            let mut next = || value(args, &mut cursor, arg);
+            match arg {
+                "--output" => options.output = Some(next()?.into()),
+                "--preview" => options.preview = Some(next()?.parse()?),
+                "--check" => options.check = true,
+                "--profile" => options.profile = Some(next()?.into()),
+                "--save-profile" => options.save_profile = Some(next()?.into()),
+                "--header" => options.input.header_mode = parse_header_mode(next()?)?,
+                "--header-offset" => options.input.header_offset_rows = next()?.parse()?,
+                "--delimiter" => options.input.delimiter = Some(parse_delimiter(next()?)?),
+                "--encoding" => options.encoding = parse_encoding(next()?)?,
+                "--where" => options.where_expr = Some(next()?.into()),
+                "--ignore-case" => options.ignore_case = true,
+                "--offset" => options.offset = next()?.parse()?,
+                "--limit" => options.limit = Some(next()?.parse()?),
+                "--threads" => options.threads = Some(parse_threads(next()?)?),
+                "--progress" => options.progress = true,
+                "--temp-dir" | "--max-decompressed-bytes" | "--require-checksum" => {
+                    options.compressed.parse(args, &mut cursor)?
+                }
+                "--to" => {
+                    let raw = next()?;
+                    options.mapping.format = Some(if raw == "jsonl" {
+                        Format::Ndjson
+                    } else {
+                        raw.parse()?
+                    });
+                }
+                _ if arg.starts_with('-') => {
+                    custom = true;
+                    let rules = &mut options.mapping;
+                    match arg {
+                        "--pretty" => rules.indent = Some(2),
+                        "--indent" => rules.indent = Some(next()?.parse()?),
+                        "--shape" => rules.shape = Some(next()?.parse()?),
+                        "--key" => rules.key = Some(next()?.into()),
+                        "--columns" => {
+                            rules.columns = Some(next()?.split(',').map(str::to_owned).collect())
+                        }
+                        "--rename" => rules.rename.push(pair(arg, next()?)?),
+                        "--keys" => rules.keys = Some(next()?.parse()?),
+                        "--repair-keys" => rules.repair = true,
+                        "--nest" => rules.nest = Some(next()?.into()),
+                        "--type" => {
+                            let (col, kind) = pair(arg, next()?)?;
+                            rules.kinds.push((col, kind.parse()?, None));
+                        }
+                        "--split" => {
+                            let (col, separator) = pair(arg, next()?)?;
+                            rules.kinds.push((col, Kind::List, Some(separator)));
+                        }
+                        "--auto-types" => rules.auto = true,
+                        "--safe-integers" => rules.safe = true,
+                        "--empty" => rules.empty = Some(next()?.parse()?),
+                        "--missing" => rules.missing = Some(next()?.parse()?),
+                        "--null-value" => rules.nulls.push(next()?.into()),
+                        _ => {
+                            return Err(format!(
+                                "unknown convert option {arg:?}. Run quarry convert --help"
+                            )
+                            .into());
+                        }
+                    }
+                }
+                _ if options.path.as_os_str().is_empty() => options.path = arg.into(),
+                _ => return Err(format!("unexpected argument {arg:?}").into()),
+            }
+            cursor += 1;
+        }
+        if options.path.as_os_str().is_empty() {
+            return Err("convert requires an input file".into());
+        }
+        if usize::from(options.check)
+            + usize::from(options.preview.is_some())
+            + usize::from(options.output.is_some())
+            != 1
+        {
+            return Err(
+                "choose exactly one of --output FILE, --output -, --check or --preview N".into(),
+            );
+        }
+        if matches!(options.preview, Some(0 | 101..)) {
+            return Err("--preview needs 1 to 100 rows".into());
+        }
+        if options.profile.is_some() && custom {
+            return Err(
+                "a preset supplies all mapping rules. Only --to can override the output format"
+                    .into(),
+            );
+        }
+        if options.save_profile.is_some() && options.output.is_some() {
+            return Err("use --save-profile with --preview or --check".into());
+        }
+        if options.ignore_case && options.where_expr.is_none() {
+            return Err("--ignore-case requires --where".into());
+        }
+        if seen.contains("--pretty") && seen.contains("--indent") {
+            return Err("choose --pretty or --indent".into());
+        }
+        if options.mapping.key.is_some() && options.mapping.shape.is_some_and(|s| s != Shape::Map) {
+            return Err("--key requires --shape map".into());
+        }
+        Ok(options)
+    }
+
+    fn mapping(&self, headers: &[Option<String>]) -> CliResult<Mapping> {
+        let rules = &self.mapping;
+        let resolve = |col: &str| resolve_column(headers, col);
+        let mut mapping = if let Some(path) = &self.profile {
+            Mapping::load_profile(path, headers)?
+        } else {
+            let columns: Vec<usize> = if let Some(names) = &rules.columns {
+                names
+                    .iter()
+                    .map(|col| resolve(col))
+                    .collect::<Result<_, _>>()?
+            } else {
+                (0..headers.len()).collect()
+            };
+            let mut m = Mapping::new(headers, columns);
+            if let Some(shape) = rules.shape {
+                m.shape = shape;
+            }
+            if let Some(key) = &rules.key {
+                m.shape = Shape::Map;
+                m.key_column = Some(resolve(key)?);
+            }
+            if m.shape == Shape::Map && m.key_column.is_none() {
+                return Err("provide --key COL for a keyed map".into());
+            }
+            if m.shape == Shape::Arrays
+                && (rules.keys.is_some()
+                    || rules.nest.is_some()
+                    || rules.repair
+                    || !rules.rename.is_empty())
+            {
+                return Err(
+                    "array rows have no keys. Choose --shape objects for key mapping".into(),
+                );
+            }
+            m.nest = rules.nest.clone();
+            m.safe_integers = rules.safe;
+            if let Some(style) = rules.keys {
+                m.key_style = style;
+            }
+            if let Some(empty) = rules.empty {
+                m.empty = empty;
+            }
+            if let Some(missing) = rules.missing {
+                m.missing = missing;
+            }
+            m.null_values = rules.nulls.clone();
+            if rules.auto {
+                for field in &mut m.fields {
+                    field.kind = Kind::Auto;
+                }
+            }
+            let mut positions = vec![None; headers.len()];
+            for (i, field) in m.fields.iter().enumerate() {
+                positions[field.column] = Some(i);
+            }
+            let index = |col: &str| -> Result<usize, String> {
+                positions[resolve(col)?]
+                    .ok_or_else(|| format!("Column {col:?} is absent from --columns"))
+            };
+            let mut used = HashSet::new();
+            for (col, key) in &rules.rename {
+                let i = index(col)?;
+                if !used.insert(i) {
+                    return Err(format!("duplicate rename for column {col:?}").into());
+                }
+                m.fields[i].key = key.clone();
+            }
+            if rules.repair {
+                m.repair_keys();
+            }
+            used.clear();
+            for (col, kind, separator) in &rules.kinds {
+                let i = index(col)?;
+                if !used.insert(i) {
+                    return Err(format!("multiple types for column {col:?}").into());
+                }
+                m.fields[i].kind = *kind;
+                if let Some(sep) = separator {
+                    m.fields[i].separator = sep.clone();
+                }
+            }
+            if self
+                .output
+                .as_deref()
+                .and_then(Path::extension)
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "jsonl" | "ndjson"))
+            {
+                m.format = Format::Ndjson;
+            }
+            if let Some(indent) = rules.indent {
+                m.indent = indent;
+            }
+            m
+        };
+        if let Some(format) = rules.format {
+            mapping.format = format;
+            if format == Format::Ndjson && self.profile.is_some() {
+                mapping.indent = 0;
+            }
+        }
+        mapping.validate(headers.len())?;
+        Ok(mapping)
+    }
+}
+
+fn open(options: &Options) -> CliResult<(Source, Vec<Option<String>>, super::CleanupReport)> {
+    let (input, query) = if let Some(expr) = options.where_expr.as_deref() {
+        let case = if options.ignore_case {
+            CaseSensitivity::Insensitive
+        } else {
+            CaseSensitivity::Sensitive
+        };
+        let (input, query) = open_input_for_filter(
+            &options.path,
+            options.input,
+            options.encoding,
+            &options.compressed,
+            None,
+            Some(expr),
+            case,
+        )?;
+        (input, Some(query))
+    } else {
+        (
+            open_input(
+                &options.path,
+                options.input,
+                options.encoding,
+                &options.compressed,
+            )?,
+            None,
+        )
+    };
+    let session = Arc::new(input.session);
+    let index = if let Some(index) = input.index {
+        index
+    } else {
+        let job = session.start_indexing_with_threads(IndexConfig::default(), options.threads)?;
+        let mut last = Instant::now();
+        loop {
+            let progress = job.progress();
+            if progress.done {
+                break;
+            }
+            if interrupt::requested() {
+                job.cancel();
+            }
+            if options.progress && last.elapsed() >= Duration::from_secs(1) {
+                eprintln!(
+                    "Indexing {} of {} bytes",
+                    progress.bytes_scanned, progress.file_size
+                );
+                last = Instant::now();
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        let index = job.wait()?;
+        if interrupt::requested() {
+            return Err("JSON conversion interrupted during indexing".into());
+        }
+        index
+    };
+    let width = index.maximum_width();
+    let headers = headers_for_session(&session, width)?;
+    let mut source = Source::new(session.clone(), Arc::new(index), width)?
+        .with_scratch(options.compressed.temp_dir.clone())
+        .with_threads(options.threads);
+    if let Some(query) = query {
+        let job =
+            session.start_filter_with_edits_and_threads(query, Arc::default(), options.threads)?;
+        let (filter, _, _) = wait_for_filter(job, None, Duration::from_millis(2))?;
+        source = source.filtered(Arc::new(filter))?;
+    }
+    let available = source.row_count().saturating_sub(options.offset);
+    let count = options.limit.unwrap_or(available).min(available);
+    Ok((
+        source.range(options.offset, count)?,
+        headers,
+        input._cleanup,
+    ))
+}
+
+/// Bridge the CLI's async-signal-safe flag to the core's cancellable reader and
+/// worker queue. The scoped receiver wakes immediately when the operation ends.
+fn monitored<T>(
+    total: u64,
+    progress: bool,
+    f: impl FnOnce(&Control) -> CliResult<T>,
+) -> CliResult<T> {
+    let control = Control::default();
+    let (send, recv) = mpsc::channel::<()>();
+    thread::scope(|scope| {
+        let monitor = control.clone();
+        scope.spawn(move || {
+            let mut last = Instant::now();
+            while let Err(mpsc::RecvTimeoutError::Timeout) =
+                recv.recv_timeout(Duration::from_millis(20))
+            {
+                if interrupt::requested() {
+                    monitor.cancel();
+                    break;
+                }
+                if progress && last.elapsed() >= Duration::from_secs(1) {
+                    let p = monitor.progress();
+                    eprintln!("Converting {} of {total} rows, {} bytes", p.rows, p.bytes);
+                    last = Instant::now();
+                }
+            }
+        });
+        // Own the sender inside the closure, including during unwinding.
+        let _done = send;
+        if interrupt::requested() {
+            control.cancel();
+        }
+        f(&control)
+    })
+}
+
+pub(super) fn run(args: Vec<String>) -> CliResult<()> {
+    if args.is_empty()
+        || matches!(
+            args.first().map(String::as_str),
+            Some("--help" | "-h" | "help")
+        )
+    {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let options = Options::parse(&args)?;
+    interrupt::install();
+    let (source, headers, _cleanup) = open(&options)?;
+    let mapping = options.mapping(&headers)?;
+    monitored(source.row_count(), options.progress, |control| {
+        let report = if let Some(rows) = options.preview {
+            let text = source.preview(&mapping, rows, control)?;
+            io::stdout().lock().write_all(text.as_bytes())?;
+            None
+        } else if let Some(path) = options.output.as_deref() {
+            if path == Path::new("-") {
+                let writer = BufWriter::with_capacity(128 * 1024, io::stdout().lock());
+                let report = source.write_to(&mapping, writer, control)?;
+                if options.progress {
+                    eprintln!("Wrote {} rows, {} bytes", report.rows, report.bytes);
+                }
+                None
+            } else {
+                Some(source.export(&mapping, path, None, control)?)
+            }
+        } else {
+            Some(source.check(&mapping, control)?)
+        };
+        if let Some(path) = options.save_profile.as_deref() {
+            mapping.save_profile(path, &headers)?;
+        }
+        if let Some(report) = report {
+            if options.check {
+                println!(
+                    "Valid {} · {} rows · {} bytes",
+                    mapping.format.as_str(),
+                    report.rows,
+                    report.bytes
+                );
+            } else {
+                eprintln!("Wrote {} rows, {} bytes", report.rows, report.bytes);
+            }
+        }
+        Ok(())
+    })
+}

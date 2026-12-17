@@ -1,0 +1,436 @@
+use super::keys::Keys;
+use super::parallel::Queue;
+use super::writer::Encoder;
+use super::{MAX_PREVIEW_BYTES, MAX_PREVIEW_ROWS, Mapping, Shape};
+use crate::destination::{Directory, PreparedDestination};
+use crate::export::ExportTarget;
+use crate::{
+    FilterEdits, FilterExportOutcome, FilterIndex, Session, SourceGuard, StructuralIndex,
+    VisitRowsError, pool::resolve_worker_count, storage::output_parent,
+};
+use std::borrow::Cow;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+pub(super) const CANCELLED: &str = "JSON conversion cancelled.";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub rows: u64,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Default)]
+pub struct Control {
+    pub(super) cancel: Arc<AtomicBool>,
+    rows: Arc<AtomicU64>,
+    bytes: Arc<AtomicU64>,
+}
+
+impl Control {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+    pub fn progress(&self) -> Report {
+        Report {
+            rows: self.rows.load(Ordering::Relaxed),
+            bytes: self.bytes.load(Ordering::Relaxed),
+        }
+    }
+    pub(super) fn check(&self) -> Result<(), String> {
+        if self.is_cancelled() {
+            Err(CANCELLED.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// A fixed scope in a complete indexed document. start and count refer to
+/// view rows, while pending edits are always keyed by physical source row.
+#[derive(Clone)]
+pub struct Source {
+    session: Arc<Session>,
+    index: Arc<StructuralIndex>,
+    filter: Option<Arc<FilterIndex>>,
+    width: usize,
+    start: u64,
+    count: u64,
+    edits: FilterEdits,
+    original: Option<(PathBuf, SourceGuard)>,
+    threads: Option<usize>,
+    scratch: Option<PathBuf>,
+}
+
+impl Source {
+    pub fn new(
+        session: Arc<Session>,
+        index: Arc<StructuralIndex>,
+        width: usize,
+    ) -> Result<Self, String> {
+        if !index.is_complete() {
+            return Err("Finish indexing before converting to JSON.".into());
+        }
+        if width < index.maximum_width() || width > crate::MAX_TRANSFORMATION_COLUMNS {
+            return Err("Input width is outside the JSON export limits.".into());
+        }
+        let count = index
+            .indexed_rows()
+            .saturating_sub(session.data_start_row());
+        Ok(Self {
+            session,
+            index,
+            filter: None,
+            width,
+            start: 0,
+            count,
+            edits: Arc::default(),
+            original: None,
+            threads: None,
+            scratch: None,
+        })
+    }
+
+    pub fn with_edits(mut self, edits: FilterEdits) -> Self {
+        self.edits = edits;
+        self
+    }
+    pub fn with_original(mut self, original: Option<(PathBuf, SourceGuard)>) -> Self {
+        self.original = original;
+        self
+    }
+    pub fn with_threads(mut self, threads: Option<usize>) -> Self {
+        self.threads = threads;
+        self
+    }
+    pub fn with_scratch(mut self, scratch: Option<PathBuf>) -> Self {
+        self.scratch = scratch;
+        self
+    }
+    pub fn filtered(mut self, filter: Arc<FilterIndex>) -> Result<Self, String> {
+        if !filter.is_complete() {
+            return Err("Wait for filtering to finish.".into());
+        }
+        self.start = 0;
+        self.count = filter.matches_found();
+        self.filter = Some(filter);
+        Ok(self)
+    }
+    pub fn range(mut self, start: u64, count: u64) -> Result<Self, String> {
+        if start > self.count || count > self.count - start {
+            return Err("The selected rows are outside the current view.".into());
+        }
+        self.start += start;
+        self.count = count;
+        Ok(self)
+    }
+
+    pub fn row_count(&self) -> u64 {
+        self.count
+    }
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    fn verify(&self) -> Result<(), String> {
+        self.session
+            .ensure_source_unchanged()
+            .map_err(|e| e.to_string())?;
+        self.session
+            .ensure_compressed_source_unchanged()
+            .map_err(|e| e.to_string())?;
+        if let Some((path, guard)) = &self.original
+            && !guard.matches_path(path).map_err(|e| e.to_string())?
+        {
+            return Err("Original file changed. Reopen it before exporting.".into());
+        }
+        Ok(())
+    }
+
+    fn visit(
+        &self,
+        control: &Control,
+        mut row: impl FnMut(u64, &[Cow<'_, [u8]>]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.verify()?;
+        let visited = if let Some(filter) = &self.filter {
+            self.session.visit_filtered_rows_cancellable(
+                filter,
+                self.start,
+                self.count,
+                &control.cancel,
+                |_, physical, fields| row(physical, fields),
+            )
+        } else {
+            self.session.visit_rows_cancellable(
+                &self.index,
+                self.session.data_start_row() + self.start,
+                self.count,
+                &control.cancel,
+                row,
+            )
+        }
+        .map_err(|error| match error {
+            VisitRowsError::Cancelled => CANCELLED.into(),
+            VisitRowsError::Core(error) => error.to_string(),
+            VisitRowsError::Visitor(error) => error,
+        })?;
+        if visited != self.count {
+            return Err(format!(
+                "Expected {} rows but read {visited}. Reopen the source and retry.",
+                self.count
+            ));
+        }
+        self.verify()
+    }
+
+    /// Preview only complete records. The result is valid output, never truncated in a string.
+    pub fn preview(
+        &self,
+        mapping: &Mapping,
+        rows: u64,
+        control: &Control,
+    ) -> Result<String, String> {
+        if !(1..=MAX_PREVIEW_ROWS).contains(&rows) {
+            return Err(format!("Preview between 1 and {MAX_PREVIEW_ROWS} rows."));
+        }
+        let mut sample = self.clone();
+        sample.count = sample.count.min(rows);
+        sample.threads = Some(1);
+        let mut out = String::new();
+        sample.run(mapping, control, |part| {
+            if out.len() + part.len() > MAX_PREVIEW_BYTES {
+                return Err(
+                    "Preview exceeds 256 KiB. Try fewer rows or check the file without a preview."
+                        .into(),
+                );
+            }
+            out.push_str(part);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// Full dry run, including exact byte count, type checks and ID uniqueness.
+    pub fn check(&self, mapping: &Mapping, control: &Control) -> Result<Report, String> {
+        self.run(mapping, control, |_| Ok(()))
+    }
+
+    /// Stream to a pipe. No human-readable diagnostics go to this writer.
+    /// A keyed map is checked before writing so duplicate IDs cannot escape.
+    pub fn write_to(
+        &self,
+        mapping: &Mapping,
+        mut writer: impl Write,
+        control: &Control,
+    ) -> Result<Report, String> {
+        if mapping.shape == Shape::Map {
+            self.check(mapping, control)?;
+        }
+        let report = self.run(mapping, control, |part| {
+            writer.write_all(part.as_bytes()).map_err(|e| e.to_string())
+        })?;
+        writer.flush().map_err(|e| e.to_string())?;
+        Ok(report)
+    }
+
+    /// Write through Quarry's no-clobber staging, source checks and atomic publication.
+    /// A size from a dry run is optional. Disk and write errors still prevent publication.
+    pub fn export(
+        &self,
+        mapping: &Mapping,
+        path: &Path,
+        checked_bytes: Option<u64>,
+        control: &Control,
+    ) -> Result<Report, String> {
+        self.stage(mapping, path, checked_bytes, control)?.publish()
+    }
+
+    /// Retain private staged bytes until the desktop rechecks document identity
+    /// and the current revision on its UI thread. Dropping this aborts the write.
+    pub fn stage(
+        &self,
+        mapping: &Mapping,
+        path: &Path,
+        checked_bytes: Option<u64>,
+        control: &Control,
+    ) -> Result<Staged, String> {
+        control.check()?;
+        self.verify()?;
+        let prepared = PreparedDestination::new(path.to_owned()).map_err(|e| e.to_string())?;
+        let mut guards = vec![(
+            self.session.path().to_owned(),
+            self.session.source_stamp.clone(),
+        )];
+        let mut private = self.session.is_compressed();
+        if let Some((original, guard)) = &self.original
+            && original != self.session.path()
+        {
+            private = true;
+            guards.push((original.clone(), guard.stamp.clone()));
+        }
+        if private {
+            let directory =
+                Directory::open(output_parent(self.session.path())).map_err(|e| e.to_string())?;
+            prepared
+                .ensure_outside_directory(&directory)
+                .map_err(|e| e.to_string())?;
+        }
+        if let Some(bytes) = checked_bytes {
+            prepared
+                .storage_directory()
+                .storage_space()
+                .and_then(|space| space.require(bytes))
+                .map_err(|e| e.to_string())?;
+        }
+        let mut target =
+            ExportTarget::new_combined_at(guards, prepared).map_err(|e| e.to_string())?;
+        if let Some(compressed) = self.session.compressed_source_guard() {
+            target.guard_compressed_source(compressed);
+        }
+        let report = self.run(mapping, control, |part| {
+            target
+                .write_raw_all(part.as_bytes())
+                .map_err(|e| e.to_string())
+        })?;
+        control.check()?;
+        if checked_bytes.is_some_and(|n| n != report.bytes) {
+            return Err("Output size changed. Check the current mapping and try again.".into());
+        }
+        Ok(Staged {
+            target,
+            report,
+            control: control.clone(),
+        })
+    }
+
+    /// Buffer a bounded result for the clipboard. A failed or cancelled
+    /// conversion never touches the platform clipboard.
+    pub fn clipboard(
+        &self,
+        mapping: &Mapping,
+        limit: usize,
+        control: &Control,
+    ) -> Result<String, String> {
+        let mut text = String::new();
+        self.run(mapping, control, |part| {
+            if text.len().saturating_add(part.len()) > limit {
+                return Err(
+                    "JSON exceeds the clipboard limit. Export it to a file instead.".into(),
+                );
+            }
+            text.push_str(part);
+            Ok(())
+        })?;
+        Ok(text)
+    }
+
+    fn run(
+        &self,
+        mapping: &Mapping,
+        control: &Control,
+        mut write: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Report, String> {
+        control.check()?;
+        let encoder = Arc::new(Encoder::compile(mapping, self.width)?);
+        let workers = resolve_worker_count(self.threads).map_err(|e| e.to_string())?;
+        let mut keys = (mapping.shape == Shape::Map).then(|| Keys::new(self.scratch.clone()));
+        let mut queue = (keys.is_none() && workers > 1 && self.count >= 4096)
+            .then(|| Queue::new(encoder.clone(), control, workers))
+            .transpose()?;
+        let mut report = Report::default();
+        let mut emit = |part: &str, rows: u64| -> Result<(), String> {
+            control.check()?;
+            write(part)?;
+            report.bytes = report
+                .bytes
+                .checked_add(part.len() as u64)
+                .ok_or("JSON output is too large.")?;
+            report.rows += rows;
+            control.rows.store(report.rows, Ordering::Relaxed);
+            control.bytes.store(report.bytes, Ordering::Relaxed);
+            Ok(())
+        };
+        self.verify()?;
+        emit(encoder.start(), 0)?;
+        let mut ordinal = 0u64;
+        let mut line = String::new();
+        self.visit(control, |physical, fields| {
+            let row = physical.saturating_sub(self.session.data_start_row()) + 1;
+            let get_column = |column: usize| {
+                if !self.edits.is_empty()
+                    && let Some(edit) = self.edits.get(&(physical, column))
+                {
+                    return Some(edit.as_slice());
+                }
+                fields.get(column).map(|v| v.as_ref())
+            };
+            let get = |i: usize| get_column(encoder.mapping.fields[i].column);
+            if let Some(queue) = &mut queue {
+                queue.push(ordinal, row, get, &mut emit)?;
+            } else {
+                let id = if let Some(keys) = &mut keys {
+                    let column = mapping.key_column.expect("validated ID column");
+                    let id = get_column(column)
+                        .and_then(|v| std::str::from_utf8(v).ok())
+                        .ok_or_else(|| {
+                            format!("Data row {row}, column {} needs a UTF-8 ID.", column + 1)
+                        })?;
+                    if mapping.null_values.iter().any(|v| v == id) {
+                        return Err(format!(
+                            "Data row {row}, column {} has a null ID.",
+                            column + 1
+                        ));
+                    }
+                    keys.add(id, row, control)?;
+                    Some(id)
+                } else {
+                    None
+                };
+                line.clear();
+                encoder.row(&mut line, ordinal, row, id, get)?;
+                emit(&line, 1)?;
+            }
+            ordinal += 1;
+            Ok(())
+        })?;
+        if let Some(queue) = &mut queue {
+            queue.finish(&mut emit)?;
+        }
+        if let Some(keys) = keys {
+            keys.finish(control)?;
+        }
+        self.verify()?;
+        emit(encoder.end(ordinal), 0)?;
+        Ok(report)
+    }
+}
+
+pub struct Staged {
+    target: ExportTarget,
+    report: Report,
+    control: Control,
+}
+
+impl Staged {
+    pub fn publish(self) -> Result<Report, String> {
+        let Self {
+            target,
+            report,
+            control,
+        } = self;
+        control.check()?;
+        match target
+            .publish(report.rows, report.bytes, &control.cancel)
+            .map_err(|e| e.to_string())?
+        {
+            FilterExportOutcome::Complete(_) => Ok(report),
+            FilterExportOutcome::Cancelled => Err(CANCELLED.into()),
+        }
+    }
+}

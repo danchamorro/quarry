@@ -762,3 +762,130 @@ fn zstd_open_inspect_filter_export_and_require_checksum() {
     assert!(full_err.contains("checksum"), "{full_err}");
     assert!(fixture.leftovers().is_empty());
 }
+
+#[test]
+fn convert_gzip_and_zstd_share_presets_and_keep_stdout_pipe_clean() {
+    let f = Fixture::new();
+    let gz = text(&write_source(&f));
+    let zst = text(&f.path("same.csv.zst"));
+    std::fs::write(&zst, zstd_bytes(CSV, true)).unwrap();
+    let preset = text(&f.path("my-export.json"));
+    let options = [
+        "--header",
+        "first-row",
+        "--to",
+        "ndjson",
+        "--rename",
+        "value=order.value",
+        "--nest",
+        ".",
+        "--type",
+        "value=integer",
+        "--columns",
+        "value,name",
+    ];
+    let sample = f.run(
+        &[
+            &["convert", &gz][..],
+            &options,
+            &["--preview", "1", "--save-profile", &preset],
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        success(&sample),
+        "{\"order\":{\"value\":1},\"name\":\"alpha\"}\n"
+    );
+    let mut result = vec![];
+    for input in [&gz, &zst] {
+        let args = [
+            "convert",
+            input,
+            "--profile",
+            &preset,
+            "--header",
+            "first-row",
+            "--where",
+            "value >= 2",
+            "--offset",
+            "1",
+            "--limit",
+            "1",
+        ];
+        let pipe = f.run(&[&args[..], &["--output", "-", "--progress"]].concat());
+        assert_eq!(
+            success(&pipe),
+            "{\"order\":{\"value\":3},\"name\":\"gamma\"}\n"
+        );
+        let dry = success(&f.run(&[&args[..], &["--check"]].concat()));
+        assert!(dry.contains(&format!("1 rows · {} bytes", pipe.stdout.len())));
+        result.push(pipe.stdout);
+    }
+    assert_eq!(result[0], result[1]);
+    let destination = text(&f.path("converted.jsonl"));
+    let file = f.run(&[
+        "convert",
+        &gz,
+        "--profile",
+        &preset,
+        "--output",
+        &destination,
+    ]);
+    assert!(success(&file).is_empty());
+    let bytes = std::fs::read(&destination).unwrap();
+    assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 4);
+    failure(&f.run(&["convert", &gz, "--output", &destination]));
+    assert_eq!(std::fs::read(&destination).unwrap(), bytes);
+}
+
+#[test]
+fn convert_headerless_tsv_encoding_and_conflicting_rules() {
+    let f = Fixture::new();
+    let input = text(&f.path("names.tsv"));
+    std::fs::write(
+        &input,
+        b"preamble\n007\tcaf\xe9\tred|blue\n008\tNA\tgreen\n",
+    )
+    .unwrap();
+    let sample = f.run(&[
+        "convert",
+        &input,
+        "--delimiter",
+        "tab",
+        "--header",
+        "none",
+        "--header-offset",
+        "1",
+        "--encoding",
+        "windows1252",
+        "--split",
+        "#3=|",
+        "--auto-types",
+        "--null-value",
+        "NA",
+        "--output",
+        "-",
+    ]);
+    assert_eq!(
+        success(&sample),
+        "[[\"007\",\"café\",[\"red\",\"blue\"]],[\"008\",null,[\"green\"]]]\n"
+    );
+    let gz = text(&write_source(&f));
+    for extra in [
+        &["--key", "name", "--to", "ndjson"][..],
+        &["--shape", "map"],
+        &["--preview", "1"],
+        &["--type", "name=integer", "--type", "#1=string"],
+        &["--repair-keys", "--shape", "arrays"],
+        &["--type", "name=json-raw"],
+        &["--columns", "name,name"],
+        &["--rename", "value=name"],
+        &["--to", "ndjson", "--pretty"],
+        &["--key", "name", "--shape", "arrays"],
+    ] {
+        let path = text(&f.path("not-created.json"));
+        let failed = f.run(&[&["convert", &gz, "--output", &path][..], extra].concat());
+        assert!(!failure(&failed).is_empty());
+        assert!(!Path::new(&path).exists());
+    }
+}
