@@ -18,6 +18,10 @@ GitHub pull requests.
 - When a CSV supplier moves columns, review the new positions before matching a preset by name. Extra columns stay excluded. The same option is available in scripts with `--match-headers`.
 - `quarry convert` uses the same rules and presets in terminal workflows. Read plain or compressed files or standard input, write to a new file, or pipe records to another command.
 
+### Fixed
+
+- Fast indexing could report completion before the last columns were available. Quarry now applies the full column count before reporting that a file is ready for export.
+
 ## [2026-12-08]
 
 ### Changed
