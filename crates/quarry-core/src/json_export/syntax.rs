@@ -371,7 +371,7 @@ impl<'a> Cursor<'a> {
         if self.output_limit == super::MAX_PREVIEW_BYTES {
             super::stream::PREVIEW_LIMIT.into()
         } else {
-            "Data row exceeds 64 MiB after JSON encoding.".into()
+            "value exceeds 64 MiB after JSON encoding.".into()
         }
     }
 }

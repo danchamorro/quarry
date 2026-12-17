@@ -1,4 +1,5 @@
 //! A producer or consumer can stall with its end of a pipe still open.
+//! A paused terminal can block a large stdout write the same way.
 //! Keep Ctrl-C responsive without changing shared descriptor flags in the
 //! calling shell. Always go through the normal error path for scratch cleanup.
 
@@ -20,6 +21,7 @@ mod unix {
     use super::*;
     use crate::interrupt;
     use std::fs::File;
+    use std::io::IsTerminal;
     use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::fs::FileTypeExt;
     use std::sync::mpsc;
@@ -109,7 +111,7 @@ mod unix {
     pub(crate) fn output() -> io::Result<Box<dyn Write>> {
         let mut file: File = io::stdout().as_fd().try_clone_to_owned()?.into();
         let kind = file.metadata()?.file_type();
-        if !kind.is_fifo() && !kind.is_socket() {
+        if !kind.is_fifo() && !kind.is_socket() && !file.is_terminal() {
             return Ok(Box::new(file));
         }
         let (send, requests) = mpsc::channel::<Vec<u8>>();

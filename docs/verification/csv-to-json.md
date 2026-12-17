@@ -287,4 +287,38 @@ Inspect the live macOS accessibility tree and the Linux AT-SPI tree in the test 
 - Switch to **Keyed by ID** with `paid` as the key. Verify that repeated IDs are rejected. Set `order_id` as the key and check that there are six unique keys. Try the array shape and confirm that each row has eight values in the chosen order.
 - On a large, disposable input, confirm that the desktop starts with **JSON Lines** for at least 256 MiB and more than 100 rows. Before running a full check, put a marker on the clipboard and try **Copy JSONL** on a result over 64 MiB. The marker must survive. Use **Check all** to record the exact size and confirm that the copy action is now disabled. Start writing to a fresh name, capture progress and click **Cancel job** while it is running. Verify there is no destination or leftover partial file. Repeat to completion, compare the actual size, and compare bytes against `quarry convert` with the same settings.
 
+## Interrupt a stalled terminal
+
+Use a disposable pseudo-terminal so the check cannot pause your shell. Leave its output unread, interrupt the conversion once and confirm that Quarry exits with an error and removes its private copy of the compressed data.
+
+```sh
+python3 - <<'PY'
+import gzip, os, pty, select, signal, subprocess, tempfile, time
+from pathlib import Path
+with tempfile.TemporaryDirectory() as work:
+    source = Path(work) / "data.csv.gz"
+    scratch = Path(work) / "scratch"
+    scratch.mkdir()
+    source.write_bytes(gzip.compress(b"id,name\n" + b"00012,someone\n" * 160_000))
+    master, slave = pty.openpty()
+    with os.fdopen(master, "rb") as reader, os.fdopen(slave, "wb") as terminal:
+        p = subprocess.Popen(["quarry", "convert", source, "--header", "first-row",
+                              "--temp-dir", scratch, "--output", "-"],
+                             stdout=terminal, stderr=subprocess.PIPE)
+        try:
+            assert select.select([reader], [], [], 15)[0]
+            time.sleep(0.3)
+            assert p.poll() is None and any(scratch.iterdir())
+            p.send_signal(signal.SIGINT)
+            _, error = p.communicate(timeout=5)
+            assert p.returncode and (b"interrupt" in error or b"cancelled" in error), error
+            assert not any(scratch.iterdir())
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+    print("Stopped on the first interrupt and removed the working copy")
+PY
+```
+
 After every run, close only your own synthetic tabs and remove only your disposable fixtures. For runs using the verification helper, use its `cleanup --run-dir` command after success or failure.

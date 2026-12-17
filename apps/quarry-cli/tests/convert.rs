@@ -871,6 +871,56 @@ fn copied_desktop_commands_reproduce_export_bytes_for_files_and_filtered_selecti
 
 #[cfg(unix)]
 #[test]
+fn convert_slow_reader_receives_every_parallel_batch_in_order() {
+    use std::io::Read;
+    use std::process::Stdio;
+    let f = Fixture::new();
+    let path = f.path("rows.csv");
+    let mut csv = b"id,note\n".to_vec();
+    let note = "record-".repeat(48);
+    for id in 0..8_003 {
+        writeln!(csv, "{id},{note}").unwrap();
+    }
+    std::fs::write(&path, csv).unwrap();
+    for format in ["json", "ndjson"] {
+        let file = f.path(&format!("reference.{format}"));
+        let source = text(&path);
+        let common = ["convert", &source, "--header", "first-row", "--to", format];
+        success(&f.run(&[&common[..], &["--threads", "1", "--output", &text(&file)]].concat()));
+        let expected = std::fs::read(file).unwrap();
+        assert!(expected.len() > 2 * 1024 * 1024);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
+            .args(common)
+            .args(["--threads", "4", "--output", "-", "--temp-dir"])
+            .arg(f.scratch())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Drain in irregularly sized reads with backpressure across several
+        // worker buffer handoffs, including a final partial buffer.
+        let mut pipe = child.stdout.take().unwrap();
+        let mut chunk = [0; 16_381];
+        let mut actual = Vec::new();
+        loop {
+            let n = pipe.read(&mut chunk).unwrap();
+            if n == 0 {
+                break;
+            }
+            actual.extend_from_slice(&chunk[..n]);
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        assert!(child.wait().unwrap().success());
+        assert_eq!(actual.len(), expected.len(), "{format}");
+        assert!(
+            actual == expected,
+            "piped {format} differed from a sequential file"
+        );
+        assert!(f.leftovers().is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn convert_observes_the_final_write_error_when_the_reader_is_already_gone() {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
