@@ -11423,3 +11423,181 @@ fn json_export_uses_live_options_and_releases_document_on_close(cx: &mut TestApp
     assert!(!selection.contains("private") && !selection.contains("qty"));
     assert_eq!(std::fs::read_to_string(path).unwrap(), csv);
 }
+
+fn open_json_fixture(
+    cx: &mut TestAppContext,
+    path: &std::path::Path,
+    rows: &str,
+) -> (
+    WindowHandle<Root>,
+    Entity<QuarryWindow>,
+    Entity<WorkbenchController>,
+) {
+    std::fs::write(path, rows).unwrap();
+    let controller = init_test_app(cx);
+    let (win, view) = open_test_window(cx, &controller);
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(
+                vec![path.to_owned()],
+                OpenOptions {
+                    header_mode: HeaderMode::FirstRow,
+                    ..Default::default()
+                },
+                None,
+                window,
+                cx,
+            )
+        });
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| s.index_done)
+    });
+    cx.update_window(win.into(), |_, window, cx| {
+        window.dispatch_action(Box::new(super::ExportJson), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    (win, view, controller)
+}
+
+#[gpui_kit::test]
+fn json_review_suggestions_apply_only_accepted_types_and_match_clipboard(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("typed.csv");
+    let (win, view, controller) =
+        open_json_fixture(cx, &path, "id,qty,paid\n250,2,true\n251,4,false\n");
+    for apply in [false, true] {
+        cx.update_window(win.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("json-suggest", cx);
+        })
+        .unwrap();
+        wait_for_ui(cx, win, &controller, &view, |_, w, _| {
+            w.try_find("json-apply-types").is_some()
+        });
+        cx.update_window(win.into(), |_, window, cx| {
+            assert!(window.try_find(("json-suggestion", 0usize)).is_none());
+            assert!(window.try_find("json-export").is_none());
+            assert!(window.try_find(("json-suggestion", 1usize)).is_some());
+            window.click(("json-suggestion", 2usize), cx);
+            window.render_frame(cx);
+            window.click(
+                if apply {
+                    "json-apply-types"
+                } else {
+                    "json-suggest-back"
+                },
+                cx,
+            );
+            window.render_frame(cx);
+            if apply {
+                window.click(("json-down", 0usize), cx);
+                window.render_frame(cx);
+            }
+            cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+            window.click("json-copy", cx);
+        })
+        .unwrap();
+        wait_for_ui(cx, win, &controller, &view, |_, _, cx| {
+            !controller.read(cx).json().busy()
+                && cx.read_from_clipboard().and_then(|i| i.text()).as_deref() != Some("before")
+        });
+        let output = cx.read_from_clipboard().and_then(|i| i.text()).unwrap();
+        assert!(output.contains(r#""id": "250""#));
+        assert!(output.contains(r#""paid": "true""#));
+        assert_eq!(output.contains(r#""qty": 2"#), apply, "{output}");
+        assert_eq!(output.find("\"qty\"") < output.find("\"id\""), apply);
+    }
+    for (tab, copy, expected) in [
+        ("json-pane-types", "json-copy-types", "\"qty\": number"),
+        ("json-pane-command", "json-cli", "--type '#2=integer'"),
+    ] {
+        cx.update_window(win.into(), |_, window, cx| {
+            window.click(tab, cx);
+        })
+        .unwrap();
+        wait_for_ui(cx, win, &controller, &view, |_, w, _| {
+            w.try_find(copy).is_some_and(|f| f.disabled() != Some(true))
+        });
+        cx.update_window(win.into(), |_, w, cx| w.click(copy, cx))
+            .unwrap();
+        let value = cx.read_from_clipboard().and_then(|i| i.text()).unwrap();
+        assert!(value.contains(expected), "{value}");
+    }
+}
+
+#[gpui_kit::test]
+fn json_review_issues_outside_preview_and_fix_with_enter(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("check.csv");
+    let (win, view, controller) =
+        open_json_fixture(cx, &path, "id,qty\n007,2\n008,3\n009,4\n010,N/A\n");
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("json-fields-page", cx);
+        w.render_frame(cx);
+        w.click(("json-field-type", 1usize), cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        for key in ["down", "down", "enter"] {
+            w.render_frame(cx);
+            w.press(key, cx);
+        }
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("json-check", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |_, w, _| {
+        w.try_find(("json-fix", 1usize)).is_some()
+    });
+    cx.update_window(win.into(), |_, w, cx| {
+        w.click("json-copy-issues", cx);
+        let value = cx.read_from_clipboard().and_then(|i| i.text()).unwrap();
+        assert!(
+            value.contains("Data row 4, column 2") && !value.contains("N/A"),
+            "{value}"
+        );
+        w.click(("json-fix", 1usize), cx);
+        w.render_frame(cx);
+        assert!(w.try_find(("json-field-type", 0usize)).is_none());
+        w.click("json-values-page", cx);
+        w.render_frame(cx);
+        let marker = snapshots(w)
+            .into_iter()
+            .find(|e| e.label() == Some("New null marker"))
+            .unwrap();
+        w.within("dialog")
+            .click(marker.path().last().unwrap().clone(), cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("N/A".into()));
+        w.press(&format!("{PRIMARY_MOD}-v"), cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find(("json-remove-marker", 0usize)).is_some());
+        assert!(w.try_find("json-pane-errors").is_none());
+        w.click("json-copy", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |_, _, cx| {
+        !controller.read(cx).json().busy()
+            && cx
+                .read_from_clipboard()
+                .and_then(|i| i.text())
+                .is_some_and(|t| t.contains("\"qty\": null"))
+    });
+}

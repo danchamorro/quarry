@@ -153,7 +153,7 @@ impl Source {
         self.width
     }
 
-    fn verify(&self) -> Result<(), String> {
+    pub(super) fn verify(&self) -> Result<(), String> {
         self.session
             .ensure_source_unchanged()
             .map_err(|e| e.to_string())?;
@@ -168,11 +168,25 @@ impl Source {
         Ok(())
     }
 
-    fn visit(
+    pub(super) fn cell<'a>(
+        &'a self,
+        row: u64,
+        fields: &'a [Cow<'_, [u8]>],
+        column: usize,
+    ) -> Option<&'a [u8]> {
+        if !self.edits.is_empty()
+            && let Some(edit) = self.edits.get(&(row, column))
+        {
+            return Some(edit.as_slice());
+        }
+        fields.get(column).map(|value| value.as_ref())
+    }
+
+    pub(super) fn visit<E: From<String>>(
         &self,
         control: &Control,
-        mut row: impl FnMut(u64, &[Cow<'_, [u8]>]) -> Result<(), String>,
-    ) -> Result<(), String> {
+        mut row: impl FnMut(u64, &[Cow<'_, [u8]>]) -> Result<(), E>,
+    ) -> Result<(), E> {
         self.verify()?;
         let visited = if let Some(filter) = &self.filter {
             self.session.visit_filtered_rows_cancellable(
@@ -192,17 +206,18 @@ impl Source {
             )
         }
         .map_err(|error| match error {
-            VisitRowsError::Cancelled => CANCELLED.into(),
-            VisitRowsError::Core(error) => error.to_string(),
+            VisitRowsError::Cancelled => CANCELLED.to_owned().into(),
+            VisitRowsError::Core(error) => error.to_string().into(),
             VisitRowsError::Visitor(error) => error,
         })?;
         if visited != self.count {
             return Err(format!(
                 "Expected {} rows but read {visited}. Reopen the source and retry.",
                 self.count
-            ));
+            )
+            .into());
         }
-        self.verify()
+        self.verify().map_err(Into::into)
     }
 
     /// Preview only complete records. The result is valid output, never truncated in a string.
@@ -409,16 +424,9 @@ impl Source {
         let mut ordinal = 0u64;
         let mut offset = encoder.start().len();
         let mut line = String::new();
-        self.visit(control, |physical, fields| {
+        self.visit::<String>(control, |physical, fields| {
             let row = physical.saturating_sub(self.session.data_start_row()) + 1;
-            let get_column = |column: usize| {
-                if !self.edits.is_empty()
-                    && let Some(edit) = self.edits.get(&(physical, column))
-                {
-                    return Some(edit.as_slice());
-                }
-                fields.get(column).map(|v| v.as_ref())
-            };
+            let get_column = |column: usize| self.cell(physical, fields, column);
             let get = |i: usize| get_column(encoder.mapping.fields[i].column);
             if let Some(queue) = &mut queue {
                 queue.push(ordinal, row, get, &mut emit)?;

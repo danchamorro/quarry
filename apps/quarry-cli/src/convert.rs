@@ -43,7 +43,8 @@ Mapping
   --type COL=TYPE           string (default), auto, integer, number, boolean, null,
                             json-raw (validated embedded JSON), or list
   --split COL=SEPARATOR     Emit an array of strings split on a literal separator
-  --auto-types              Infer booleans and numbers per value. Preserve leading zeros
+  --infer-types             Suggest fixed column types from up to 1,000 rows, then enforce them
+  --auto-types              Detect booleans and numbers per value. Preserve leading zeros
   --safe-integers           Keep unsafe integers as strings in auto mode, reject in numeric modes
   --empty string|null|omit  Empty cells, default string
   --missing null|omit       Missing fields in short rows, default null
@@ -59,6 +60,8 @@ Input
   --progress                Write progress only to stderr. Ctrl-C cancels
 
 Strings retain their original spelling. Null markers are case-sensitive.
+--infer-types leaves ID-like names, mixed columns and unsafe integers as text.
+Use --type COL=string to protect a specific column. --check verifies late rows.
 Pipes can contain a partial stream after an error. Use --check first or a new output file."#;
 
 #[derive(Default)]
@@ -95,6 +98,7 @@ struct Rules {
     nest: Option<String>,
     kinds: Vec<(String, Kind, Option<String>)>,
     auto: bool,
+    infer: bool,
     safe: bool,
     empty: Option<Empty>,
     missing: Option<Missing>,
@@ -175,6 +179,7 @@ impl Options {
                             let (col, separator) = pair(arg, next()?)?;
                             rules.kinds.push((col, Kind::List, Some(separator)));
                         }
+                        "--infer-types" => rules.infer = true,
                         "--auto-types" => rules.auto = true,
                         "--safe-integers" => rules.safe = true,
                         "--empty" => rules.empty = Some(next()?.parse()?),
@@ -220,6 +225,12 @@ impl Options {
         }
         if options.ignore_case && options.where_expr.is_none() {
             return Err("--ignore-case requires --where".into());
+        }
+        if options.mapping.auto && options.mapping.infer {
+            return Err(
+                "choose --infer-types for fixed columns or --auto-types for individual values"
+                    .into(),
+            );
         }
         if seen.contains("--pretty") && seen.contains("--indent") {
             return Err("choose --pretty or --indent".into());
@@ -463,8 +474,24 @@ pub(super) fn run(args: Vec<String>) -> CliResult<()> {
     let options = Options::parse(&args)?;
     interrupt::install();
     let (source, headers, _cleanup) = open(&options)?;
-    let mapping = options.mapping(&headers)?;
+    let mut mapping = options.mapping(&headers)?;
     monitored(source.row_count(), options.progress, |control| {
+        if options.mapping.infer {
+            let explicit = options
+                .mapping
+                .kinds
+                .iter()
+                .map(|(name, _, _)| resolve_column(&headers, name))
+                .collect::<Result<HashSet<_>, _>>()?;
+            let suggestions = source.suggest_types(&mapping, &headers, control)?;
+            suggestions.apply(&mut mapping, |column| !explicit.contains(&column));
+            if options.progress {
+                eprintln!(
+                    "Inferred types from {} rows. Explicit types take priority.",
+                    suggestions.rows
+                );
+            }
+        }
         let report = if options.typescript {
             io::stdout()
                 .lock()

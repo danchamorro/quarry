@@ -5,7 +5,7 @@ use crate::{
     Document, DocumentId, DocumentLease, FdBudgetLedger, FdCategory, FdLease, MAX_COPY_BYTES,
 };
 use quarry_core::json_export::{
-    Control, Format, Mapping, Problems, Report, Review, Sample, Shape, Source, Staged,
+    Control, Format, Mapping, Problems, Report, Review, Sample, Shape, Source, Staged, Suggestions,
 };
 use quarry_core::json_export::{Empty, KeyStyle, Kind, Missing};
 use quarry_core::{BoundaryTrust, CaseSensitivity, MAX_TRANSFORMATION_COLUMNS};
@@ -455,6 +455,7 @@ impl Input {
 
 pub enum Action {
     Check,
+    Suggest,
     Write(PathBuf, Option<u64>),
     Copy,
     LoadPreset(PathBuf),
@@ -472,6 +473,7 @@ impl Action {
     fn label(&self) -> &'static str {
         match self {
             Self::Check => "Checking rows",
+            Self::Suggest => "Sampling field types",
             Self::Write(_, _) => "Writing JSON",
             Self::Copy => "Preparing clipboard",
             Self::LoadPreset(_) => "Reading preset",
@@ -489,6 +491,7 @@ pub struct Request {
 
 pub enum Done {
     Checked(Report),
+    Suggested(Suggestions),
     Invalid(Problems),
     Written(PathBuf, Report),
     Copied(String),
@@ -606,6 +609,11 @@ impl Workflow {
                 let control = &worker_control;
                 let source = &snapshot.scopes[scope].source;
                 let done = match action {
+                    Action::Suggest => Done::Suggested(source.suggest_types(
+                        &mapping,
+                        &snapshot.headers,
+                        control,
+                    )?),
                     Action::Check => match source.review(&mapping, control)? {
                         Review::Ready(report) => Done::Checked(report),
                         Review::Invalid(problems) => Done::Invalid(problems),

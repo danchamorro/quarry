@@ -669,3 +669,86 @@ fn escaping_obeys_exact_byte_limits_and_does_not_block_streaming_larger_samples(
         6 * 65_536 + 15
     );
 }
+
+#[test]
+fn suggestions_only_propose_consistent_types_and_preserve_identifiers_and_overrides() {
+    let csv = concat!(
+        "orderId,postal_code,phone,qty,price,paid,tags,meta,mixed,large,code2,explicit,blank,skip\n",
+        "467,02012,5614441111,2,2,TRUE,local|rush,\"{\"\"a\"\":1}\",4,9007199254740992,007,1,N/A,45\n",
+        "468,88888,5612223333,4,1.50,false,gift|small,\"[true]\",other,2,102,2,3,82\n"
+    );
+    let (_d, s, mut m) = input(csv.as_bytes(), true);
+    let headers: Vec<_> = m.fields.iter().map(|f| Some(f.key.clone())).collect();
+    m.null_values.push("N/A".into());
+    m.fields[0].key = "number".into();
+    m.fields[11].kind = Kind::Null;
+    m.fields[13].included = false;
+    m.fields.swap(5, 6);
+    let suggestions = s.suggest_types(&m, &headers, &Control::default()).unwrap();
+    assert_eq!(suggestions.rows, 2);
+    assert_eq!(
+        suggestions
+            .fields
+            .iter()
+            .map(|s| (s.column, s.kind, s.values))
+            .collect::<Vec<_>>(),
+        [
+            (3, Kind::Integer, 2),
+            (4, Kind::Number, 2),
+            (6, Kind::List, 2),
+            (5, Kind::Boolean, 2),
+            (7, Kind::Json, 2),
+            (12, Kind::Integer, 1)
+        ]
+    );
+    suggestions.apply(&mut m, |column| column != 4);
+    let out = render(&s, &m);
+    for expected in [
+        r#""number":"467""#,
+        r#""qty":2"#,
+        r#""price":"1.50""#,
+        r#""paid":true"#,
+        r#""tags":["gift","small"]"#,
+        r#""meta":{"a":1}"#,
+        r#""explicit":null"#,
+        r#""blank":null"#,
+    ] {
+        assert!(out.contains(expected), "{expected} missing from {out}");
+    }
+    assert!(!out.contains("skip"));
+    let cancelled = Control::default();
+    cancelled.cancel();
+    assert!(s.suggest_types(&m, &headers, &cancelled).is_err());
+}
+
+#[test]
+fn suggestions_observe_the_current_range_and_stop_at_the_sample_budget() {
+    let mut input_csv = "qty,active\n".to_owned();
+    input_csv.push_str(&"2,true\n".repeat(1000));
+    input_csv.push_str("late,false\n");
+    let (_dir, s, mut m) = input(input_csv.as_bytes(), true);
+    let headers = [Some("qty".to_owned()), Some("active".to_owned())];
+    let c = Control::default();
+    let subset = s
+        .clone()
+        .range(999, 2)
+        .unwrap()
+        .suggest_types(&m, &headers, &c)
+        .unwrap();
+    assert_eq!(subset.fields.len(), 1);
+    assert_eq!(subset.fields[0].column, 1);
+    let edits: FilterEdits = Arc::new([((2, 0), Arc::new(b"unsaved".to_vec()))].into());
+    assert_eq!(
+        s.clone()
+            .with_edits(edits)
+            .suggest_types(&m, &headers, &c)
+            .unwrap()
+            .fields
+            .len(),
+        1
+    );
+    let suggestions = s.suggest_types(&m, &headers, &c).unwrap();
+    assert_eq!(suggestions.rows, 1000);
+    suggestions.apply(&mut m, |_| true);
+    assert!(s.check(&m, &c).unwrap_err().contains("row 1001"));
+}

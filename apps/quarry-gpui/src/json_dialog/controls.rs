@@ -23,7 +23,7 @@ pub(super) struct FieldRow {
     _subs: Vec<Subscription>,
 }
 
-fn field_label(input: &Snapshot, column: usize) -> String {
+pub(super) fn field_label(input: &Snapshot, column: usize) -> String {
     let name = input
         .headers
         .get(column)
@@ -37,7 +37,7 @@ fn field_label(input: &Snapshot, column: usize) -> String {
     )
 }
 
-const KIND_LABELS: [&str; 8] = [
+pub(super) const KIND_LABELS: [&str; 8] = [
     "String", "Auto", "Integer", "Number", "Boolean", "JSON", "List", "Null",
 ];
 const STYLE_LABELS: [&str; 3] = ["Keep original", "camelCase", "snake_case"];
@@ -58,7 +58,7 @@ fn select(
     )
 }
 
-fn index<T: PartialEq>(options: &[T], value: T) -> usize {
+pub(super) fn index<T: PartialEq>(options: &[T], value: T) -> usize {
     options.iter().position(|v| v == &value).unwrap_or(0)
 }
 
@@ -144,14 +144,23 @@ impl Editors {
             window,
             cx,
         );
+        let arrays = mapping.shape == Shape::Arrays;
         let empty = select(
-            &["Empty string", "Null", "Omit key"],
+            if arrays {
+                &["Empty string", "Null"]
+            } else {
+                &["Empty string", "Null", "Omit key"]
+            },
             index(Empty::ALL, mapping.empty),
             window,
             cx,
         );
         let missing = select(
-            &["Null", "Omit key"],
+            if arrays {
+                &["Null"]
+            } else {
+                &["Null", "Omit key"]
+            },
             index(Missing::ALL, mapping.missing),
             window,
             cx,
@@ -178,6 +187,7 @@ impl Editors {
         let subs = vec![
             on_select(&scope, window, cx, |s, i, w, cx| s.switch_scope(i, w, cx)),
             on_select(&shape, window, cx, |s, i, w, cx| {
+                let was_array = s.mapping.shape == Shape::Arrays;
                 s.mapping.shape = Shape::ALL[i];
                 if s.mapping.shape == Shape::Map {
                     let key = s
@@ -190,6 +200,13 @@ impl Editors {
                     s.mapping.key_column = s.input.scopes[s.scope].columns.get(key).copied();
                     if s.mapping.format == Format::Ndjson {
                         s.mapping.format = Format::Json;
+                        s.mapping.indent = s
+                            .editors
+                            .indent
+                            .read(cx)
+                            .selected_value()
+                            .copied()
+                            .unwrap_or(0) as u8;
                     }
                 }
                 if s.mapping.shape == Shape::Arrays {
@@ -205,6 +222,9 @@ impl Editors {
                             .missing
                             .update(cx, |sel, cx| sel.set_selected_value(&0, w, cx));
                     }
+                }
+                if was_array != (s.mapping.shape == Shape::Arrays) {
+                    s.rebuild(w, cx);
                 }
                 s.changed(cx);
             }),
@@ -236,6 +256,11 @@ impl Editors {
                 if s.mapping.nest.is_some() {
                     s.mapping.nest = Some(v);
                     s.changed(cx);
+                }
+            }),
+            cx.subscribe_in(&marker, window, |s, _, event: &InputEvent, window, cx| {
+                if !s.locked(cx) && matches!(event, InputEvent::PressEnter { .. }) {
+                    s.add_marker(window, cx);
                 }
             }),
             on_input(&search, window, cx, |s, _, window, cx| {
@@ -337,6 +362,9 @@ impl JsonDialog {
         cx: &mut Context<Self>,
     ) {
         if self.locked(cx) {
+            return;
+        }
+        if self.type_review.is_some() {
             return;
         }
         self.isolated = column;

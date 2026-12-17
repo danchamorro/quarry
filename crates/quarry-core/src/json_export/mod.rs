@@ -2,6 +2,7 @@
 //!
 //! A Source fixes the input snapshot and the row scope. A Mapping only describes
 //! the output, so it can be previewed, checked, saved and reused independently.
+mod infer;
 mod keys;
 mod lex;
 mod parallel;
@@ -12,6 +13,7 @@ mod syntax;
 mod typescript;
 mod writer;
 
+pub use infer::{Suggestion, Suggestions};
 #[doc(hidden)]
 pub use lex::{scan_json_number, scan_json_string};
 pub use review::{Problem, Problems, Review};

@@ -294,7 +294,11 @@ impl JsonDialog {
             .when_some(sample, |el, sample| {
                 el.child(detail(
                     if count == self.count() {
-                        "All rows".into()
+                        format!(
+                            "All {} {}",
+                            group_digits(count),
+                            if count == 1 { "row" } else { "rows" }
+                        )
                     } else {
                         format!("of {}", group_digits(self.count()))
                     },

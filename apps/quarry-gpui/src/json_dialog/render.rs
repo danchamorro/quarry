@@ -172,9 +172,15 @@ impl JsonDialog {
                 },
                 cx,
             ))
-            .when(objects, |el| {
-                el.child(
-                    row().child(
+            .child(
+                row().flex_wrap()
+                    .child(Button::new("json-suggest")
+                        .label("Suggest types…")
+                        .small()
+                        .outline()
+                        .disabled(locked || !plain || self.count() == 0)
+                        .on_click(cx.listener(|s,_,_,cx| s.start(Operation::Suggest,cx))))
+                    .when(objects, |el| el.child(
                         Button::new("json-repair")
                             .label("Repair blank or duplicate keys")
                             .small()
@@ -184,35 +190,70 @@ impl JsonDialog {
                                 s.refresh_fields(w, cx);
                                 s.changed(cx);
                             })),
-                    ),
-                )
-            })
+                    ))
+            )
+            .child(detail("Review fixed types from up to 1,000 rows. ID-like names, leading zeros and mixed values stay text.",cx))
     }
 
     fn values(&self, locked: bool, cx: &mut Context<Self>) -> Div {
         let m = &self.mapping;
         let arrays = m.shape == Shape::Arrays;
+        let rules = if arrays {
+            "Missing positions become null so that array indexes stay aligned."
+        } else {
+            "Empty cells are present but blank. Missing cells are absent from a short row."
+        };
+        let add = row()
+            .child(
+                div().flex_1().child(
+                    Input::new(&self.editors.marker)
+                        .small()
+                        .aria_label("New null marker")
+                        .disabled(locked),
+                ),
+            )
+            .child(
+                Button::new("json-add-marker")
+                    .small()
+                    .label("Add")
+                    .disabled(locked)
+                    .on_click(cx.listener(|s, _, w, cx| s.add_marker(w, cx))),
+            );
+        let markers = m
+            .null_values
+            .iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let short: String = value.chars().take(28).collect();
+                Button::new(("json-remove-marker", i))
+                    .label(format!("{short}  ×"))
+                    .small()
+                    .accessibility_label(format!("Remove null marker {short}"))
+                    .disabled(locked)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.mapping.null_values.remove(i);
+                        s.changed(cx);
+                    }))
+            })
+            .collect::<Vec<_>>();
         column().gap_3()
-            .child(choice("json-empty","Empty cells",&self.editors.empty,locked))
-            .child(choice("json-missing","Missing cells",&self.editors.missing,locked))
-            .child(detail(if arrays {"Array positions cannot be omitted. Use null to preserve alignment."}
-                else {"Empty cells are present but blank. Missing cells are absent from a short row."},cx))
+            .child(choice("json-empty", "Empty cells", &self.editors.empty, locked))
+            .child(choice("json-missing", "Missing cells", &self.editors.missing, locked || arrays))
+            .child(detail(rules,cx))
             .child(div().border_t_1().border_color(cx.theme().border))
             .child(label("Null markers"))
-            .child(row()
-                .child(div().flex_1().child(Input::new(&self.editors.marker).small().aria_label("New null marker").disabled(locked)))
-                .child(Button::new("json-add-marker").small().label("Add").disabled(locked).on_click(cx.listener(|s,_,w,cx|s.add_marker(w,cx)))))
-            .when(!m.null_values.is_empty(),|el|el.child(row().flex_wrap().children(m.null_values.iter().enumerate().map(|(i,value)|{
-                let short:String=value.chars().take(28).collect();
-                Button::new(("json-remove-marker",i)).label(format!("{short}  ×")).small()
-                    .accessibility_label(format!("Remove null marker {short}")).disabled(locked)
-                    .on_click(cx.listener(move |s,_,_,cx|{s.mapping.null_values.remove(i);s.changed(cx);}))
-            }))))
-            .child(detail("Exact, case-sensitive matches become JSON null before type conversion.",cx))
+            .child(add)
+            .when(!markers.is_empty(), |el| el.child(row().flex_wrap().children(markers)))
+            .child(detail("Press Enter or Add for each marker. Exact, case-sensitive matches become null.",cx))
             .child(div().border_t_1().border_color(cx.theme().border))
-            .child(Checkbox::new("json-safe").label("Protect JavaScript integers").checked(m.safe_integers).disabled(locked)
-                .on_click(cx.listener(|s,v,_,cx|{s.mapping.safe_integers = *v;s.changed(cx);})))
-            .child(detail("Auto keeps integers beyond ±9,007,199,254,740,991 as strings. Explicit numeric fields flag them.",cx))
+            .child(Checkbox::new("json-safe")
+                .label("Protect JavaScript integers")
+                .checked(m.safe_integers).disabled(locked)
+                .on_click(cx.listener(|s, v, _, cx| {
+                    s.mapping.safe_integers = *v;
+                    s.changed(cx);
+                })))
+            .child(detail("Auto keeps integers beyond ±9,007,199,254,740,991 as strings. Numeric and embedded JSON fields flag them.",cx))
     }
 
     fn fields(&self, locked: bool, cx: &mut Context<Self>) -> Div {
@@ -660,10 +701,19 @@ impl Render for JsonDialog {
             detail_text.push_str("  ·  Section only");
         }
         if scope.scope == Scope::All && (self.input.filtered || self.input.hidden > 0) {
-            detail_text.push_str("  ·  Includes hidden data");
+            detail_text.push_str(match (self.input.filtered, self.input.hidden > 0) {
+                (true, true) => "  ·  Includes filtered rows and hidden columns",
+                (true, false) => "  ·  Ignores the filter",
+                _ => "  ·  Includes hidden columns",
+            });
         }
-        let settings = self.settings(p, locked, cx);
-        let preview = self.preview_panel(p, locked, cx);
+        let reviewing = self.type_review.is_some();
+        let settings = if let Some(review) = &self.type_review {
+            self.suggestions_panel(review, cx)
+        } else {
+            self.settings(p, locked, cx)
+        };
+        let preview = self.preview_panel(p, locked || reviewing, cx);
         column()
             .gap_2()
             .text_color(rgb(p.text.to_rgb_hex()))
@@ -685,7 +735,7 @@ impl Render for JsonDialog {
                                 .id("json-scope")
                                 .small()
                                 .accessibility_label("Export scope")
-                                .disabled(locked || self.input.scopes.len() == 1),
+                                .disabled(locked || reviewing || self.input.scopes.len() == 1),
                         ),
                     ),
             )
@@ -701,6 +751,10 @@ impl Render for JsonDialog {
                     .child(preview),
             )
             .child(self.status(p, cx))
-            .child(self.footer(locked, cx))
+            .child(if let Some(review) = &self.type_review {
+                self.suggestions_footer(review, cx)
+            } else {
+                self.footer(locked, cx)
+            })
     }
 }

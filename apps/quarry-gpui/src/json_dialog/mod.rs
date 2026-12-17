@@ -3,6 +3,8 @@
 mod controls;
 mod preview;
 mod render;
+mod suggest;
+use suggest::TypeReview;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,6 +58,7 @@ struct JsonDialog {
     snippet_generation: u64,
     isolated: Option<usize>,
     issues: Option<Problems>,
+    type_review: Option<TypeReview>,
     field_page: usize,
     field_total: usize,
     editors: Editors,
@@ -129,6 +132,7 @@ pub fn open(
             snippet_generation: 0,
             isolated: None,
             issues: None,
+            type_review: None,
             field_page: 0,
             field_total: 0,
             editors,
@@ -199,9 +203,13 @@ impl JsonDialog {
             if control.is_cancelled() {
                 return;
             }
-            let Ok((input, scope, mapping)) =
-                weak.update(cx, |s, _| (s.input.clone(), s.scope, s.mapping.clone()))
-            else {
+            let Ok((input, scope, mapping)) = weak.update(cx, |s, _| {
+                let mut mapping = s.mapping.clone();
+                if let Some(review) = &s.type_review {
+                    review.apply(&mut mapping);
+                }
+                (s.input.clone(), s.scope, mapping)
+            }) else {
                 return;
             };
             let stop = control.clone();
@@ -215,6 +223,7 @@ impl JsonDialog {
                 }
                 if let Ok(sample) = &result
                     && rows >= s.count()
+                    && s.type_review.is_none()
                 {
                     s.checked = Some(Report {
                         rows: s.count(),
@@ -297,8 +306,26 @@ impl JsonDialog {
         if scope == self.scope {
             return;
         }
-        let mapping = self.previous[scope]
-            .take()
+        // Keep the same field rules when only the row selection changes.
+        // A different set or order of columns gets its own remembered mapping.
+        if self.input.scopes[self.scope].columns == self.input.scopes[scope].columns {
+            self.scope = scope;
+            self.checked = None;
+            self.notice = None;
+            self.rebuild(window, cx);
+            self.schedule_preview(false, cx);
+            return;
+        }
+        let mapping = self
+            .input
+            .scopes
+            .iter()
+            .enumerate()
+            .find_map(|(i, s)| {
+                (s.columns == self.input.scopes[scope].columns)
+                    .then(|| self.previous[i].take())
+                    .flatten()
+            })
             .unwrap_or_else(|| self.input.default_mapping(scope));
         self.previous[self.scope] = Some(std::mem::replace(&mut self.mapping, mapping));
         self.scope = scope;
@@ -360,6 +387,21 @@ impl JsonDialog {
         if let Some(result) = result {
             self.notice = Some(match result {
                 Err(e) => Err(e),
+                Ok(Done::Suggested(suggestions)) => {
+                    let rows = group_digits(suggestions.rows);
+                    if suggestions.fields.is_empty() {
+                        Ok(format!(
+                            "No consistent types to suggest in {rows} sampled rows. Text fields are unchanged."
+                        ))
+                    } else {
+                        self.pane = Pane::Preview;
+                        self.type_review = Some(TypeReview::new(suggestions));
+                        self.schedule_preview(false, cx);
+                        Ok(format!(
+                            "Previewing suggestions from {rows} rows. Apply your choices or go back."
+                        ))
+                    }
+                }
                 Ok(Done::Invalid(issues)) => {
                     self.checked = None;
                     self.select_pane(Pane::Issues, cx);

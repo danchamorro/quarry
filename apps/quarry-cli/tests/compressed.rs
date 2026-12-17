@@ -937,3 +937,53 @@ fn convert_checks_bad_cells_across_columns_and_generates_types_from_the_same_rul
     let conflict = f.run(&[&base[..], &["--typescript", "--output", "-"]].concat());
     assert!(failure(&conflict).contains("exactly one"));
 }
+
+#[test]
+fn convert_infers_fixed_types_without_overriding_explicit_types_or_identifiers() {
+    let f = Fixture::new();
+    let path = text(&f.path("pipeline.csv"));
+    let preset = text(&f.path("team.json"));
+    std::fs::write(
+        &path,
+        "id,qty,price,active,flags\n247,2,1.20,TRUE,local|new\n248,5,2.00,FALSE,local|old\n",
+    )
+    .unwrap();
+    let base = ["convert", &path, "--header", "first-row"];
+    let inference = ["--infer-types", "--type", "price=string"];
+    let sample = f.run(
+        &[
+            &base[..],
+            &inference,
+            &["--preview", "1", "--save-profile", &preset],
+        ]
+        .concat(),
+    );
+    assert!(
+        sample.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sample.stderr)
+    );
+    assert_eq!(
+        sample.stdout,
+        br#"[{"id":"247","qty":2,"price":"1.20","active":true,"flags":["local","new"]}]
+"#
+    );
+    assert!(sample.stderr.is_empty());
+    let repeat = f.run(&[&base[..], &["--profile", &preset, "--output", "-"]].concat());
+    let direct = f.run(&[&base[..], &inference, &["--output", "-"]].concat());
+    assert!(repeat.status.success() && direct.status.success());
+    assert_eq!(repeat.stdout, direct.stdout);
+    assert!(
+        !f.run(&[&base[..], &inference, &["--auto-types", "--check"]].concat())
+            .status
+            .success()
+    );
+    std::fs::write(
+        &path,
+        "id,qty,price,active,flags\n249,late,1,true,pending\n",
+    )
+    .unwrap();
+    let bad = f.run(&[&base[..], &["--profile", &preset, "--check"]].concat());
+    assert!(!bad.status.success() && bad.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("expected an integer"));
+}
