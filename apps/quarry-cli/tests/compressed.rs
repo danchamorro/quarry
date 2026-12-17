@@ -1281,3 +1281,67 @@ fn convert_matches_reordered_presets_only_by_explicit_unique_header_name() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn convert_interrupt_with_a_stalled_output_pipe_cleans_private_input() {
+    use std::os::fd::AsRawFd;
+    use std::process::Stdio;
+    let f = Fixture::new();
+    let path = f.path("orders.csv.gz");
+    let mut csv = b"order_id,name\n".to_vec();
+    csv.extend(b"00001,customer\n".repeat(150_000));
+    std::fs::write(&path, gzip(&csv)).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
+        .arg("convert")
+        .arg(path)
+        .args([
+            "--header",
+            "first-row",
+            "--to",
+            "ndjson",
+            "--output",
+            "-",
+            "--temp-dir",
+        ])
+        .arg(f.scratch())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Wait for actual output, then leave the reader open without draining.
+    // Closing it early would let even a blocking writer escape via EPIPE.
+    let mut fd = libc::pollfd {
+        fd: child.stdout.as_ref().unwrap().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: fd is initialized and the Child still owns the pipe.
+    let ready = unsafe { libc::poll(&mut fd, 1, 10_000) };
+    if ready != 1 || fd.revents & libc::POLLIN == 0 {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("no data reached the consumer");
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!f.leftovers().is_empty());
+    // SAFETY: signal only our own live and unreaped child.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(4) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("did not stop while downstream was idle");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let result = child.wait_with_output().unwrap();
+    assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        error.contains("interrupted") || error.contains("cancelled"),
+        "{error}"
+    );
+    assert!(f.leftovers().is_empty());
+}

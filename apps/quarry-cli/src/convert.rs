@@ -1,4 +1,6 @@
 //! CSV, TSV and compressed delimited text to JSON, using the desktop serializer.
+mod stdio;
+
 use super::{
     CliResult, CompressedArgs, interrupt, open_input, open_input_for_filter, parse_delimiter,
     parse_encoding, parse_header_mode, parse_threads, value, wait_for_filter,
@@ -9,7 +11,7 @@ use quarry_core::json_export::{
 };
 use quarry_core::{CaseSensitivity, Encoding, IndexConfig, OpenOptions};
 use std::collections::HashSet;
-use std::io::{self, BufWriter, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -563,7 +565,7 @@ pub(super) fn run(args: Vec<String>) -> CliResult<()> {
         .clone()
         .unwrap_or_else(quarry_core::default_temp_dir);
     let stream =
-        quarry_core::json_export::StreamInput::capture(stdin_reader()?, &dir, options.max_input)?;
+        quarry_core::json_export::StreamInput::capture(stdio::input()?, &dir, options.max_input)?;
     options.path = stream.path().to_owned();
     let result = from_path(options);
     if let Err(error) = stream.cleanup() {
@@ -573,40 +575,6 @@ pub(super) fn run(args: Vec<String>) -> CliResult<()> {
         eprintln!("Temporary input cleanup failed: {error}");
     }
     result
-}
-
-// SIGINT must release the workspace even while a producer keeps its pipe
-// open without writing. Poll an unbuffered descriptor rather than blocking
-// in a restarted read or inspecting stdin behind a user-space buffer.
-#[cfg(unix)]
-fn stdin_reader() -> io::Result<impl io::Read> {
-    use std::os::fd::{AsFd, AsRawFd};
-    struct Input(std::fs::File);
-    impl io::Read for Input {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let mut fd = libc::pollfd {
-                fd: self.0.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            while !interrupt::requested() {
-                // SAFETY: one initialized pollfd with a live descriptor is
-                // borrowed for the duration of the call.
-                match unsafe { libc::poll(&mut fd, 1, 100) } {
-                    -1 => return Err(io::Error::last_os_error()),
-                    0 => continue,
-                    _ => return self.0.read(buf),
-                }
-            }
-            Err(io::Error::other("conversion interrupted"))
-        }
-    }
-    Ok(Input(io::stdin().as_fd().try_clone_to_owned()?.into()))
-}
-
-#[cfg(not(unix))]
-fn stdin_reader() -> io::Result<impl io::Read> {
-    Ok(io::stdin().lock())
 }
 
 fn from_path(options: Options) -> CliResult<()> {
@@ -630,22 +598,18 @@ fn from_path(options: Options) -> CliResult<()> {
             }
         }
         let report = if options.schema {
-            io::stdout()
-                .lock()
-                .write_all(mapping.json_schema(headers.len())?.as_bytes())?;
+            stdio::output()?.write_all(mapping.json_schema(headers.len())?.as_bytes())?;
             None
         } else if options.typescript {
-            io::stdout()
-                .lock()
-                .write_all(mapping.typescript(headers.len())?.as_bytes())?;
+            stdio::output()?.write_all(mapping.typescript(headers.len())?.as_bytes())?;
             None
         } else if let Some(rows) = options.preview {
             let text = source.preview(&mapping, rows, control)?;
-            io::stdout().lock().write_all(text.as_bytes())?;
+            stdio::output()?.write_all(text.as_bytes())?;
             None
         } else if let Some(path) = options.output.as_deref() {
             if path == Path::new("-") {
-                let writer = BufWriter::with_capacity(128 * 1024, io::stdout().lock());
+                let writer = BufWriter::with_capacity(128 * 1024, stdio::output()?);
                 let report = source.write_to(&mapping, writer, control)?;
                 if options.progress {
                     eprintln!("Wrote {} rows, {} bytes", report.rows, report.bytes);
@@ -667,12 +631,13 @@ fn from_path(options: Options) -> CliResult<()> {
         }
         if let Some(report) = report {
             if options.check {
-                println!(
+                writeln!(
+                    stdio::output()?,
                     "Valid {} · {} rows · {} bytes",
                     mapping.format.as_str(),
                     report.rows,
                     report.bytes
-                );
+                )?;
             } else {
                 eprintln!("Wrote {} rows, {} bytes", report.rows, report.bytes);
             }
