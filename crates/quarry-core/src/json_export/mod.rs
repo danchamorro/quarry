@@ -21,6 +21,7 @@ pub use example::{Binding, Example, MAX_EXAMPLE_BYTES};
 pub use infer::{Suggestion, Suggestions};
 #[doc(hidden)]
 pub use lex::{scan_json_number, scan_json_string};
+pub use profile::{HeaderChange, ProfileMatch};
 pub use review::{Problem, Problems, Review};
 pub use stream::{Control, Report, Sample, Source, SourceLink, Staged};
 

@@ -55,6 +55,7 @@ Mapping
   --missing null|omit       Missing fields in short rows, default null
   --null-value TEXT         Repeat for exact null markers such as NULL or N/A
   --profile FILE            Use a local desktop or CLI preset with matching source headers
+  --match-headers           Match a preset by unique names. New columns stay excluded
   --save-profile FILE       Save settings to a new file with --check or --preview
 
 Input
@@ -90,6 +91,7 @@ struct Options {
     progress: bool,
     max_input: Option<u64>,
     profile: Option<PathBuf>,
+    match_headers: bool,
     save_profile: Option<PathBuf>,
     mapping: Rules,
 }
@@ -148,6 +150,7 @@ impl Options {
                 "--check" => options.check = true,
                 "--typescript" => options.typescript = true,
                 "--schema" => options.schema = true,
+                "--match-headers" => options.match_headers = true,
                 "--profile" => options.profile = Some(next()?.into()),
                 "--save-profile" => options.save_profile = Some(next()?.into()),
                 "--header" => options.input.header_mode = parse_header_mode(next()?)?,
@@ -236,6 +239,9 @@ impl Options {
         if matches!(options.preview, Some(0 | 101..)) {
             return Err("--preview needs 1 to 100 rows".into());
         }
+        if options.match_headers && options.profile.is_none() {
+            return Err("--match-headers requires --profile".into());
+        }
         if options.profile.is_some() && custom {
             return Err(
                 "a preset supplies all mapping rules. Only --to can override the output format"
@@ -290,7 +296,11 @@ impl Options {
         let rules = &self.mapping;
         let resolve = |col: &str| resolve_column(headers, col);
         let mut mapping = if let Some(path) = &self.profile {
-            Mapping::load_profile(path, headers)?
+            if self.match_headers {
+                Mapping::load_profile_by_name(path, headers)?
+            } else {
+                Mapping::load_profile(path, headers)?
+            }
         } else {
             let columns: Vec<usize> = if let Some(names) = &rules.columns {
                 names

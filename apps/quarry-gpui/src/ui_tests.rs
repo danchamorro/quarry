@@ -11769,3 +11769,81 @@ fn json_narrow_mapping_and_preview_have_room_and_keep_settings_across_resize(
         assert!(w.try_find("json-indent").is_none());
     });
 }
+
+#[gpui_kit::test]
+fn json_preset_header_review_requires_a_decision_and_replays_that_decision(
+    cx: &mut TestAppContext,
+) {
+    use quarry_core::json_export::{Kind, Mapping};
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("new.csv");
+    let profile = dir.path().join("old.json");
+    let headers = ["qty", "user", "unused"].map(|s| Some(s.to_owned()));
+    let mut mapping = Mapping::new(&headers, 0..3);
+    mapping.fields[0].kind = Kind::Integer;
+    mapping.fields[1].key = "who".into();
+    mapping.fields[2].included = false;
+    mapping.save_profile(&profile, &headers).unwrap();
+    let (win, view, controller) = open_json_fixture(cx, &csv, "secret,user,qty\ninternal,Mira,4\n");
+    for accept in [false, true] {
+        cx.update_window(win.into(), |_, w, cx| {
+            w.render_frame(cx);
+            cx.write_to_clipboard(ClipboardItem::new_string("old clipboard".into()));
+            w.click("json-load", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let pick = profile.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![pick]));
+        wait_for_ui(cx, win, &controller, &view, |_, w, _| {
+            w.try_find("json-preset-apply").is_some()
+        });
+        cx.update_window(win.into(), |_, w, cx| {
+            assert!(w.try_find("json-export").is_none());
+            assert_eq!(w.find("json-copy-sample").disabled(), Some(true));
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()).unwrap(),
+                "old clipboard"
+            );
+            w.click(
+                if accept {
+                    "json-preset-apply"
+                } else {
+                    "json-preset-back"
+                },
+                cx,
+            );
+            w.render_frame(cx);
+            w.click("json-copy", cx);
+        })
+        .unwrap();
+        wait_for_ui(cx, win, &controller, &view, |_, _, cx| {
+            cx.read_from_clipboard()
+                .and_then(|c| c.text())
+                .is_some_and(|v| v.contains("Mira"))
+        });
+        cx.update_window(win.into(), |_, w, cx| {
+            let data = cx.read_from_clipboard().unwrap().text().unwrap();
+            if accept {
+                assert_eq!(data, "[{\"qty\":4,\"who\":\"Mira\"}]\n");
+                w.click("json-pane-command", cx);
+            } else {
+                assert!(data.contains("internal") && data.contains("\"user\""));
+            }
+        })
+        .unwrap();
+    }
+    wait_for_ui(cx, win, &controller, &view, |_, w, _| {
+        w.try_find("json-cli")
+            .is_some_and(|e| e.disabled() != Some(true))
+    });
+    cx.update_window(win.into(), |_, w, cx| {
+        w.click("json-cli", cx);
+        let command = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(
+            command.contains("old.json' --match-headers --output -"),
+            "{command}"
+        );
+    })
+    .unwrap();
+}

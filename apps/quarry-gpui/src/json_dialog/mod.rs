@@ -2,10 +2,12 @@
 //! checked export. All file reads and the whole-document checks run off-thread.
 mod controls;
 mod example;
+mod preset;
 mod preview;
 mod render;
 mod suggest;
 use example::ExampleReview;
+use preset::PresetReview;
 use suggest::TypeReview;
 
 use std::path::{Path, PathBuf};
@@ -23,7 +25,9 @@ use gpui_kit::{prelude::*, *};
 use quarry_core::json_export::{
     Control, Empty, Format, KeyStyle, Kind, Mapping, Missing, Problems, Report, Sample, Shape,
 };
-use quarry_workbench::json_export::{Action as Operation, Done, Input as Snapshot, Request, Scope};
+use quarry_workbench::json_export::{
+    Action as Operation, Done, Input as Snapshot, PresetSource, Request, Scope,
+};
 use quarry_workbench::{format_bytes, group_digits};
 
 use crate::operations::{Choice, ChoiceState, DialogAnchor, DialogTarget, make_select};
@@ -51,6 +55,7 @@ enum Page {
 enum Review {
     Types(TypeReview),
     Example(Box<ExampleReview>),
+    Preset(Box<PresetReview>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,7 +92,7 @@ struct JsonDialog {
     preview_control: Control,
     checked: Option<Report>,
     notice: Option<Result<String, String>>,
-    preset: Option<PathBuf>,
+    preset: Option<PresetSource>,
     clipboard: Option<(u64, Option<crate::ClipboardFingerprint>)>,
     picking: bool,
     anchor: DialogAnchor,
@@ -224,14 +229,17 @@ impl JsonDialog {
                 return;
             }
             let Ok((input, scope, mapping, example)) = weak.update(cx, |s, _| {
-                let mut mapping = s.mapping.clone();
+                let mut mapping = match &s.review {
+                    Some(Review::Preset(review)) => review.profile.mapping.clone(),
+                    _ => s.mapping.clone(),
+                };
                 let example = match &s.review {
                     Some(Review::Types(review)) => {
                         review.apply(&mut mapping);
                         None
                     }
                     Some(Review::Example(review)) => Some(Arc::clone(&review.example)),
-                    None => None,
+                    Some(Review::Preset(_)) | None => None,
                 };
                 (s.input.clone(), s.scope, mapping, example)
             }) else {
@@ -320,7 +328,7 @@ impl JsonDialog {
                     } else if pane == Pane::Schema {
                         mapping.json_schema(input.headers.len())
                     } else {
-                        input.command(scope, &mapping, preset.as_deref())
+                        input.command(scope, &mapping, preset.as_ref())
                     }
                 })
                 .await;
@@ -516,16 +524,24 @@ impl JsonDialog {
                         Err("Clipboard changed during conversion. Copy again to replace it.".into())
                     }
                 }
-                Ok(Done::Loaded(path, mapping)) => {
-                    self.mapping = mapping;
-                    self.checked = None;
-                    self.rebuild(window, cx);
+                Ok(Done::Loaded(path, profile)) if profile.changes.is_empty() => {
+                    let name = filename(&path);
+                    self.accept_preset(path, profile, window, cx);
+                    Ok(format!("Loaded {name}"))
+                }
+                Ok(Done::Loaded(path, profile)) => {
+                    self.show_preview = false;
+                    self.pane = Pane::Preview;
+                    self.anchor.focus(window, cx);
+                    self.review = Some(Review::Preset(Box::new(PresetReview::new(path, profile))));
                     self.schedule_preview(false, cx);
-                    self.preset = Some(path.clone());
-                    Ok(format!("Loaded {}", filename(&path)))
+                    Ok("Headers changed. Review this preview before using the preset.".into())
                 }
                 Ok(Done::Saved(path)) => {
-                    self.preset = Some(path.clone());
+                    self.preset = Some(PresetSource {
+                        path: path.clone(),
+                        match_headers: false,
+                    });
                     self.update_snippet(false, cx);
                     Ok(format!("Saved preset {}", filename(&path)))
                 }

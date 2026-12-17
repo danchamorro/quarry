@@ -1051,3 +1051,69 @@ fn unmapped_late_columns_follow_the_input_header_mode() {
     assert!(mapping.validate(2).is_ok());
     assert_eq!(mapping.fields[0].key, "column_2");
 }
+
+#[test]
+fn preset_rebind_is_exact_case_sensitive_and_never_creates_a_new_output_field() {
+    let (dir, source, _) = input(b"extra,name,qty\nhidden,Lee,3\n", true);
+    let saved = ["qty", "unused", "name"].map(|s| Some(s.to_owned()));
+    let current = ["extra", "name", "qty"].map(|s| Some(s.to_owned()));
+    let mut m = Mapping::new(&saved, 0..3);
+    m.fields[0].kind = Kind::Integer;
+    m.fields[1].included = false;
+    let p = dir.path().join("rules.json");
+    m.save_profile(&p, &saved).unwrap();
+    let proposed = Mapping::review_profile(&p, &current).unwrap();
+    assert_eq!(
+        proposed.changes,
+        [
+            HeaderChange::Moved { from: 0, to: 2 },
+            HeaderChange::Removed {
+                from: 1,
+                name: "unused".into()
+            },
+            HeaderChange::Moved { from: 2, to: 1 },
+            HeaderChange::Added(0),
+        ]
+    );
+    assert_eq!(proposed.mapping.fields[2].column, 0);
+    assert!(!proposed.mapping.fields[2].included);
+    assert_eq!(
+        render(&source, &proposed.mapping),
+        "[{\"qty\":3,\"name\":\"Lee\"}]\n"
+    );
+    assert!(Mapping::load_profile(&p, &current).is_err());
+    assert_eq!(Mapping::load_profile(&p, &saved).unwrap(), m);
+    let changed = ["extra", " name", "qty"].map(|s| Some(s.to_owned()));
+    assert!(Mapping::review_profile(&p, &changed).is_err());
+}
+
+#[test]
+fn preset_parses_fields_before_headers_and_refuses_indices_outside_saved_layout() {
+    let headers = [Some("qty".to_owned())];
+    let preset = r#"{"fields":[{"column":1,"key":"quantity"}],"version":1,"headers":["qty"]}"#;
+    assert_eq!(
+        Mapping::from_profile_json(preset, &headers).unwrap().shape,
+        Shape::Objects
+    );
+    let (dir, _, _) = input(b"qty,new\n2,secret\n", true);
+    let path = dir.path().join("bad.json");
+    let current = [Some("qty".to_owned()), Some("new".to_owned())];
+    std::fs::write(&path, preset.replace("\"column\":1", "\"column\":2")).unwrap();
+    assert!(Mapping::review_profile(&path, &current).is_err());
+    for ambiguous in [
+        [Some("qty".to_owned()), Some("qty".to_owned())],
+        [None, None],
+    ] {
+        let mut mapping = Mapping::new(&ambiguous, 0..2);
+        mapping.shape = Shape::Arrays;
+        std::fs::write(&path, mapping.profile_json(&ambiguous).unwrap()).unwrap();
+        assert!(
+            Mapping::review_profile(&path, &ambiguous)
+                .unwrap()
+                .changes
+                .is_empty()
+        );
+        assert!(Mapping::load_profile_by_name(&path, &ambiguous).is_err());
+        assert!(Mapping::review_profile(&path, &current).is_err());
+    }
+}

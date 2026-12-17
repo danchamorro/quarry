@@ -730,6 +730,7 @@ impl Render for JsonDialog {
         let height = (window.viewport_size().height - px(chrome)).clamp(px(180.), px(510.));
         let (fields, kind) = match &self.review {
             Some(Review::Example(review)) => (review.example.fields.len(), "target field"),
+            Some(Review::Preset(review)) => (review.profile.mapping.field_count(), "field"),
             _ => (self.mapping.field_count(), "field"),
         };
         let mut detail_text = format!(
@@ -762,6 +763,7 @@ impl Render for JsonDialog {
                 el.child(match &self.review {
                     Some(Review::Types(review)) => self.suggestions_panel(review, cx),
                     Some(Review::Example(review)) => self.example_panel(review, cx),
+                    Some(Review::Preset(review)) => self.preset_panel(review, cx),
                     None => self.settings(p, locked, cx),
                 })
             })
@@ -820,6 +822,7 @@ impl Render for JsonDialog {
             .child(match &self.review {
                 Some(Review::Types(review)) => self.suggestions_footer(review, cx),
                 Some(Review::Example(review)) => self.example_footer(review, cx),
+                Some(Review::Preset(_)) => self.preset_footer(cx),
                 None => self.footer(locked, cx),
             })
     }

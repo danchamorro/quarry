@@ -1,8 +1,9 @@
 //! Versioned, opt-in, local JSON presets. A preset binds to the exact input
 //! schema. It contains no rows, paths, filters or destination permissions.
 use super::syntax::{Cursor, quote};
-use super::{Field, Kind, MAX_PROFILE_BYTES, Mapping};
+use super::{Field, Kind, MAX_PROFILE_BYTES, Mapping, Shape};
 use crate::{FilterExportOutcome, MAX_TRANSFORMATION_COLUMNS, export::ExportTarget};
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::io::Read;
 use std::path::Path;
@@ -80,51 +81,92 @@ impl Mapping {
     }
 
     pub fn from_profile_json(text: &str, headers: &[Option<String>]) -> Result<Self, String> {
+        Profile::parse(text)?.strict(headers)
+    }
+
+    pub fn load_profile(path: &Path, headers: &[Option<String>]) -> Result<Self, String> {
+        Profile::read(path)?.strict(headers)
+    }
+
+    /// Prepare a proposed mapping for explicit review if the schema changed.
+    /// Exact positional matches keep supporting headerless and duplicate inputs.
+    pub fn review_profile(path: &Path, headers: &[Option<String>]) -> Result<ProfileMatch, String> {
+        let profile = Profile::read(path)?;
+        if profile.headers == headers {
+            return Ok(ProfileMatch {
+                mapping: profile.mapping,
+                changes: Vec::new(),
+            });
+        }
+        profile.by_name(headers)
+    }
+
+    /// A CLI caller opting into matching by name always requires unique names,
+    /// even when this particular file happens to have the same column order.
+    pub fn load_profile_by_name(path: &Path, headers: &[Option<String>]) -> Result<Self, String> {
+        Ok(Profile::read(path)?.by_name(headers)?.mapping)
+    }
+}
+
+/// All column numbers in this model are zero-based. A moved or newly ignored
+/// column points into the current headers. A removed name has no such index.
+#[derive(Debug, Eq, PartialEq)]
+pub enum HeaderChange {
+    Moved { from: usize, to: usize },
+    Added(usize),
+    Removed { from: usize, name: String },
+}
+
+#[derive(Debug)]
+pub struct ProfileMatch {
+    pub mapping: Mapping,
+    pub changes: Vec<HeaderChange>,
+}
+
+struct Profile {
+    headers: Vec<Option<String>>,
+    mapping: Mapping,
+}
+
+impl Profile {
+    fn parse(text: &str) -> Result<Self, String> {
         if text.len() > MAX_PROFILE_BYTES {
             return Err("Preset exceeds 16 MiB.".into());
         }
         let mut parser = Cursor::for_profile(text);
-        let mut mapping = Self::new(headers, []);
+        // JSON object member order is immaterial. Decode indices against the
+        // preset's own width before attempting a match against the new file.
+        let mut mapping = Mapping::new(&[], []);
         let mut version = None;
-        let mut bound = false;
+        let mut headers = None;
+        let mut shape = None;
         parser.object(|name, c| {
             match name {
                 "version" => version = Some(c.unsigned()?),
                 "headers" => {
-                    let mut n = 0;
+                    let mut saved = Vec::new();
                     c.array(|c| {
-                        let item = if c.null() { None } else { Some(c.string()?) };
-                        if headers.get(n).map(Option::as_deref) != Some(item.as_deref()) {
-                            return Err(format!(
-                                "Preset header mismatch at column {}. Expected {}, found {}.",
-                                n + 1,
-                                header_label(item.as_deref()),
-                                headers
-                                    .get(n)
-                                    .map(|s| header_label(s.as_deref()))
-                                    .unwrap_or_else(|| "a missing column".into())
-                            ));
+                        if saved.len() >= MAX_TRANSFORMATION_COLUMNS {
+                            return Err("Too many preset headers.".into());
                         }
-                        n += 1;
+                        let item = if c.null() {
+                            None
+                        } else {
+                            Some(c.string()?.into_owned())
+                        };
+                        saved.push(item);
                         Ok(())
                     })?;
-                    if n != headers.len() {
-                        return Err(format!(
-                            "The input has an extra column {} ({}). Review the preset.",
-                            n + 1,
-                            header_label(headers[n].as_deref())
-                        ));
-                    }
-                    bound = true;
+                    headers = Some(saved);
                 }
                 "format" => mapping.format = c.string()?.parse()?,
-                "shape" => mapping.shape = c.string()?.parse()?,
+                "shape" => shape = Some(c.string()?.parse()?),
                 "keyStyle" => mapping.key_style = c.string()?.parse()?,
                 "keyColumn" => {
                     mapping.key_column = if c.null() {
                         None
                     } else {
-                        Some(column(c, headers.len())?)
+                        Some(column(c, MAX_TRANSFORMATION_COLUMNS)?)
                     }
                 }
                 "nest" => {
@@ -158,7 +200,7 @@ impl Mapping {
                     let mut separator = "|".to_owned();
                     c.object(|key_name, c| {
                         match key_name {
-                            "column" => index = Some(column(c, headers.len())?),
+                            "column" => index = Some(column(c, MAX_TRANSFORMATION_COLUMNS)?),
                             "key" => key = Some(c.string()?.into_owned()),
                             "included" => included = c.boolean()?,
                             "type" => kind = c.string()?.parse()?,
@@ -181,25 +223,141 @@ impl Mapping {
             Ok(())
         })?;
         parser.finish()?;
-        if version != Some(1) || !bound {
+        let (Some(1), Some(headers)) = (version, headers) else {
             return Err(
                 "Expected a Quarry JSON export preset with version 1 and input headers.".into(),
             );
-        }
+        };
+        mapping.shape = shape.unwrap_or_else(|| Mapping::new(&headers, []).shape);
         mapping.validate(headers.len())?;
-        Ok(mapping)
+        Ok(Self { headers, mapping })
     }
 
-    pub fn load_profile(path: &Path, headers: &[Option<String>]) -> Result<Self, String> {
+    fn read(path: &Path) -> Result<Self, String> {
         let input = crate::open_regular_file_nofollow(path).map_err(|e| e.to_string())?;
         let mut text = String::new();
         input
             .take(MAX_PROFILE_BYTES as u64 + 1)
             .read_to_string(&mut text)
             .map_err(|e| e.to_string())?;
-        Self::from_profile_json(&text, headers)
+        Self::parse(&text)
     }
 
+    fn strict(self, headers: &[Option<String>]) -> Result<Mapping, String> {
+        for (n, saved) in self.headers.iter().enumerate() {
+            if headers.get(n) != Some(saved) {
+                return Err(format!(
+                    "Preset header mismatch at column {}. Expected {}, found {}. Review the input or use --match-headers for reordered columns.",
+                    n + 1,
+                    header_label(saved.as_deref()),
+                    headers
+                        .get(n)
+                        .map(|s| header_label(s.as_deref()))
+                        .unwrap_or_else(|| "a missing column".into())
+                ));
+            }
+        }
+        if headers.len() > self.headers.len() {
+            let n = self.headers.len();
+            return Err(format!(
+                "The input has an extra column {} ({}). Review the preset or use --match-headers to exclude new columns.",
+                n + 1,
+                header_label(headers[n].as_deref())
+            ));
+        }
+        Ok(self.mapping)
+    }
+
+    fn by_name(self, headers: &[Option<String>]) -> Result<ProfileMatch, String> {
+        let previous = positions(&self.headers, "preset")?;
+        let current = positions(headers, "input")?;
+        let mut changes = Vec::new();
+        let mut lookup = Vec::with_capacity(self.headers.len());
+        for (from, name) in self.headers.iter().enumerate() {
+            let name = name.as_deref().expect("checked by positions");
+            let destination = current.get(name).copied();
+            lookup.push(destination);
+            match destination {
+                Some(to) if to != from => changes.push(HeaderChange::Moved { from, to }),
+                None => changes.push(HeaderChange::Removed {
+                    from,
+                    name: name.to_owned(),
+                }),
+                _ => {}
+            }
+        }
+        let missing = |index: usize| {
+            format!(
+                "Missing required header {} from preset column {}. Check the spelling or update the mapping.",
+                header_label(self.headers[index].as_deref()),
+                index + 1
+            )
+        };
+        let mut mapping = self.mapping;
+        if let Some(key) = mapping.key_column {
+            mapping.key_column = lookup[key];
+            if mapping.shape == Shape::Map && mapping.key_column.is_none() {
+                return Err(missing(key));
+            }
+        }
+        let mut fields = Vec::with_capacity(headers.len());
+        for mut field in mapping.fields {
+            if let Some(to) = lookup[field.column] {
+                field.column = to;
+                fields.push(field);
+            } else if field.included {
+                return Err(missing(field.column));
+            }
+        }
+        // Never opt a newly arrived column into an export. Keep it available
+        // as an unchecked field if the user later wants to edit the mapping.
+        for (to, name) in headers.iter().enumerate() {
+            let name = name.as_deref().expect("checked by positions");
+            if !previous.contains_key(name) {
+                changes.push(HeaderChange::Added(to));
+                fields.push(Field {
+                    column: to,
+                    key: name.to_owned(),
+                    included: false,
+                    kind: Kind::Text,
+                    separator: "|".into(),
+                });
+            }
+        }
+        mapping.fields = fields;
+        mapping.validate(headers.len())?;
+        Ok(ProfileMatch { mapping, changes })
+    }
+}
+
+fn positions<'a>(
+    headers: &'a [Option<String>],
+    source: &str,
+) -> Result<HashMap<&'a str, usize>, String> {
+    if headers.len() > MAX_TRANSFORMATION_COLUMNS {
+        return Err("Too many headers for JSON export.".into());
+    }
+    let mut by_name = HashMap::with_capacity(headers.len());
+    for (i, header) in headers.iter().enumerate() {
+        let Some(name) = header.as_deref().filter(|h| !h.trim().is_empty()) else {
+            return Err(format!(
+                "Cannot match by name. The {source} has a blank header at column {}.",
+                i + 1
+            ));
+        };
+        if let Some(first) = by_name.insert(name, i) {
+            return Err(format!(
+                "Cannot match by name. The {source} has duplicate header {} at columns {} and {}.",
+                header_label(Some(name)),
+                first + 1,
+                i + 1
+            ));
+        }
+    }
+    Ok(by_name)
+}
+
+impl Mapping {
     pub fn save_profile(&self, path: &Path, headers: &[Option<String>]) -> Result<(), String> {
         let data = self.profile_json(headers)?;
         crate::reject_compressed_destination(path).map_err(|e| e.to_string())?;

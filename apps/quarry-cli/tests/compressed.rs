@@ -1211,3 +1211,73 @@ fn convert_example_binds_target_paths_and_freezes_a_repeatable_preset() {
             .contains("requires --example")
     );
 }
+
+#[test]
+fn convert_matches_reordered_presets_only_by_explicit_unique_header_name() {
+    let f = Fixture::new();
+    let source = text(&f.path("orders.csv"));
+    let profile = text(&f.path("orders.json"));
+    let revised = text(&f.path("revised.json"));
+    let base = ["convert", &source, "--header", "first-row"];
+    std::fs::write(&source, "order_id,qty,name,internal\n007,2,Ada,omit\n").unwrap();
+    let original = f.run(
+        &[
+            &base[..],
+            &[
+                "--key",
+                "order_id",
+                "--columns",
+                "name,qty",
+                "--type",
+                "qty=integer",
+                "--rename",
+                "name=buyer",
+                "--preview",
+                "1",
+                "--save-profile",
+                &profile,
+            ],
+        ]
+        .concat(),
+    );
+    let expected = "{\"007\":{\"buyer\":\"Ada\",\"qty\":2}}\n";
+    assert_eq!(success(&original), expected);
+    let load = [&base[..], &["--profile", &profile]].concat();
+    let adapt = [&load[..], &["--match-headers"]].concat();
+    std::fs::write(
+        &source,
+        "name,secret,order_id,qty\nAda,do_not_export,007,2\n",
+    )
+    .unwrap();
+    let strict = f.run(&[&load[..], &["--output", "-"]].concat());
+    assert!(failure(&strict).contains("header mismatch") && strict.stdout.is_empty());
+    let result = f.run(&[&adapt[..], &["--preview", "1", "--save-profile", &revised]].concat());
+    assert_eq!(success(&result), expected);
+    assert!(
+        !std::fs::read_to_string(&revised)
+            .unwrap()
+            .contains("do_not_export")
+    );
+    assert_eq!(
+        success(&f.run(&[&base[..], &["--profile", &revised, "--output", "-"]].concat())),
+        expected
+    );
+    let standalone = f.run(&[&base[..], &["--match-headers", "--check"]].concat());
+    assert!(failure(&standalone).contains("requires --profile"));
+    for (header, reason) in [
+        ("name,name,order_id,qty", "duplicate"),
+        ("name,,order_id,qty", "blank"),
+        ("name,other,Order_id,qty", "order_id"),
+        ("name,other,order_id,total", "qty"),
+    ] {
+        std::fs::write(&source, format!("{header}\nAda,private,007,2\n")).unwrap();
+        let result = f.run(&[&adapt[..], &["--output", "-"]].concat());
+        let diagnostic = failure(&result);
+        assert!(
+            result.stdout.is_empty()
+                && diagnostic.contains(reason)
+                && !diagnostic.contains("private"),
+            "{diagnostic}"
+        );
+    }
+}

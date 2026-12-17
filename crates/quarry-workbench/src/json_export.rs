@@ -5,8 +5,8 @@ use crate::{
     Document, DocumentId, DocumentLease, FdBudgetLedger, FdCategory, FdLease, MAX_COPY_BYTES,
 };
 use quarry_core::json_export::{
-    Control, Example, Format, Mapping, Problems, Report, Review, Sample, Shape, Source, Staged,
-    Suggestions,
+    Control, Example, Format, Mapping, Problems, ProfileMatch, Report, Review, Sample, Shape,
+    Source, Staged, Suggestions,
 };
 use quarry_core::json_export::{Empty, KeyStyle, Kind, Missing};
 use quarry_core::{BoundaryTrust, CaseSensitivity, MAX_TRANSFORMATION_COLUMNS};
@@ -55,6 +55,12 @@ impl Revision {
             filter: doc.filter_query_generation,
         }
     }
+}
+
+#[derive(Clone)]
+pub struct PresetSource {
+    pub path: PathBuf,
+    pub match_headers: bool,
 }
 
 pub struct Input {
@@ -347,7 +353,7 @@ impl Input {
         &self,
         scope: usize,
         mapping: &Mapping,
-        preset: Option<&Path>,
+        preset: Option<&PresetSource>,
     ) -> Result<String, String> {
         let unavailable = if self.section {
             "This command would read the whole file. Export the open section here instead."
@@ -359,16 +365,21 @@ impl Input {
         let mut cmd = self.scoped_command(scope).ok_or(unavailable)?;
         self.validate_scope(scope, mapping)?;
         mapping.validate(self.headers.len())?;
-        if let Some(path) = preset {
+        if let Some(preset) = preset {
             write!(
                 cmd,
                 " --profile {}",
                 shell_arg(
-                    path.to_str()
+                    preset
+                        .path
+                        .to_str()
                         .ok_or("The preset path must be valid UTF-8.")?
                 )
             )
             .unwrap();
+            if preset.match_headers {
+                cmd.push_str(" --match-headers");
+            }
         } else {
             write!(
                 cmd,
@@ -517,7 +528,7 @@ pub enum Done {
     Invalid(Problems),
     Written(PathBuf, Report),
     Copied(String),
-    Loaded(PathBuf, Mapping),
+    Loaded(PathBuf, ProfileMatch),
     Saved(PathBuf),
 }
 
@@ -664,9 +675,9 @@ impl Workflow {
                         Done::Copied(source.clipboard(&mapping, MAX_COPY_BYTES, control)?)
                     }
                     Action::LoadPreset(path) => {
-                        let mapping = Mapping::load_profile(&path, &snapshot.headers)?;
-                        snapshot.validate_scope(scope, &mapping)?;
-                        Done::Loaded(path, mapping)
+                        let proposal = Mapping::review_profile(&path, &snapshot.headers)?;
+                        snapshot.validate_scope(scope, &proposal.mapping)?;
+                        Done::Loaded(path, proposal)
                     }
                     Action::SavePreset(path) => {
                         mapping.save_profile(&path, &snapshot.headers)?;
@@ -882,7 +893,14 @@ mod tests {
         );
         assert!(
             input
-                .command(2, &mapping, Some(Path::new("test.json")))
+                .command(
+                    2,
+                    &mapping,
+                    Some(&PresetSource {
+                        path: "test.json".into(),
+                        match_headers: false
+                    })
+                )
                 .is_err()
         );
         drop(input);
@@ -945,6 +963,30 @@ mod tests {
     }
 
     #[test]
+    fn reordered_presets_cannot_reveal_hidden_fields_or_an_excluded_key() {
+        let (dir, mut doc) = document();
+        doc.columns.visible = vec![0, 1];
+        doc.bump_view_revision();
+        let input = capture(&doc);
+        let previous = ["paid", "ID", "name"].map(|s| Some(s.to_owned()));
+        for as_key in [false, true] {
+            let mut mapping = Mapping::new(&previous, 0..3);
+            if as_key {
+                mapping.shape = Shape::Map;
+                mapping.key_column = Some(0);
+                mapping.fields[0].included = false;
+            }
+            let path = dir.path().join(format!("preset-{as_key}.json"));
+            mapping.save_profile(&path, &previous).unwrap();
+            let mut w = Workflow::default();
+            start(&mut w, &doc, &input, Action::LoadPreset(path));
+            assert!(
+                matches!(finish(&mut w,&doc), Err(message) if message.contains("outside this scope"))
+            );
+        }
+    }
+
+    #[test]
     fn checked_bytes_match_copy_and_file_and_cli_uses_quoted_preset_path() {
         let (dir, doc) = document();
         let input = capture(&doc);
@@ -952,7 +994,10 @@ mod tests {
             .command(
                 0,
                 &input.default_mapping(0),
-                Some(Path::new("/tmp/my 'preset'.json")),
+                Some(&PresetSource {
+                    path: "/tmp/my 'preset'.json".into(),
+                    match_headers: false,
+                }),
             )
             .unwrap();
         assert!(command.contains("it'\\''s orders.csv'"));
@@ -988,6 +1033,7 @@ mod tests {
         let Done::Loaded(_, m) = finish(&mut w, &doc).unwrap() else {
             panic!()
         };
-        assert_eq!(m, input.default_mapping(0));
+        assert!(m.changes.is_empty());
+        assert_eq!(m.mapping, input.default_mapping(0));
     }
 }
