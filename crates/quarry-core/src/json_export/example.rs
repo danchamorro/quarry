@@ -72,9 +72,6 @@ impl Example {
             .clone();
             field.key.clone_from(&binding.key);
             field.kind = binding.kind;
-            if field.kind == Kind::List && !super::valid_separator(&field.separator) {
-                field.separator = "|".into();
-            }
             mapping.fields.push(field);
         }
         for source in &base.fields {
@@ -82,6 +79,11 @@ impl Example {
                 let mut field = source.clone();
                 field.included = false;
                 mapping.fields.push(field);
+            }
+        }
+        for field in &mut mapping.fields {
+            if !super::valid_separator(&field.separator) {
+                field.separator = "|".into();
             }
         }
         mapping.validate(width)?;
@@ -340,28 +342,23 @@ impl Layout {
         } else {
             None
         };
-        let mut fields: Vec<_> = selected
-            .into_iter()
-            .map(|t| Binding {
-                key: t.path.join(separator.as_deref().unwrap_or("")),
-                column: t.column,
-                kind: t.kind,
-            })
-            .collect();
-        // Never reuse one source silently. Keep unique matches, and ask
-        // the caller to choose for every competing path.
+        // Resolve conflicts between inferred matches only. Explicit bindings
+        // outrank guesses, and apply() diagnoses two explicit uses by name.
         let mut seen = HashSet::new();
         let mut duplicates = HashSet::new();
-        for column in fields.iter().filter_map(|f| f.column) {
+        for column in selected.iter().filter_map(|t| t.column) {
             if !seen.insert(column) {
                 duplicates.insert(column);
             }
         }
-        for field in &mut fields {
-            if field.column.is_some_and(|c| duplicates.contains(&c)) {
-                field.column = None;
-            }
-        }
+        let fields = selected
+            .into_iter()
+            .map(|t| Binding {
+                key: t.path.join(separator.as_deref().unwrap_or("")),
+                column: t.column.filter(|c| t.explicit || !duplicates.contains(c)),
+                kind: t.kind,
+            })
+            .collect();
         Ok(Example { fields, separator })
     }
 }

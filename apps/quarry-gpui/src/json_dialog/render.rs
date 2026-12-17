@@ -105,7 +105,8 @@ impl JsonDialog {
                         ))
                         .small()
                         .disabled(locked)
-                        .on_click(cx.listener(|s, _, _, cx| {
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.anchor.focus(w, cx);
                             let result = s.mapping.skip_unnamed(&s.input.headers);
                             if result.is_ok() {
                                 s.changed(cx);
@@ -288,7 +289,8 @@ impl JsonDialog {
                     .small()
                     .accessibility_label(format!("Remove null marker {short}"))
                     .disabled(locked)
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.anchor.focus(w, cx);
                         s.mapping.null_values.remove(i);
                         s.changed(cx);
                     }))
@@ -737,7 +739,8 @@ impl JsonDialog {
                     Button::new("json-cancel")
                         .small()
                         .label("Cancel job")
-                        .on_click(cx.listener(|s, _, _, cx| {
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.anchor.focus(w, cx);
                             s.target.controller.read(cx).json().cancel();
                             cx.notify();
                         })),

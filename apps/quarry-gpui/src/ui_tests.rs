@@ -11508,6 +11508,38 @@ fn json_missing_selection_keeps_the_window_usable_and_never_widens_scope(cx: &mu
     .unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn json_file_menu_gives_the_dialog_immediate_keyboard_focus(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, _, _) = json_grid_fixture(cx, &dir.path().join("menu.csv"), "id,name\n007,Ada\n");
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.within("app-menu-bar").within(1usize).click("menu", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let item = snapshots(w)
+            .into_iter()
+            .find(|e| e.label() == Some("Export to JSON…"))
+            .unwrap();
+        w.within("popup-menu")
+            .click(item.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("json-close").visible());
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(w, cx));
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn json_cell_menu_gives_the_dialog_immediate_keyboard_focus(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -12126,6 +12158,35 @@ fn json_preset_header_review_requires_a_decision_and_replays_that_decision(
             command.contains("old.json' --match-headers --output -"),
             "{command}"
         );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn json_skip_unnamed_keeps_keyboard_focus_when_its_button_disappears(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, _, _) = open_json_fixture(cx, &dir.path().join("blank.csv"), "id,,city\n1,x,Lima\n");
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        for _ in 0..40 {
+            if w.find("json-skip-unnamed").focused() == Some(true) {
+                break;
+            }
+            w.press("tab", cx);
+            w.render_frame(cx);
+        }
+        assert_eq!(w.find("json-skip-unnamed").focused(), Some(true));
+        w.press("space", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("json-skip-unnamed").is_none());
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(w, cx));
     })
     .unwrap();
 }

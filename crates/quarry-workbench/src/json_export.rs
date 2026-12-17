@@ -252,7 +252,10 @@ fn shell_arg(value: &str) -> String {
 }
 
 fn command_prefix(doc: &Document) -> Option<String> {
-    let path = doc.logical_path.to_str()?;
+    // The shell may run in a different directory. This also disambiguates
+    // dash-prefixed names (including a literal "-") from options and stdin.
+    let absolute = std::path::absolute(&doc.logical_path).ok()?;
+    let path = absolute.to_str()?;
     let sep = doc.session.dialect.delimiter;
     if !sep.is_ascii() || sep == 0 {
         return None;
@@ -952,6 +955,23 @@ mod tests {
         assert!(input.command(0, &m, None).unwrap_err().contains("Save"));
         input.edited = false;
         assert!(!input.command(0, &m, None).unwrap_err().contains("Save"));
+    }
+
+    #[test]
+    fn command_disambiguates_relative_file_names_from_options_and_stdin() {
+        let (_dir, mut doc) = document();
+        for name in ["-orders.csv", "-", "--help", "it's orders.csv"] {
+            doc.logical_path = name.into();
+            let absolute = std::env::current_dir().unwrap().join(name);
+            let prefix = command_prefix(&doc).unwrap();
+            assert!(
+                prefix.starts_with(&format!(
+                    "quarry convert {} ",
+                    shell_arg(absolute.to_str().unwrap())
+                )),
+                "{prefix}"
+            );
+        }
     }
 
     #[test]

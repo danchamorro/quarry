@@ -291,7 +291,10 @@ pub fn headers_for_session(session: &Session, width: usize) -> Result<Vec<Option
 /// Only headerless inputs accept a bare number as a position. A missing
 /// numeric header must never silently redirect a mapping to a different field.
 pub fn resolve_column(headers: &[Option<String>], value: &str) -> Result<usize, String> {
-    if !value.starts_with('#') {
+    let position = value
+        .strip_prefix('#')
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if position.is_none() {
         let mut found = headers
             .iter()
             .enumerate()
@@ -305,8 +308,7 @@ pub fn resolve_column(headers: &[Option<String>], value: &str) -> Result<usize, 
             return Ok(index);
         }
     }
-    value
-        .strip_prefix('#')
+    position
         .or_else(|| headers.iter().all(Option::is_none).then_some(value))
         .and_then(|n| n.parse::<usize>().ok())
         .and_then(|n| n.checked_sub(1))

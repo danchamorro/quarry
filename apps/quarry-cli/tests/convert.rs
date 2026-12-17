@@ -10,6 +10,62 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 #[test]
+fn convert_distinguishes_duplicate_explicit_bindings_from_inferred_matches() {
+    let f = Fixture::new();
+    let file = text(&f.path("input.csv"));
+    let example = text(&f.path("example.json"));
+    std::fs::write(&file, "x,y\n1,2\n").unwrap();
+    std::fs::write(&example, r#"{"a":"","y":""}"#).unwrap();
+    let args = [
+        "convert",
+        &file,
+        "--header",
+        "first-row",
+        "--example",
+        &example,
+        "--check",
+    ];
+    let duplicate = f.run(&[&args[..], &["--bind", "a=x", "--bind", "y=x"]].concat());
+    let collision = f.run(&[&args[..], &["--bind", "a=y"]].concat());
+    assert!(failure(&duplicate).contains(r#""a" and "y" both use column 1"#));
+    assert!(failure(&collision).contains(r#"Choose a source column for "y""#));
+}
+
+#[test]
+fn convert_requires_a_format_for_json_presets_with_json_lines_destinations() {
+    let f = Fixture::new();
+    let path = text(&f.path("data.csv"));
+    let profile = text(&f.path("pretty.json"));
+    std::fs::write(&path, "id,name\n01,Ada\n02,Kim\n").unwrap();
+    let base = ["convert", &path, "--header", "first-row"];
+    success(
+        &f.run(
+            &[
+                &base[..],
+                &["--pretty", "--check", "--save-profile", &profile],
+            ]
+            .concat(),
+        ),
+    );
+    let args = [&base[..], &["--profile", &profile]].concat();
+    let expected = "{\"id\":\"01\",\"name\":\"Ada\"}\n{\"id\":\"02\",\"name\":\"Kim\"}\n";
+    for suffix in ["jsonl", "NDJSON"] {
+        let out = f.path(&format!("data.{suffix}"));
+        let name = text(&out);
+        let export = [&args[..], &["--output", &name]].concat();
+        let result = f.run(&export);
+        assert!(failure(&result).contains("--to ndjson"));
+        assert!(!out.exists());
+        success(&f.run(&[&export[..], &["--to", "ndjson"]].concat()));
+        assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    }
+    let file = f.path("explicit.jsonl");
+    success(&f.run(&[&args[..], &["--to", "json", "--output", &text(&file)]].concat()));
+    assert!(std::fs::read_to_string(file).unwrap().starts_with("[\n  {"));
+    assert!(success(&f.run(&[&args[..], &["--output", "-"]].concat())).starts_with("[\n  {"));
+}
+
+#[test]
 fn convert_requires_explicit_positions_when_headers_are_present() {
     let f = Fixture::new();
     let file = text(&f.path("numbers.csv"));
@@ -722,6 +778,169 @@ fn convert_matches_reordered_presets_only_by_explicit_unique_header_name() {
             "{diagnostic}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn copied_desktop_commands_reproduce_export_bytes_for_files_and_filtered_selections() {
+    use quarry_core::json_export::{Control, Format, Kind};
+    use quarry_core::{
+        CaseSensitivity, FilterOperator, FilterQuery, HeaderMode, OpenOptions, Session,
+    };
+    use quarry_workbench::{
+        DisplayCellCoord, Document, DocumentId, FdBudgetLedger, json_export::Scope,
+    };
+
+    let f = Fixture::new();
+    let path = f.path("it's orders.csv");
+    let data = "id,total,tags,paid,note\n001,12.30,rush|a,true,YES\n002,3.40,b,false,no\n003,7.00,a||c,false,Yes\n004,21.00,d,true,yes\n";
+    std::fs::write(&path, data).unwrap();
+    let options = OpenOptions {
+        header_mode: HeaderMode::FirstRow,
+        ..Default::default()
+    };
+    let mut doc = Document::from_session(Session::open(&path, options).unwrap(), &path);
+    doc.index_cache_enabled = false;
+    doc.start_indexing().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while doc.job.is_some() {
+        doc.poll().unwrap();
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    doc.start_filter(FilterQuery::single_with_case(
+        4,
+        FilterOperator::Equals,
+        b"yes".to_vec(),
+        CaseSensitivity::Insensitive,
+    ))
+    .unwrap();
+    while doc.filter_job.is_some() || doc.filter_rows_loading() {
+        doc.poll_filter().unwrap();
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    doc.set_cell_range(DisplayCellCoord::new(1, 0), DisplayCellCoord::new(2, 3))
+        .unwrap();
+    let input = doc
+        .json_input(DocumentId::new(1), FdBudgetLedger::default(), None)
+        .unwrap();
+    for (case, scope) in [Scope::All, Scope::View, Scope::Selection]
+        .into_iter()
+        .enumerate()
+    {
+        let i = input.scopes.iter().position(|p| p.scope == scope).unwrap();
+        let mut m = input.default_mapping(i);
+        m.nest = Some(".".into());
+        m.fields[0].key = "order.customer's id".into();
+        m.fields[1].kind = Kind::Auto;
+        m.fields[2].kind = Kind::List;
+        if case != 0 {
+            m.fields[3].kind = Kind::Auto;
+            if scope == Scope::View {
+                m.fields[4].included = false;
+            }
+            m.format = Format::Ndjson;
+            m.indent = 0;
+        }
+        let cmd = input.command(i, &m, None).unwrap();
+        let desktop = f.path(&format!("export-{case}.json"));
+        let report = input.scopes[i]
+            .source
+            .export(&m, &desktop, None, &Control::default())
+            .unwrap();
+        assert_eq!(report.rows, [4, 3, 2][case]);
+        // Only the fixture and the test binary participate. Never resolve an installed CLI.
+        let result = Command::new("/bin/sh")
+            .current_dir(f.path("."))
+            .env(
+                "PATH",
+                Path::new(env!("CARGO_BIN_EXE_quarry")).parent().unwrap(),
+            )
+            .args(["-c", &cmd])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{cmd}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.stdout, std::fs::read(desktop).unwrap(), "{cmd}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn convert_observes_the_final_write_error_when_the_reader_is_already_gone() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    let f = Fixture::new();
+    let file = f.path("input.csv");
+    std::fs::write(&file, "id,name\n01,Ada\n").unwrap();
+    for flags in [
+        &["--output", "-"][..],
+        &["--preview", "1"],
+        &["--check"],
+        &["--schema"],
+        &["--typescript"],
+    ] {
+        // A single write fits in the first buffer. Its error must surface on flush.
+        let (read, write) = UnixStream::pair().unwrap();
+        drop(read);
+        let result = Command::new(env!("CARGO_BIN_EXE_quarry"))
+            .arg("convert")
+            .arg(&file)
+            .args(["--header", "first-row"])
+            .args(flags)
+            .stdout(OwnedFd::from(write))
+            .output()
+            .unwrap();
+        let message = failure(&result).to_lowercase();
+        assert!(
+            message.contains("broken pipe") || message.contains("os error 32"),
+            "{flags:?} {message}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn convert_reports_compressed_cleanup_failures_after_dropping_the_source() {
+    use std::io::Read;
+    use std::process::Stdio;
+    let f = Fixture::new();
+    let path = f.path("orders.csv.gz");
+    let mut csv = b"id,name\n".to_vec();
+    csv.extend(b"00001,customer\n".repeat(150_000));
+    std::fs::write(&path, gzip(&csv)).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
+        .arg("convert")
+        .arg(path)
+        .args(["--header", "first-row", "--output", "-", "--temp-dir"])
+        .arg(f.scratch())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Keep the writer busy until an unrelated file prevents removing the directory.
+    child.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+    let private = std::fs::read_dir(f.scratch())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let sentinel = private.join("unowned");
+    std::fs::write(&sentinel, b"keep").unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+    assert_eq!(std::fs::read_dir(&private).unwrap().count(), 1);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("warning: Could not remove private working files"),
+        "{stderr}"
+    );
 }
 
 #[cfg(unix)]

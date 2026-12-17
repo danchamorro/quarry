@@ -1,7 +1,7 @@
 //! Conservative, opt-in suggestions for a fixed set of output types.
 //! A suggestion is derived from complete rows of the chosen scope. It never
 //! stores a cell value or changes how later mismatches are handled.
-use super::syntax::{embedded, integer, js_safe_integer, number};
+use super::syntax::{embedded, finite_magnitude, integer, js_safe_integer, number};
 use super::{Control, Kind, Mapping, Shape, Source};
 
 const SAMPLE_ROWS: u64 = 1_000;
@@ -115,7 +115,7 @@ impl Candidate {
         self.values += 1;
         let next = if text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("false") {
             Kind::Boolean
-        } else if number(text) && js_safe_integer(text) {
+        } else if number(text) && finite_magnitude(text) && js_safe_integer(text) {
             if integer(text) {
                 Kind::Integer
             } else {

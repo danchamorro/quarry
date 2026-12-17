@@ -40,6 +40,7 @@ This guide covers all user-facing features shipped through **v0.2.0-beta.10** (a
   - [Match an API example](#match-an-api-example)
   - [Choose individual keys or a whole JSON cell](#choose-individual-keys-or-a-whole-json-cell)
   - [Choose rows, keys and values](#choose-rows-keys-and-values)
+  - [Keep numbers and IDs intact](#keep-numbers-and-ids-intact)
   - [Check, save and repeat](#check-save-and-repeat)
   - [Convert from the terminal](#convert-from-the-terminal)
 - [Editing and reshaping data](#editing-and-reshaping-data)
@@ -526,8 +527,14 @@ Suppose the CSV contains a `customer` cell with `{"name":"Ada","privateNote":"in
 - **Output** offers an array of objects, an array of arrays, or a single object **Keyed by ID**. Headerless inputs start with arrays. If the first preview row contains your column names, close the dialog, choose **Format → Header → First row is header** and click **Reopen**. Map IDs remain text and must be present, nonblank and unique. You can uncheck the ID field to omit its copy inside each record. JSON supports compact output or 1–8 spaces of indentation. **JSON Lines** writes one compact record per line and excludes keyed maps. The desktop starts with JSON Lines for inputs at least 256 MiB when the scope exceeds 100 rows.
 - **Fields** lets you search, include, reorder, rename and type columns. Search for `private_`, for example, then choose **Exclude** to remove every match across all pages. Clear the search to see the remaining fields. Click a value or key in the preview to find its field. Choose **Key style** for `camelCase` or `snake_case`. Select **Nest keys by separator** to turn `user.address.city` into a nested object. Otherwise dots stay literal. Use **Repair blank or duplicate keys** to assign distinct names, including missing parts of paths such as `.id` or `user..name`. Switching to **Arrays** discards an invalid nesting separator. **Skip unnamed** excludes columns whose source headers are blank or missing. This can happen when a preamble or later row has extra cells. Review the unchecked fields before exporting. Resolve a conflict like `user` and `user.name` by renaming one key.
 - **Suggest types…** examines up to 1,000 rows of the included String fields. If suggestions are unavailable, check that at least one included field uses **String** and that the scope has data. Excluded columns keep their types when you toggle **Detect numbers and booleans**. Review the proposed rules and apply only the ones you want to enforce on later rows. **Detect numbers and booleans** uses **Auto** per cell instead. Strings are the default, so identifiers like `007` and long account numbers stay intact. Set a field explicitly to **String** to keep it as text.
-- **Integer** and **Number** require valid numeric spellings and preserve the written digits. **Boolean** accepts `true` and `false` regardless of case. **JSON** validates an embedded JSON value and writes it directly. **List** splits on a literal separator and preserves empty items. **Null** always produces `null`. If the consumer uses JavaScript, **Values → Protect JavaScript integers** keeps integers beyond ±9,007,199,254,740,991 as strings in Auto and flags them in numeric or embedded JSON fields.
+- **Boolean** accepts `true` and `false` regardless of case. **JSON** validates an embedded JSON value and writes it directly. **List** splits on a literal separator and preserves empty items. If you exclude a list column, you can export the other fields without finishing its separator. **Null** always produces `null`.
 - **Values** distinguishes an empty cell (default `""`) from a missing cell in a short row (default `null`). Object fields can also be omitted. Array positions always stay fixed. Enter each exact, case-sensitive null marker such as `N/A` and press Enter or **Add**. Without a marker, `NULL` stays text in string fields.
+
+### Keep numbers and IDs intact
+
+Choose **String** for IDs and exact decimals that your receiving application might round. **Integer** and **Number** preserve the original digits of valid numbers. A value like `1e400` would become infinity in many JSON readers. **Auto** keeps such values as text. **Number**, **Integer** and embedded **JSON** flag them during validation.
+
+For JavaScript, turn on **Values → Protect JavaScript integers** or use `--safe-integers`. Auto then keeps integers beyond ±9,007,199,254,740,991 as strings. Numeric and embedded JSON fields report an error for those integers.
 
 ### Check, save and repeat
 
@@ -537,7 +544,7 @@ In narrow windows, **Preview & code** and **Edit mapping** switch between the tw
 
 **Save preset…** writes the mapping, value rules and expected headers to a local `.quarry-json.json` file. It omits sample rows and source paths. **Load preset…** checks the input column count, header spelling and order. If columns have moved, review the proposed matches and preview before choosing **Match by name**. New columns stay unchecked. A missing required field, duplicate name or blank header blocks a remap. Choose your scope and filter separately. Only share a preset if its header names, output keys and null markers are safe to share.
 
-**TypeScript** and **Schema** describe the mapping, including optional and nullable fields. For JSON Lines they describe one record. **CLI** generates a shell command for a view that can be reproduced from disk. Save unsaved edits first. For a section, save it as a new file and open the copy. Review the command before sharing it, since it may contain paths and filter values.
+**TypeScript** and **Schema** describe the mapping, including optional and nullable fields. For JSON Lines they describe one record. **CLI** generates a shell command for a view that can be reproduced from disk. It uses the full input path, so you can paste it in a different directory. Save unsaved edits first. For a section, save it as a new file and open the copy. Review the command before sharing it, since it may contain paths and filter values.
 
 ### Convert from the terminal
 
@@ -554,7 +561,7 @@ quarry convert orders.csv --header first-row --profile orders.quarry-json.json -
 quarry convert - --header first-row --profile orders.quarry-json.json --to ndjson --output - < orders.csv
 ```
 
-To write the rules directly, use the header or a one-based position such as `'#3'`. With headers, `2` means the column named `2`. If that name disappears, the command fails. Use `'#2'` for the second column. Headerless files also accept bare numbers as positions. This command previews just three fields.
+To write the rules directly, use the header or a one-based position such as `'#3'`. With headers, `2` means the column named `2`. If that name disappears, the command fails. Quote names such as `'#'` and `'#Order'` so the shell passes them through. A hash followed only by digits always selects a position. If a column named `#2` is first, use `'#1'` to select it. Headerless files also accept bare numbers as positions. This command previews just three fields.
 
 ```sh
 quarry convert orders.csv --header first-row --columns order_id,amount,tags \
@@ -567,7 +574,7 @@ quarry convert orders.csv --header first-row --columns order_id,amount,tags \
 - Use `--skip-unnamed` to exclude columns with missing or blank source headers, or `--repair-keys` to include them with generated names.
 - `--infer-types` proposes and enforces fixed column types. `--auto-types` decides per cell.
 - With `--profile`, headers must match in order. Add `--match-headers` to accept reordered, unique, nonblank names with exactly the same spelling. New columns stay excluded, and missing unused columns are allowed. Use `--check --save-profile next-week.quarry-json.json` to validate and save the revised layout.
-- The preset sets the format unless you pass `--to`. Without a preset, `.ndjson` and `.jsonl` destinations select JSON Lines by default. Other output names and stdout default to JSON. Run `quarry convert --help` for all options.
+- The preset sets the format unless you pass `--to`. If a JSON preset conflicts with a `.ndjson` or `.jsonl` destination, choose `--to ndjson` for compact records or `--to json` to keep the JSON document. Without a preset, these extensions select JSON Lines. Other output names and stdout default to JSON. Run `quarry convert --help` for all options.
 
 For standard input (`-`), Quarry makes a private temporary copy so it can index the entire input. Use `--max-input-bytes` to cap that copy, `--max-decompressed-bytes` to cap expansion, and `--temp-dir` to choose scratch storage. `--progress` writes to standard error. Press `Ctrl+C` to interrupt. A pipe can contain partial output after a late error. Use a new output file for all-or-nothing publication.
 

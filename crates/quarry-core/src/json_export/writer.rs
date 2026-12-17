@@ -1,5 +1,7 @@
 use super::review::Collector;
-use super::syntax::{embedded, integer, js_safe_integer, number, quote, quote_fits};
+use super::syntax::{
+    embedded_bounded, finite_magnitude, integer, js_safe_integer, number, quote, quote_fits,
+};
 use super::{
     Empty, Field, Format, KeyStyle, Kind, MAX_INDENT, MAX_PROFILE_BYTES, Mapping, Missing, Shape,
 };
@@ -107,8 +109,9 @@ impl Encoder {
             if field.column >= width || !seen.insert(field.column) {
                 return Err("Every mapped column must exist and occur only once.".into());
             }
-            if field.separator.len() > super::MAX_SEPARATOR_BYTES
-                || (field.kind == Kind::List && field.separator.is_empty())
+            if field.included
+                && field.kind == Kind::List
+                && !super::valid_separator(&field.separator)
             {
                 return Err(format!(
                     "Column {} needs a list separator of 1 to 128 bytes.",
@@ -388,7 +391,8 @@ impl Encoder {
                 ));
             }
             Kind::Auto if number(text) => {
-                if self.mapping.safe_integers && !js_safe_integer(text) {
+                if !finite_magnitude(text) || (self.mapping.safe_integers && !js_safe_integer(text))
+                {
                     Kind::Text
                 } else {
                     Kind::Number
@@ -405,21 +409,30 @@ impl Encoder {
                         "expected an integer without leading zeros. Use string for IDs.",
                     ));
                 }
-                if !number(text) {
-                    return Err(invalid("expected a JSON number without leading zeros."));
+                if field.kind != Kind::Auto {
+                    if !number(text) {
+                        return Err(invalid("expected a JSON number without leading zeros."));
+                    }
+                    if !finite_magnitude(text) {
+                        return Err(invalid(
+                            "number exceeds the finite 64-bit floating-point range. Use string to preserve the value.",
+                        ));
+                    }
+                    if self.mapping.safe_integers && !js_safe_integer(text) {
+                        return Err(invalid(
+                            "integer exceeds the JavaScript safe range. Use string to keep every digit.",
+                        ));
+                    }
                 }
-                if self.mapping.safe_integers && !js_safe_integer(text) {
-                    return Err(invalid(
-                        "integer exceeds the JavaScript safe range. Use string to keep every digit.",
-                    ));
-                }
+                self.check_size(out.len().saturating_add(text.len()), row)?;
                 out.push_str(text);
             }
             Kind::Boolean if text.eq_ignore_ascii_case("true") => out.push_str("true"),
             Kind::Boolean if text.eq_ignore_ascii_case("false") => out.push_str("false"),
             Kind::Boolean => return Err(invalid("expected true or false.")),
             Kind::Json => {
-                embedded(out, text, self.mapping.safe_integers).map_err(|why| invalid(&why))?
+                embedded_bounded(out, text, self.mapping.safe_integers, self.record_limit)
+                    .map_err(|why| invalid(&why))?
             }
             Kind::List => {
                 let start = out.len();

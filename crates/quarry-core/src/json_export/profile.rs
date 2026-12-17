@@ -1,6 +1,6 @@
 //! Versioned, opt-in, local JSON presets. A preset binds to the exact input
 //! schema. It contains no rows, paths, filters or destination permissions.
-use super::syntax::{Cursor, quote};
+use super::syntax::{Cursor, quote, quote_fits};
 use super::{Field, Kind, MAX_PROFILE_BYTES, Mapping, Shape};
 use crate::{FilterExportOutcome, MAX_TRANSFORMATION_COLUMNS, export::ExportTarget};
 use std::collections::HashMap;
@@ -9,19 +9,54 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-fn strings(out: &mut String, values: impl Iterator<Item = Option<impl AsRef<str>>>) {
+const PROFILE_LIMIT: &str = "Preset exceeds 16 MiB.";
+
+fn quoted(out: &mut String, value: &str) -> Result<(), String> {
+    if !quote_fits(value, MAX_PROFILE_BYTES.saturating_sub(out.len())) {
+        return Err(PROFILE_LIMIT.into());
+    }
+    quote(out, value);
+    Ok(())
+}
+
+fn strings(
+    out: &mut String,
+    values: impl Iterator<Item = Option<impl AsRef<str>>>,
+) -> Result<(), String> {
     out.push('[');
     for (i, value) in values.enumerate() {
         if i != 0 {
             out.push(',');
         }
         if let Some(value) = value {
-            quote(out, value.as_ref());
+            quoted(out, value.as_ref())?;
         } else {
+            if out.len() > MAX_PROFILE_BYTES - 4 {
+                return Err(PROFILE_LIMIT.into());
+            }
             out.push_str("null");
         }
     }
     out.push(']');
+    Ok(())
+}
+
+#[test]
+fn profile_bounds_header_escaping_before_appending_the_value() {
+    let value = "\u{1}".repeat(MAX_PROFILE_BYTES / 6 + 1);
+    let mut out = String::new();
+    assert_eq!(
+        strings(&mut out, [Some(&value)].into_iter()).unwrap_err(),
+        PROFILE_LIMIT
+    );
+    assert_eq!(out, "[");
+    let mapping = Mapping::new(&[Some("small".into())], [0]);
+    assert!(
+        mapping
+            .profile_json(&[Some(value)])
+            .unwrap_err()
+            .contains("16 MiB")
+    );
 }
 
 // Escape control characters and bound the amount of untrusted header text
@@ -44,25 +79,25 @@ impl Mapping {
     pub fn profile_json(&self, headers: &[Option<String>]) -> Result<String, String> {
         self.validate(headers.len())?;
         let mut out = String::from("{\n  \"version\": 1,\n  \"headers\": ");
-        strings(&mut out, headers.iter().map(Option::as_deref));
+        strings(&mut out, headers.iter().map(Option::as_deref))?;
         write!(out, ",\n  \"format\": \"{}\",\n  \"shape\": \"{}\",\n  \"indent\": {},\n  \"keyColumn\": {},\n  \"keyStyle\": \"{}\",\n  \"nest\": ",
             self.format.as_str(), self.shape.as_str(), self.indent,
             self.key_column.map_or_else(|| "null".into(), |n| (n+1).to_string()), self.key_style.as_str()).unwrap();
         if let Some(nest) = &self.nest {
-            quote(&mut out, nest);
+            quoted(&mut out, nest)?;
         } else {
             out.push_str("null");
         }
         write!(out, ",\n  \"empty\": \"{}\",\n  \"missing\": \"{}\",\n  \"safeIntegers\": {},\n  \"nullValues\": ",
             self.empty.as_str(),self.missing.as_str(), self.safe_integers).unwrap();
-        strings(&mut out, self.null_values.iter().map(Some));
+        strings(&mut out, self.null_values.iter().map(Some))?;
         out.push_str(",\n  \"fields\": [\n");
         for (i, f) in self.fields.iter().enumerate() {
             if i != 0 {
                 out.push_str(",\n");
             }
             write!(out, "    {{\"column\": {}, \"key\": ", f.column + 1).unwrap();
-            quote(&mut out, &f.key);
+            quoted(&mut out, &f.key)?;
             write!(
                 out,
                 ", \"type\": \"{}\", \"included\": {}, \"separator\": ",
@@ -70,10 +105,17 @@ impl Mapping {
                 f.included
             )
             .unwrap();
-            quote(&mut out, &f.separator);
+            // An unfinished separator on an excluded column must neither
+            // block export nor create an unusable preset when re-enabled.
+            let separator = if super::valid_separator(&f.separator) {
+                &f.separator
+            } else {
+                "|"
+            };
+            quoted(&mut out, separator)?;
             out.push('}');
             if out.len() > MAX_PROFILE_BYTES - 8 {
-                return Err("Preset exceeds 16 MiB.".into());
+                return Err(PROFILE_LIMIT.into());
             }
         }
         out.push_str("\n  ]\n}\n");
@@ -204,7 +246,13 @@ impl Profile {
                             "key" => key = Some(c.string()?.into_owned()),
                             "included" => included = c.boolean()?,
                             "type" => kind = c.string()?.parse()?,
-                            "separator" => separator = c.string()?.into_owned(),
+                            "separator" => {
+                                let value = c.string()?;
+                                if value.len() > super::MAX_SEPARATOR_BYTES {
+                                    return Err("Preset list separator exceeds 128 bytes.".into());
+                                }
+                                separator = value.into_owned();
+                            }
                             _ => return Err(format!("Unknown field setting {key_name:?}.")),
                         }
                         Ok(())

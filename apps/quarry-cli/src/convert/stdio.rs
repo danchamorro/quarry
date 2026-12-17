@@ -4,6 +4,14 @@
 
 use std::io::{self, Read, Write};
 
+pub(super) const BUFFER_BYTES: usize = 512 * 1024;
+
+pub(super) fn emit(text: &str) -> io::Result<()> {
+    let mut writer = output()?;
+    writer.write_all(text.as_bytes())?;
+    writer.flush()
+}
+
 #[cfg(unix)]
 pub(super) use unix::{input, output};
 
@@ -14,11 +22,13 @@ mod unix {
     use std::fs::File;
     use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::fs::FileTypeExt;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
-    fn ready(file: &File, events: libc::c_short) -> io::Result<()> {
+    fn ready(file: &File) -> io::Result<()> {
         let mut fd = libc::pollfd {
             fd: file.as_raw_fd(),
-            events,
+            events: libc::POLLIN,
             revents: 0,
         };
         while !interrupt::requested() {
@@ -42,39 +52,87 @@ mod unix {
         struct Input(File);
         impl Read for Input {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                ready(&self.0, libc::POLLIN)?;
+                ready(&self.0)?;
                 self.0.read(buf)
             }
         }
         Ok(Input(io::stdin().as_fd().try_clone_to_owned()?.into()))
     }
 
-    pub(crate) fn output() -> io::Result<impl Write> {
-        struct Output {
-            file: File,
-            pipe: bool,
-        }
-        impl Write for Output {
-            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-                if !self.pipe || data.is_empty() {
-                    return self.file.write(data);
-                }
-                ready(&self.file, libc::POLLOUT)?;
-                // A full-sized buffered write can block again immediately.
-                // Write only the atomic pipe unit before checking for signals.
-                self.file.write(&data[..data.len().min(libc::PIPE_BUF)])
-            }
+    // A writable pipe can stall again during a large write. Waiting on an
+    // acknowledgement instead of the descriptor keeps Ctrl-C responsive
+    // without splitting every buffer into PIPE_BUF (512 bytes on macOS).
+    struct Pipe {
+        send: mpsc::Sender<Vec<u8>>,
+        done: mpsc::Receiver<io::Result<Vec<u8>>>,
+        // None while the worker owns the buffer. The next write or flush
+        // collects the result before reporting success.
+        buffer: Option<Vec<u8>>,
+    }
 
-            fn flush(&mut self) -> io::Result<()> {
-                self.file.flush()
+    impl Pipe {
+        fn buffer(&mut self) -> io::Result<Vec<u8>> {
+            while !interrupt::requested() {
+                if let Some(buffer) = self.buffer.take() {
+                    return Ok(buffer);
+                }
+                match self.done.recv_timeout(Duration::from_millis(50)) {
+                    Ok(result) => return result,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(io::Error::other("output writer stopped"));
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
             }
+            Err(io::Error::other("conversion interrupted"))
         }
-        let file: File = io::stdout().as_fd().try_clone_to_owned()?.into();
+    }
+
+    impl Write for Pipe {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            let mut buffer = self.buffer()?;
+            let len = data.len().min(BUFFER_BYTES);
+            buffer.clear();
+            buffer.extend_from_slice(&data[..len]);
+            self.send
+                .send(buffer)
+                .map_err(|_| io::Error::other("output writer stopped"))?;
+            Ok(len)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.buffer = Some(self.buffer()?);
+            Ok(())
+        }
+    }
+
+    pub(crate) fn output() -> io::Result<Box<dyn Write>> {
+        let mut file: File = io::stdout().as_fd().try_clone_to_owned()?.into();
         let kind = file.metadata()?.file_type();
-        Ok(Output {
-            file,
-            pipe: kind.is_fifo() || kind.is_socket(),
-        })
+        if !kind.is_fifo() && !kind.is_socket() {
+            return Ok(Box::new(file));
+        }
+        let (send, requests) = mpsc::channel::<Vec<u8>>();
+        let (reply, done) = mpsc::channel();
+        // Only one bounded buffer can be in flight. The worker owns no input
+        // or scratch files. Do not join a blocked write on cancellation: the
+        // CLI must first unwind and remove its private copies before exiting.
+        std::thread::Builder::new()
+            .name("quarry-stdout".into())
+            .spawn(move || {
+                for buffer in requests {
+                    let result = file.write_all(&buffer);
+                    let failed = result.is_err();
+                    if reply.send(result.map(|()| buffer)).is_err() || failed {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Box::new(Pipe {
+            send,
+            done,
+            buffer: Some(Vec::new()),
+        }))
     }
 }
 

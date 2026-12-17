@@ -70,6 +70,14 @@ pub(super) fn number(value: &str) -> bool {
     scan_json_number(value.as_bytes(), 0) == Ok(value.len())
 }
 
+/// Call only on a valid JSON number. Common short decimals are always finite.
+/// Probe range only for potential overflow. The encoder copies the original
+/// spelling, including all significant digits, regardless of parsing precision.
+pub(super) fn finite_magnitude(value: &str) -> bool {
+    (value.len() < 309 && !value.contains(['e', 'E']))
+        || value.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
 pub(super) fn integer(value: &str) -> bool {
     let digits = value.strip_prefix('-').unwrap_or(value);
     !digits.is_empty()
@@ -128,6 +136,7 @@ pub(super) struct Cursor<'a> {
     keys: usize,
     key_limit: usize,
     safe_integers: bool,
+    output_limit: usize,
 }
 
 impl<'a> Cursor<'a> {
@@ -139,6 +148,7 @@ impl<'a> Cursor<'a> {
             keys: 0,
             key_limit: MAX_OBJECT_KEYS,
             safe_integers: false,
+            output_limit: usize::MAX,
         }
     }
 
@@ -287,33 +297,39 @@ impl<'a> Cursor<'a> {
         }
         match self.peek() {
             Some(b'{') => {
-                out.push('{');
+                self.append(out, "{")?;
                 let mut first = true;
                 self.object(|key, c| {
                     if !first {
-                        out.push(',');
+                        c.append(out, ",")?;
                     }
                     first = false;
+                    if !quote_fits(key, c.output_limit.saturating_sub(out.len())) {
+                        return Err(c.size_error());
+                    }
                     quote(out, key);
-                    out.push(':');
+                    c.append(out, ":")?;
                     c.compact(out, depth + 1)
                 })?;
-                out.push('}');
+                self.append(out, "}")?;
             }
             Some(b'[') => {
-                out.push('[');
+                self.append(out, "[")?;
                 let mut first = true;
                 self.array(|c| {
                     if !first {
-                        out.push(',');
+                        c.append(out, ",")?;
                     }
                     first = false;
                     c.compact(out, depth + 1)
                 })?;
-                out.push(']');
+                self.append(out, "]")?;
             }
             Some(b'"') => {
                 let token = self.string_token()?;
+                if token.len() + 2 > self.output_limit.saturating_sub(out.len()) {
+                    return Err(self.size_error());
+                }
                 if token.contains("\\u") {
                     unescape(token).map_err(|s| self.fail(s))?;
                 }
@@ -321,24 +337,58 @@ impl<'a> Cursor<'a> {
                 out.push_str(token);
                 out.push('"');
             }
-            Some(b't' | b'f') => out.push_str(if self.boolean()? { "true" } else { "false" }),
-            Some(b'n') if self.null() => out.push_str("null"),
+            Some(b't' | b'f') => {
+                let value = if self.boolean()? { "true" } else { "false" };
+                self.append(out, value)?;
+            }
+            Some(b'n') if self.null() => self.append(out, "null")?,
             Some(b'-' | b'0'..=b'9') => {
                 let value = self.numeric()?;
+                if !finite_magnitude(value) {
+                    return Err(
+                        self.fail("Embedded number exceeds the finite 64-bit floating-point range")
+                    );
+                }
                 if self.safe_integers && !js_safe_integer(value) {
                     return Err(self.fail("Embedded integer exceeds the JavaScript safe range"));
                 }
-                out.push_str(value);
+                self.append(out, value)?;
             }
             _ => return Err(self.fail("Expected a JSON value")),
         }
         Ok(())
     }
+
+    fn append(&self, out: &mut String, value: &str) -> Result<(), String> {
+        if value.len() > self.output_limit.saturating_sub(out.len()) {
+            return Err(self.size_error());
+        }
+        out.push_str(value);
+        Ok(())
+    }
+
+    fn size_error(&self) -> String {
+        if self.output_limit == super::MAX_PREVIEW_BYTES {
+            super::stream::PREVIEW_LIMIT.into()
+        } else {
+            "Data row exceeds 64 MiB after JSON encoding.".into()
+        }
+    }
 }
 
 pub(super) fn embedded(out: &mut String, input: &str, safe_integers: bool) -> Result<(), String> {
+    embedded_bounded(out, input, safe_integers, usize::MAX)
+}
+
+pub(super) fn embedded_bounded(
+    out: &mut String,
+    input: &str,
+    safe_integers: bool,
+    limit: usize,
+) -> Result<(), String> {
     let mut cursor = Cursor::new(input);
     cursor.safe_integers = safe_integers;
+    cursor.output_limit = limit;
     cursor.compact(out, 0)?;
     cursor.finish()
 }

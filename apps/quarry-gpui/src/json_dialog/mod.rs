@@ -155,6 +155,10 @@ pub fn open(
         this
     });
     let closed = std::rc::Rc::new(closed);
+    // The in-window File menu restores its action target on dismissal,
+    // after open_dialog focuses its content. Claim focus after that restore.
+    #[cfg(target_os = "linux")]
+    let initial_focus = body.read(cx).anchor.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
         let view = body.clone();
         let cancel = body.clone();
@@ -179,6 +183,8 @@ pub fn open(
             })
             .on_close(move |_, window, cx| closed(window, cx))
     });
+    #[cfg(target_os = "linux")]
+    window.defer(cx, move |window, cx| initial_focus.focus(window, cx));
 }
 
 impl JsonDialog {

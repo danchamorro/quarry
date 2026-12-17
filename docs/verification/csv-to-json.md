@@ -252,13 +252,31 @@ for flag in ("-h", "--help"):
     assert b"Convert a delimited file" in run("missing.csv", flag)
 Path("-input.csv").write_text("id,value\n1,--help\n")
 assert rows("--null-value", "--help", "--", "-input.csv") == [{"id":"1","value":None}]
-print("Checked all 101 records, bindings, headers, empty pages and option boundaries")
+Path("hash.csv").write_text("#Order,#,#2\n007,A,B\n")
+assert rows("hash.csv", "--columns", "#Order,#,#3") == [{"#Order":"007","#":"A","#2":"B"}]
+assert rows("hash.csv", "--columns", "#2") == [{"#":"A"}]
+Path("twice.json").write_text('{"a":"","b":""}')
+run("hash.csv", "--example", "twice.json", "--bind", "a=#Order", "--bind", "b=#Order", "--check", reject=True)
+Path("range.csv").write_text("value,doc\n1e400,[-1e999]\n")
+assert rows("range.csv", "--auto-types") == [{"value":"1e400","doc":"[-1e999]"}]
+for rule in ("value=number", "doc=json-raw"):
+    run("range.csv", "--type", rule, "--check", reject=True)
+run("hash.csv", "--pretty", "--check", "--save-profile", "hash.json")
+run("hash.csv", "--profile", "hash.json", "--output", "hash.jsonl", reject=True)
+assert not Path("hash.jsonl").exists()
+run("hash.csv", "--profile", "hash.json", "--to", "ndjson", "--output", "hash.jsonl")
+assert Path("hash.jsonl").read_bytes() == b'{"#Order":"007","#":"A","#2":"B"}\n'
+print("Checked 101 records, bindings, headers, empty pages, option boundaries, number range and preset formats")
 PY
 ```
 
 ## Check keyboard navigation and accessibility
 
-Use the keyboard to open the exporter through the command palette. Tab to a format, select it with the keyboard and check the preview. Cancel a file picker and confirm Tab still moves inside the dialog. Escape should close an idle dialog and restore focus to the grid.
+1. Open **File → Export to JSON…**. Press Escape once before clicking in the dialog. Expect the grid to regain focus. Repeat through the command palette and the selection menu.
+2. In `api-orders.csv`, choose **Fields**. Set `tags` to List and clear its separator. Verify the error names column 6. Uncheck `tags`. The error should clear and **Check all** should validate six rows with seven fields. Copy JSON and verify all six records omit `tags`.
+3. In **Values**, add the null marker `X-MISSING` with Enter. Tab to its remove button and press Space. The marker disappears. Press Escape once to close the dialog. Repeat with **Skip unnamed** on the blank-header fixture below. Activate the button with the keyboard, then check Escape.
+4. Use the keyboard to open the exporter through the command palette. Tab to a format, select it with the keyboard and check the preview. Cancel a file picker and confirm Tab still moves inside the dialog. Escape should close an idle dialog and restore focus to the grid.
+5. After cancelling a large export, wait for the job to stop. Press Escape once to confirm the dialog closes even after **Cancel job** disappears.
 
 Inspect the live macOS accessibility tree and the Linux AT-SPI tree in the test VMs. Confirm the export identifies its source, row and field counts, and any warnings about scope. Verify that field controls include the source name. With the fixtures above, check for the partial match count, the excluded new column during preset review, the invalid row and column details and the successful validation byte count. A role with no readable name is insufficient. Record audible screen reader checks separately and restore any test settings.
 

@@ -69,6 +69,54 @@ fn strings_first_escape_all_control_bytes_and_preserve_utf8() {
 }
 
 #[test]
+fn hash_headers_are_names_unless_they_specify_a_position() {
+    let headers = ["#id", "#", "#2", "#id", "#0", "#8"].map(|s| Some(s.to_owned()));
+    assert_eq!(resolve_column(&headers, "#"), Ok(1));
+    assert_eq!(resolve_column(&headers[..3], "#id"), Ok(0));
+    assert!(
+        resolve_column(&headers, "#id")
+            .unwrap_err()
+            .contains("Ambiguous")
+    );
+    assert_eq!(resolve_column(&headers, "#2"), Ok(1));
+    assert_eq!(resolve_column(&headers, "#3"), Ok(2));
+    assert!(resolve_column(&headers, "#0").is_err());
+    assert!(resolve_column(&headers, "#8").is_err());
+}
+
+#[test]
+fn overflowing_numbers_stay_text_in_auto_and_fail_in_numeric_and_embedded_fields() {
+    for value in [
+        "1e309",
+        "-1e309",
+        "1.7976931348623159e308",
+        &"9".repeat(309),
+    ] {
+        let (_d, s, mut m) = input(format!("v\n{value}\n").as_bytes(), true);
+        m.fields[0].kind = Kind::Auto;
+        assert_eq!(render(&s, &m), format!("[{{\"v\":\"{value}\"}}]\n"));
+        for kind in [Kind::Number, Kind::Json] {
+            m.fields[0].kind = kind;
+            let error = s.check(&m, &Control::default()).unwrap_err();
+            assert!(error.contains("range") && !error.contains(value), "{error}");
+        }
+    }
+    for value in ["[1e400]", r#"{"a":-1e999}"#] {
+        assert!(syntax::embedded(&mut String::new(), value, false).is_err());
+    }
+    for value in [
+        "1.7976931348623157e308",
+        "0.001e311",
+        "0e9999999999999999999",
+        "-1.00e-10",
+    ] {
+        let mut out = String::new();
+        syntax::embedded(&mut out, value, false).unwrap();
+        assert_eq!(out, value);
+    }
+}
+
+#[test]
 fn typed_safe_integers_and_auto_preserve_number_spelling() {
     let (_d, s, mut m) = input(
         b"code,id,total,paid,active\n007,18446744073709551616,2.3500e-10,true,FALSE\n",
@@ -649,6 +697,67 @@ fn reject_compressed_output_names_and_explain_schema_drift() {
 }
 
 #[test]
+fn embedded_values_stop_at_the_preview_budget_before_appending_a_large_token() {
+    let (_, _, mut m) = input(b"value\nnull\n", true);
+    m.fields[0].kind = Kind::Json;
+    let mut encoder = writer::Encoder::compile(&m, 1).unwrap();
+    encoder.record_limit = MAX_PREVIEW_BYTES;
+    let long = "x".repeat(MAX_PREVIEW_BYTES * 2);
+    for cell in [
+        format!(r#"["{long}"]"#),
+        format!(r#"{{"{long}":1}}"#),
+        format!("0.{}", "1".repeat(MAX_PREVIEW_BYTES * 2)),
+        format!("[{}null]", "null,".repeat(MAX_PREVIEW_BYTES / 3)),
+    ] {
+        let mut out = String::new();
+        let err = encoder
+            .row(
+                &mut out,
+                0,
+                1,
+                None,
+                |_| Some(cell.as_bytes()),
+                &mut |_, _| {},
+            )
+            .unwrap_err();
+        assert!(err.contains("256 KiB"), "{err}");
+        assert!(
+            out.len() <= MAX_PREVIEW_BYTES,
+            "wrote {} bytes before rejecting",
+            out.len()
+        );
+    }
+    let decimal = format!("0.{}", "3".repeat(MAX_PREVIEW_BYTES * 2));
+    for kind in [Kind::Number, Kind::Auto] {
+        encoder.mapping.fields[0].kind = kind;
+        let mut out = String::new();
+        let err = encoder
+            .row(
+                &mut out,
+                0,
+                1,
+                None,
+                |_| Some(decimal.as_bytes()),
+                &mut |_, _| {},
+            )
+            .unwrap_err();
+        assert!(err.contains("256 KiB"), "{err}");
+        assert!(
+            out.len() <= MAX_PREVIEW_BYTES,
+            "wrote {} bytes before rejecting {kind:?}",
+            out.len()
+        );
+    }
+    // Check the compacted size, not the size of insignificant whitespace.
+    let padded = format!("value\n[{}1]\n", " ".repeat(MAX_PREVIEW_BYTES));
+    let (_dir, source, _) = input(padded.as_bytes(), true);
+    assert_eq!(
+        source.sample(&m, 1, &Control::default()).unwrap().text,
+        "[{\"value\":[1]}]\n"
+    );
+}
+
+#[test]
 fn escaping_obeys_exact_byte_limits_and_does_not_block_streaming_larger_samples() {
     for value in ["", "a", "\0\n", "\u{0001}中\"💚\t", "\\", "\u{001f}"] {
         let mut quoted = String::new();
@@ -877,6 +986,44 @@ fn example_prefers_requested_leaves_over_a_sampled_json_container() {
     let raw = parse(r#"{"customer":{}}"#).apply(&m, 2).unwrap();
     assert_eq!(raw.fields[0].kind, Kind::Json);
     assert!(render(&source, &raw).contains("private"));
+}
+
+#[test]
+fn excluded_or_unmapped_lists_do_not_require_a_separator() {
+    let (_dir, source, mut m) = input(b"tags,id\na|b,1\n", true);
+    let headers = [Some("tags".into()), Some("id".into())];
+    for invalid in [String::new(), "x".repeat(129)] {
+        m.fields[0].kind = Kind::List;
+        m.fields[0].separator = invalid;
+        m.fields[0].included = true;
+        assert!(m.validate(2).unwrap_err().contains("list separator"));
+        let example = source
+            .match_example(&m, &headers, r#"{"id":""}"#, &Control::default())
+            .unwrap();
+        let applied = example.apply(&m, 2).unwrap();
+        assert_eq!(render(&source, &applied).trim(), r#"[{"id":"1"}]"#);
+        m.fields[0].included = false;
+        assert_eq!(render(&source, &m), render(&source, &applied));
+        let saved =
+            Mapping::from_profile_json(&m.profile_json(&headers).unwrap(), &headers).unwrap();
+        assert_eq!(saved.fields[0].separator, "|");
+        assert_eq!(render(&source, &saved), render(&source, &applied));
+    }
+    m.fields[0].separator = ";".into();
+    assert_eq!(
+        Mapping::from_profile_json(&m.profile_json(&headers).unwrap(), &headers).unwrap(),
+        m
+    );
+    // The on-disk schema stays strict even for inactive rules.
+    let oversized = m
+        .profile_json(&headers)
+        .unwrap()
+        .replace("\";\"", &format!("\"{}\"", "x".repeat(129)));
+    assert!(
+        Mapping::from_profile_json(&oversized, &headers)
+            .unwrap_err()
+            .contains("separator")
+    );
 }
 
 #[test]

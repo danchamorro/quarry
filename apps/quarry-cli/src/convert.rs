@@ -11,7 +11,7 @@ use quarry_core::json_export::{
 };
 use quarry_core::{CaseSensitivity, Encoding, IndexConfig, OpenOptions};
 use std::collections::HashSet;
-use std::io::{BufWriter, Write};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -29,7 +29,8 @@ const HELP: &str = r#"Convert a delimited file to UTF-8 JSON
   quarry convert orders.csv.gz --key id --split tags='|' --type details=json-raw --check --save-profile orders.json
 
 Output
-  --to json|ndjson|jsonl    Default JSON, or JSON Lines for .jsonl and .ndjson destinations
+  --to json|ndjson|jsonl    Override the preset or destination format. Without a preset,
+                            .jsonl and .ndjson select JSON Lines, otherwise JSON
   --output FILE|-           Create a new file atomically or stream to stdout
   --check                   Validate all rows and report exact output bytes without writing
   --preview N               Print a complete sample of 1 to 100 rows, up to 256 KiB
@@ -41,6 +42,7 @@ Output
 
 Mapping
   --columns COL,COL,...     Select columns in output order. Use headers or one-based #N
+                            # and #id are names. # followed by digits is always a position
                             With headers, a bare number is a name, never a position
   --example FILE            Match one JSON object to headers. Use keys and types only
   --bind PATH=COL           Bind an example field explicitly, e.g. customer.city=City
@@ -61,6 +63,7 @@ Mapping
   --missing null|omit       Missing fields in short rows, default null
   --null-value TEXT         Repeat for exact null markers such as NULL or N/A
   --profile FILE            Use a local desktop or CLI preset with matching source headers
+                            For a JSON preset and .jsonl or .ndjson output, specify --to
   --match-headers           Match a preset by unique names. New columns stay excluded
   --save-profile FILE       Save settings to a new file with --check or --preview
 
@@ -417,15 +420,6 @@ impl Options {
                     m.fields[i].separator = sep.clone();
                 }
             }
-            if self
-                .output
-                .as_deref()
-                .and_then(Path::extension)
-                .and_then(|e| e.to_str())
-                .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "jsonl" | "ndjson"))
-            {
-                m.format = Format::Ndjson;
-            }
             if let Some(indent) = rules.indent {
                 m.indent = indent;
             }
@@ -436,6 +430,19 @@ impl Options {
             if format == Format::Ndjson && self.profile.is_some() {
                 mapping.indent = 0;
             }
+        } else if self
+            .output
+            .as_deref()
+            .and_then(Path::extension)
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("jsonl") || ext.eq_ignore_ascii_case("ndjson")
+            })
+        {
+            if self.profile.is_some() && mapping.format != Format::Ndjson {
+                return Err("The preset writes JSON but the destination names a JSON Lines file. Use --to ndjson for JSON Lines or --to json to keep the preset format.".into());
+            }
+            mapping.format = Format::Ndjson;
         }
         mapping.validate(headers.len())?;
         Ok(mapping)
@@ -583,17 +590,20 @@ pub(super) fn run(args: Vec<String>) -> CliResult<()> {
 }
 
 fn from_path(options: Options) -> CliResult<()> {
-    let (source, headers, _cleanup) = open(&options)?;
+    // Keep the tuple intact so its source drops before the cleanup reporter.
+    // Separate local bindings would drop in reverse order and lose warnings.
+    let input = open(&options)?;
+    let (source, headers, _) = &input;
     monitored(source.row_count(), options.progress, |control| {
-        let mut mapping = options.mapping(&headers, &source, control)?;
+        let mut mapping = options.mapping(headers, source, control)?;
         if options.mapping.infer {
             let explicit = options
                 .mapping
                 .kinds
                 .iter()
-                .map(|(name, _, _)| resolve_column(&headers, name))
+                .map(|(name, _, _)| resolve_column(headers, name))
                 .collect::<Result<HashSet<_>, _>>()?;
-            let suggestions = source.suggest_types(&mapping, &headers, control)?;
+            let suggestions = source.suggest_types(&mapping, headers, control)?;
             suggestions.apply(&mut mapping, |column| !explicit.contains(&column));
             if options.progress {
                 eprintln!(
@@ -603,18 +613,18 @@ fn from_path(options: Options) -> CliResult<()> {
             }
         }
         let report = if options.schema {
-            stdio::output()?.write_all(mapping.json_schema(headers.len())?.as_bytes())?;
+            stdio::emit(&mapping.json_schema(headers.len())?)?;
             None
         } else if options.typescript {
-            stdio::output()?.write_all(mapping.typescript(headers.len())?.as_bytes())?;
+            stdio::emit(&mapping.typescript(headers.len())?)?;
             None
         } else if let Some(rows) = options.preview {
             let text = source.preview(&mapping, rows, control)?;
-            stdio::output()?.write_all(text.as_bytes())?;
+            stdio::emit(&text)?;
             None
         } else if let Some(path) = options.output.as_deref() {
             if path == Path::new("-") {
-                let writer = BufWriter::with_capacity(128 * 1024, stdio::output()?);
+                let writer = BufWriter::with_capacity(stdio::BUFFER_BYTES, stdio::output()?);
                 let report = source.write_to(&mapping, writer, control)?;
                 if options.progress {
                     eprintln!("Wrote {} rows, {} bytes", report.rows, report.bytes);
@@ -632,17 +642,16 @@ fn from_path(options: Options) -> CliResult<()> {
             }
         };
         if let Some(path) = options.save_profile.as_deref() {
-            mapping.save_profile(path, &headers)?;
+            mapping.save_profile(path, headers)?;
         }
         if let Some(report) = report {
             if options.check {
-                writeln!(
-                    stdio::output()?,
-                    "Valid {} · {} rows · {} bytes",
+                stdio::emit(&format!(
+                    "Valid {} · {} rows · {} bytes\n",
                     mapping.format.as_str(),
                     report.rows,
                     report.bytes
-                )?;
+                ))?;
             } else {
                 eprintln!("Wrote {} rows, {} bytes", report.rows, report.bytes);
             }
