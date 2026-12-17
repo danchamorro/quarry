@@ -174,11 +174,38 @@ PY
 1. Open `api-orders.csv` and choose **Export to JSON… → Fields → None**. Both **Copy JSON** and **Export…** must be disabled. **Check all** must still explain that a column is required. Choose **All** and confirm that both actions become available.
 2. Change the JSON key for `order_id` to `legacy`, then search for `legacy`. Expect one result. Replace the key by typing `current` a character at a time. **Exclude** must count zero matches while you finish typing. Press Enter. Confirm no rows match. Clear the search and verify that `current` is still included and its first value is `"00042"`.
 3. Close and reopen the dialog. Use **Suggest types…**. In a narrow tile, switch to **Preview & code** before applying. With both panels visible, select **Preview**. Apply the types. Verify **Fields** appears immediately, with `amount` as Number and `paid` as Boolean.
-4. Repeat with **Match example → Paste JSON** using `{"order_id":"","amount":1,"paid":true}`. Preview the proposal and choose **Apply mapping**. Expect **Fields** with three included keys. Check all six rows and export a fresh `api-orders.json`. Compare its bytes with the following command in the fixtures folder.
+4. Repeat with **Match example → Paste JSON** using `{"order_id":"","amount":1,"paid":true}`. Preview the proposal and choose **Apply mapping**. Expect **Fields** with three included keys. Check all six rows and export to `api-orders-fields.json`. Leave the earlier nested export in `api-orders.json` intact. Compare the three-field export with the following command in the fixtures folder.
 
 ```sh
 quarry convert api-orders.csv --header first-row --columns order_id,amount,paid \
-  --type amount=number --type paid=boolean --pretty --output - | cmp - api-orders.json
+  --type amount=number --type paid=boolean --pretty --output - | cmp - api-orders-fields.json
+```
+
+## Check binding arguments and destination filenames
+
+In the fixtures directory, check that a key and a column can both contain `=`. A missing destination must fail before Quarry creates a file. A filename starting with a dash must work when its directory is explicit.
+
+```sh
+python3 - <<'PY'
+import json, subprocess
+from pathlib import Path
+
+Path("bindings.csv").write_text("id,old=name\n007,Ada\n")
+Path("bindings.json").write_text('{"account=id":"","person":""}')
+base = ["quarry", "convert", "bindings.csv", "--header", "first-row"]
+for args in (["--output", "--progress"], ["--check", "--save-profile", "--progress"],
+             ["--bind", "person=old=name", "--check"], ["--bind-path", "account=id", "#1", "--check"]):
+    result = subprocess.run(base + args, capture_output=True)
+    assert result.returncode and not result.stdout, (args, result)
+    assert not Path("--progress").exists()
+rules = ["--example", "bindings.json", "--bind-path", "account=id", "#1", "--bind", "person=old=name"]
+subprocess.run(base + rules + ["--check", "--save-profile", "./--progress"], check=True)
+subprocess.run(base + ["--profile", "./--progress", "--output", "./--check"], check=True)
+data = Path("--check").read_bytes()
+assert json.loads(data) == [{"account=id": "007", "person": "Ada"}]
+assert subprocess.check_output(base + rules + ["--progress", "--output", "-"]) == data
+print("Verified literal keys, preset replay and explicit filenames")
+PY
 ```
 
 ## Protect selected rows and example fields

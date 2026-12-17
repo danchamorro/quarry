@@ -32,7 +32,7 @@ Output
   --to json|ndjson|jsonl    Override the preset or destination format. Without a preset,
                             .jsonl and .ndjson select JSON Lines, otherwise JSON
   --output FILE|-           Create a new file atomically or stream to stdout
-                            Use ./--check for a filename that matches a mode flag
+                            Use ./-name for a file starting with a dash (also with --save-profile)
   --check                   Validate all rows and report exact output bytes without writing
   --preview N               Print a complete sample of 1 to 100 rows, up to 256 KiB
   --typescript              Print TypeScript types for the mapping without checking rows
@@ -46,7 +46,9 @@ Mapping
                             # and #id are names. # followed by digits is always a position
                             With headers, a bare number is a name, never a position
   --example FILE            Match one JSON object to headers. Use keys and types only
-  --bind PATH=COL           Bind an example field explicitly, e.g. customer.city=City
+  --bind PATH=COL           Bind a field from --example, e.g. customer.city=City
+  --bind-path PATH COL      Same binding with separate arguments for paths containing =
+                            Both forms require --example and can be repeated
                             Exact paths take priority over dotted shorthand
                             A parent binding embeds the entire JSON cell, including
                             extra keys. Child matches take priority over inferred JSON
@@ -135,8 +137,23 @@ fn pair(arg: &str, raw: &str) -> CliResult<(String, String)> {
     let (key, value) = raw
         .split_once('=')
         .filter(|(k, v)| !k.is_empty() && !v.is_empty())
-        .ok_or_else(|| format!("{arg} expects COLUMN=VALUE"))?;
+        .ok_or_else(|| match arg {
+            "--bind" => "use --bind PATH=COL or --bind-path PATH COL".to_owned(),
+            _ => format!("{arg} expects COLUMN=VALUE"),
+        })?;
     Ok((key.into(), value.into()))
+}
+
+fn destination(arg: &str, path: &str) -> CliResult<PathBuf> {
+    if path.is_empty() {
+        return Err(format!("{arg} requires a destination").into());
+    }
+    if path.starts_with('-') && !(arg == "--output" && path == "-") {
+        return Err(
+            format!("{arg} requires a destination. Use ./{path} for a file named {path}.").into(),
+        );
+    }
+    Ok(path.into())
 }
 
 impl Options {
@@ -161,7 +178,7 @@ impl Options {
             }
             if !matches!(
                 arg,
-                "--type" | "--rename" | "--split" | "--null-value" | "--bind"
+                "--type" | "--rename" | "--split" | "--null-value" | "--bind" | "--bind-path"
             ) && !seen.insert(arg)
             {
                 return Err(format!("{arg} may only be specified once").into());
@@ -170,26 +187,14 @@ impl Options {
             match arg {
                 "--help" | "-h" => return Ok(None),
                 "--" => positional = true,
-                "--output" => {
-                    let path = next()?;
-                    if matches!(
-                        path,
-                        "--output" | "--check" | "--preview" | "--schema" | "--typescript"
-                    ) {
-                        return Err(format!(
-                            "--output needs a file or -. Use ./{path} for a file named {path}."
-                        )
-                        .into());
-                    }
-                    options.output = Some(path.into());
-                }
+                "--output" => options.output = Some(destination(arg, next()?)?),
                 "--preview" => options.preview = Some(next()?.parse()?),
                 "--check" => options.check = true,
                 "--typescript" => options.typescript = true,
                 "--schema" => options.schema = true,
                 "--match-headers" => options.match_headers = true,
                 "--profile" => options.profile = Some(next()?.into()),
-                "--save-profile" => options.save_profile = Some(next()?.into()),
+                "--save-profile" => options.save_profile = Some(destination(arg, next()?)?),
                 "--header" => options.input.header_mode = parse_header_mode(next()?)?,
                 "--header-offset" => options.input.header_offset_rows = next()?.parse()?,
                 "--delimiter" => options.input.delimiter = Some(parse_delimiter(next()?)?),
@@ -225,6 +230,13 @@ impl Options {
                         }
                         "--example" => rules.example = Some(next()?.into()),
                         "--bind" => rules.bindings.push(pair(arg, next()?)?),
+                        "--bind-path" => {
+                            let (path, column) = (next()?, next()?);
+                            if path.is_empty() || column.is_empty() {
+                                return Err("--bind-path expects PATH COL".into());
+                            }
+                            rules.bindings.push((path.into(), column.into()));
+                        }
                         "--rename" => rules.rename.push(pair(arg, next()?)?),
                         "--keys" => rules.keys = Some(next()?.parse()?),
                         "--repair-keys" => rules.repair = true,
@@ -306,7 +318,7 @@ impl Options {
                 return Err("--example supplies object keys, nesting and types. Use --bind to match a column and --type or --split to adjust a type.".into());
             }
         } else if !rules.bindings.is_empty() {
-            return Err("--bind requires --example".into());
+            return Err("each --bind or --bind-path requires --example".into());
         }
         if options.mapping.auto && options.mapping.infer {
             return Err(
@@ -604,7 +616,7 @@ pub(super) fn run(args: Vec<String>, log: Diagnostics) -> CliResult<()> {
         if result.is_ok() {
             return Err(error.into());
         }
-        log.line(format!("Temporary input cleanup failed: {error}"));
+        log.warning(format!("Temporary input cleanup failed: {error}"));
     }
     result
 }

@@ -43,7 +43,7 @@ This guide covers all user-facing features shipped through **v0.2.0-beta.10** (a
   - [Keep numbers and IDs intact](#keep-numbers-and-ids-intact)
   - [Check, save and repeat](#check-save-and-repeat)
   - [Convert from the terminal](#convert-from-the-terminal)
-  - [Bind literal and nested keys](#bind-literal-and-nested-keys)
+  - [Bind keys with dots or equals signs](#bind-keys-with-dots-or-equals-signs)
 - [Editing and reshaping data](#editing-and-reshaping-data)
   - [Edit cells and headers](#edit-cells-and-headers)
   - [Undo and redo changes](#undo-and-redo-changes)
@@ -573,7 +573,7 @@ quarry convert orders.csv --header first-row --columns order_id,amount,tags \
   --rename order_id=orderId --type amount=number --split 'tags=|' --preview 2
 ```
 
-- Use `--bind customer.name=display_name` for a nested key or `--bind customer=payload` for a whole JSON cell. Choose the parent or its children. Ambiguous or repeated bindings fail before export.
+- Both `--bind` and `--bind-path` require `--example FILE`. Use `--bind customer.name=display_name` for a nested key or `--bind customer=payload` for a whole JSON cell. Choose the parent or its children. You can bind several fields, but each path and source column can only be bound once.
 - Use `--where` to filter, then `--offset` and `--limit` to select a range. An offset past the last match produces `[]`, `{}` for a keyed map or zero lines for JSON Lines.
 - For a filename starting with a dash, put all options first and use `--` before the name, as in `quarry convert --check -- -orders.csv`. Both `quarry convert -h` and `quarry convert orders.csv --help` show the available options.
 - Use `--skip-unnamed` to exclude columns with missing or blank source headers, or `--repair-keys` to include them with generated names.
@@ -581,13 +581,20 @@ quarry convert orders.csv --header first-row --columns order_id,amount,tags \
 - With `--profile`, headers must match in order. Add `--match-headers` to accept reordered, unique, nonblank names with exactly the same spelling. New columns stay excluded, and missing unused columns are allowed. Use `--check --save-profile next-week.quarry-json.json` to validate and save the revised layout.
 - The preset sets the format unless you pass `--to`. If a JSON preset conflicts with a `.ndjson` or `.jsonl` destination, choose `--to ndjson` for compact records or `--to json` to keep the JSON document. Without a preset, these extensions select JSON Lines. Other output names and stdout default to JSON.
 - The CLI writes compact JSON by default. Use `--pretty` or `--indent 2` to match the desktop’s two-space indentation. Run `quarry convert --help` for all options.
-- Give `--output` a path or `-` for standard output. To create a file named like a mode flag, include the directory, for example `--output ./--check`.
+- Give `--output` a path or `-` for standard output. If the output or preset filename starts with a dash, include the directory, as in `--output ./--check` or `--save-profile ./--progress`.
 
 For standard input (`-`), Quarry makes a private temporary copy so it can index the entire input. Use `--max-input-bytes` to cap that copy, `--max-decompressed-bytes` to cap expansion, and `--temp-dir` to choose scratch storage. `--progress` writes to standard error. If the reader stops draining that stream, Quarry may skip messages so cancellation and cleanup can finish. Press `Ctrl+C` to interrupt. A pipe can contain partial output after a late error. Use a new output file for all-or-nothing publication.
 
-### Bind literal and nested keys
+### Bind keys with dots or equals signs
 
-Use the path shown in **Match example**. With `{"person.name":"","person":{"name":""}}`, the first key contains a literal dot. The nested key appears as `person/name`. For CSV columns named `Literal` and `Nested`, pass `--bind person.name=Literal --bind person/name=Nested`. A dotted shorthand works when no exact path claims it and it identifies a single field.
+Use `--example FILE` with either binding option. Copy the path shown in **Match example**. With `{"person.name":"","person":{"name":""}}`, the first key contains a literal dot. The nested key appears as `person/name`. For CSV columns named `Literal` and `Nested`, pass `--bind person.name=Literal --bind person/name=Nested`. A dotted shorthand works when no exact path claims it and it identifies a single field.
+
+`--bind PATH=COL` splits at the first equals sign. If the key itself contains `=`, give the path and column as separate arguments. For example, if `account.json` contains `{"account=id":""}`, this command maps the first column to the exact key `account=id`.
+
+```sh
+quarry convert orders.csv --header first-row --example account.json \
+  --bind-path 'account=id' '#1' --preview 1
+```
 
 ---
 
@@ -977,7 +984,7 @@ quarry duplicates orders.csv --all-fields --header first-row --output unique.csv
 | `quarry search <FILE>` | Find first match (`--query PATTERN`, `--regex`, `--ignore-case`, `--start-row`, `--start-column`, `--threads`, `--no-index-cache`, `--index-cache-dir`) |
 | `quarry filter <FILE>` | Count and sample matching rows (`--where EXPR` or `--column N --operator contains\|equals\|not-equals\|regex\|gt\|gte\|lt\|lte\|between --value V [--upper-bound U] [--and ...]`, `--ignore-case`, `--delimiter`, `--header`, `--threads`) |
 | `quarry export <FILE> --output FILE` | Export matching rows to a new uncompressed file (same filter flags as `filter`) |
-| `quarry convert <FILE>` | [Convert CSV to JSON or JSON Lines](#convert-csv-to-json-or-json-lines), or use `-` for standard input (`--example`, `--bind`, `--profile`, `--preview`, `--check`, `--output`, `--typescript`, `--schema`) |
+| `quarry convert <FILE>` | [Convert CSV to JSON or JSON Lines](#convert-csv-to-json-or-json-lines), or use `-` for standard input (`--example`, `--bind`, `--bind-path`, `--profile`, `--preview`, `--check`, `--output`, `--typescript`, `--schema`) |
 | `quarry edit-save-as <FILE> --output FILE` | Apply one or more `--edit DATA_ROW COLUMN VALUE` cell edits into a new copy (`--threads`) |
 | `quarry convert-utf8 <FILE> --output FILE` | Convert a legacy, `.gz`, or `.zst` input to UTF-8 with optional `--edit` overrides (`--encoding`, `--threads`, `--require-checksum`) |
 | `quarry replace-all-save-as <FILE> --output FILE` | Literal whole-file replacement (`--query LITERAL`, `--replacement LITERAL`, `--threads`) |

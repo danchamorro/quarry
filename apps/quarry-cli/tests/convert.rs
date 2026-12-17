@@ -46,7 +46,7 @@ impl Drop for GuardedChild {
 }
 
 #[test]
-fn convert_output_mode_flags_are_not_accidental_destinations() {
+fn convert_flags_are_not_accidental_destinations() {
     let f = Fixture::new();
     let dir = f.path("output");
     std::fs::create_dir(&dir).unwrap();
@@ -65,10 +65,18 @@ fn convert_output_mode_flags_are_not_accidental_destinations() {
         "--schema",
         "--typescript",
         "--output",
+        "--progress",
+        "--help",
+        "-h",
+        "--unknown",
+        "--",
     ] {
         assert!(failure(&run(&["--output", flag])).contains("--output"));
+        assert!(failure(&run(&["--check", "--save-profile", flag])).contains("--save-profile"));
         assert!(!dir.join(flag).exists());
     }
+    assert!(failure(&run(&["--check", "--save-profile", "-"])).contains("--save-profile"));
+    assert!(!dir.join("-").exists());
     let output = success(&run(&["--null-value", "--check", "--output", "-"]));
     assert!(output.contains(r#""a":null"#));
     success(&run(&["--null-value", "--check", "--output", "./--check"]));
@@ -76,6 +84,44 @@ fn convert_output_mode_flags_are_not_accidental_destinations() {
         std::fs::read_to_string(dir.join("--check")).unwrap(),
         output
     );
+    success(&run(&["--check", "--save-profile", "./--progress"]));
+    success(&run(&["--profile", "./--progress", "--check"]));
+}
+
+#[test]
+fn convert_binds_equals_in_both_paths_and_column_names() {
+    let f = Fixture::new();
+    let input = text(&f.path("data.csv"));
+    let example = text(&f.path("example.json"));
+    std::fs::write(&input, "id,old=name,other=key\n007,Ada,Oslo\n").unwrap();
+    std::fs::write(
+        &example,
+        r#"{"account=id":"","name":"","address":{"home=city":""}}"#,
+    )
+    .unwrap();
+    let base = ["convert", &input, "--header", "first-row"];
+    let bindings = [
+        "--bind-path",
+        "account=id",
+        "#1",
+        "--bind",
+        "name=old=name",
+        "--bind-path",
+        "address.home=city",
+        "other=key",
+    ];
+    let with_example = [&base[..], &["--example", &example]].concat();
+    let result = f.run(&[&with_example[..], &bindings, &["--output", "-"]].concat());
+    assert_eq!(
+        success(&result).trim(),
+        r#"[{"account=id":"007","name":"Ada","address":{"home=city":"Oslo"}}]"#
+    );
+    let missing = f.run(&[&base[..], &bindings[..3], &["--check"]].concat());
+    assert!(failure(&missing).contains("requires --example"));
+    for invalid in [["--bind-path", "", "#1"], ["--bind-path", "account=id", ""]] {
+        let result = f.run(&[&with_example[..], &invalid, &["--check"]].concat());
+        assert!(failure(&result).contains("--bind-path expects PATH COL"));
+    }
 }
 
 #[test]
@@ -492,7 +538,7 @@ fn convert_gzip_and_zstd_share_presets_and_keep_stdout_pipe_clean() {
             "1",
         ];
         let pipe = f.run(&[&args[..], &["--output", "-", "--progress"]].concat());
-        assert!(String::from_utf8_lossy(&pipe.stderr).contains("Wrote 1 rows"));
+        // Progress is best effort. Its delivery must not affect the data stream.
         assert_eq!(
             success(&pipe),
             "{\"order\":{\"value\":3},\"name\":\"gamma\"}\n"

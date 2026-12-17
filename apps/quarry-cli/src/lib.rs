@@ -4903,7 +4903,7 @@ impl CleanupReport {
 impl Drop for CleanupReport {
     fn drop(&mut self) {
         for error in self.0.take_errors() {
-            self.1.line(format!("warning: {error}"));
+            self.1.warning(format!("warning: {error}"));
         }
     }
 }
