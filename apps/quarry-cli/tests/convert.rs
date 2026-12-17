@@ -9,6 +9,178 @@ use std::process::{Command, Output};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
+/// Reap the subprocess even when a readiness or permission assertion panics.
+#[cfg(unix)]
+struct GuardedChild(Option<std::process::Child>);
+
+#[cfg(unix)]
+impl GuardedChild {
+    fn spawn(command: &mut Command) -> Self {
+        Self(Some(command.spawn().unwrap()))
+    }
+
+    fn child(&mut self) -> &mut std::process::Child {
+        self.0.as_mut().unwrap()
+    }
+
+    fn finish(mut self, deadline: Instant) -> Output {
+        while self.child().try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "quarry did not exit before the deadline"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.0.take().unwrap().wait_with_output().unwrap()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for GuardedChild {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[test]
+fn convert_output_mode_flags_are_not_accidental_destinations() {
+    let f = Fixture::new();
+    let dir = f.path("output");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("test.csv"), "a,b\n--check,2\n").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_quarry"))
+            .current_dir(&dir)
+            .args(["convert", "test.csv", "--header", "first-row"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for flag in [
+        "--check",
+        "--preview",
+        "--schema",
+        "--typescript",
+        "--output",
+    ] {
+        assert!(failure(&run(&["--output", flag])).contains("--output"));
+        assert!(!dir.join(flag).exists());
+    }
+    let output = success(&run(&["--null-value", "--check", "--output", "-"]));
+    assert!(output.contains(r#""a":null"#));
+    success(&run(&["--null-value", "--check", "--output", "./--check"]));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("--check")).unwrap(),
+        output
+    );
+}
+
+#[test]
+fn convert_literal_paths_take_priority_over_dotted_aliases_in_either_order() {
+    let f = Fixture::new();
+    let input = text(&f.path("data.csv"));
+    let example = text(&f.path("example.json"));
+    std::fs::write(&input, "Literal,Nested\nX,Y\n").unwrap();
+    for (template, expected) in [
+        (
+            r#"{"person.name":"","person":{"name":""}}"#,
+            r#"[{"person.name":"X","person":{"name":"Y"}}]"#,
+        ),
+        (
+            r#"{"person":{"name":""},"person.name":""}"#,
+            r#"[{"person":{"name":"Y"},"person.name":"X"}]"#,
+        ),
+    ] {
+        std::fs::write(&example, template).unwrap();
+        let result = f.run(&[
+            "convert",
+            &input,
+            "--header",
+            "first-row",
+            "--example",
+            &example,
+            "--bind",
+            "person.name=Literal",
+            "--bind",
+            "person/name=Nested",
+            "--output",
+            "-",
+        ]);
+        assert_eq!(success(&result).trim(), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn convert_a_full_stderr_cannot_block_cleanup_or_cancellation() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+    let f = Fixture::new();
+    let source = write_source(&f);
+    for mode in ["interrupt", "complete", "error"] {
+        let (reader, mut sink) = UnixStream::pair().unwrap();
+        sink.set_nonblocking(true).unwrap();
+        loop {
+            match sink.write(&[0; 4096]) {
+                Ok(0) => panic!("failed to fill stderr"),
+                Ok(_) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        sink.set_nonblocking(false).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_quarry"));
+        cmd.arg("convert")
+            .arg(if mode == "interrupt" {
+                Path::new("-")
+            } else {
+                &source
+            })
+            .arg("--temp-dir")
+            .arg(f.scratch())
+            .arg("--progress")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(OwnedFd::from(sink)));
+        match mode {
+            "interrupt" => {
+                cmd.arg("--check");
+            }
+            "complete" => {
+                cmd.arg("--output").arg(f.path("out.json"));
+            }
+            _ => {
+                cmd.args(["--check", "--type", "name=integer"]);
+            }
+        }
+        let mut process = GuardedChild::spawn(&mut cmd);
+        let child = process.child();
+        let mut stdin = child.stdin.take().unwrap();
+        if mode == "interrupt" {
+            stdin.write_all(CSV).unwrap();
+            let start = Instant::now();
+            while f.leftovers().is_empty() && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!f.leftovers().is_empty(), "no private stdin workspace");
+            // SAFETY: signal only this test's own unreaped subprocess.
+            assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+        }
+        let result = process.finish(Instant::now() + Duration::from_secs(4));
+        assert_eq!(
+            result.status.code(),
+            Some(i32::from(mode != "complete")),
+            "{mode}"
+        );
+        assert!(f.leftovers().is_empty());
+        drop((reader, stdin));
+    }
+}
+
 #[test]
 fn convert_distinguishes_duplicate_explicit_bindings_from_inferred_matches() {
     let f = Fixture::new();
@@ -256,7 +428,16 @@ fn convert_nested_binding_keeps_its_spelling_beside_a_literal_dot() {
         ),
     );
     std::fs::write(&example, r#"{"location.when":"","location":{"when":""}}"#).unwrap();
-    let ambiguous = f.run(&[&base[..], &["--bind", "location.when=delivery"]].concat());
+    let missing = f.run(&[&base[..], &["--bind", "location.when=delivery"]].concat());
+    assert!(failure(&missing).contains(r#"Choose a source column for "location/when""#));
+    assert!(missing.stdout.is_empty());
+    // Neither nested target owns the dotted spelling. It remains ambiguous.
+    std::fs::write(
+        &example,
+        r#"{"location.when":{"day":""},"location":{"when.day":""}}"#,
+    )
+    .unwrap();
+    let ambiguous = f.run(&[&base[..], &["--bind", "location.when.day=delivery"]].concat());
     assert!(failure(&ambiguous).contains("Ambiguous example path"));
     assert!(ambiguous.stdout.is_empty());
 }
@@ -311,6 +492,7 @@ fn convert_gzip_and_zstd_share_presets_and_keep_stdout_pipe_clean() {
             "1",
         ];
         let pipe = f.run(&[&args[..], &["--output", "-", "--progress"]].concat());
+        assert!(String::from_utf8_lossy(&pipe.stderr).contains("Wrote 1 rows"));
         assert_eq!(
             success(&pipe),
             "{\"order\":{\"value\":3},\"name\":\"gamma\"}\n"
@@ -602,16 +784,17 @@ fn convert_interrupt_while_waiting_for_more_stdin_cleans_private_input() {
     use std::process::Stdio;
     let f = Fixture::new();
     let target = f.path("result.json");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
-        .args(["convert", "-", "--temp-dir"])
-        .arg(f.scratch())
-        .arg("--output")
-        .arg(&target)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut process = GuardedChild::spawn(
+        Command::new(env!("CARGO_BIN_EXE_quarry"))
+            .args(["convert", "-", "--temp-dir"])
+            .arg(f.scratch())
+            .arg("--output")
+            .arg(&target)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    let child = process.child();
     let mut writer = child.stdin.take().unwrap();
     writer.write_all(CSV).unwrap();
     let start = Instant::now();
@@ -640,15 +823,7 @@ fn convert_interrupt_while_waiting_for_more_stdin_cleans_private_input() {
     }
     // SAFETY: the subprocess is our own live child.
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
-    let start = Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > Duration::from_secs(4) {
-            let _ = child.kill();
-            panic!("did not stop while upstream was idle");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let result = child.wait_with_output().unwrap();
+    let result = process.finish(Instant::now() + Duration::from_secs(4));
     drop(writer);
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("interrupted"));
@@ -873,6 +1048,7 @@ fn copied_desktop_commands_reproduce_export_bytes_for_files_and_filtered_selecti
 #[test]
 fn convert_slow_reader_receives_every_parallel_batch_in_order() {
     use std::io::Read;
+    use std::os::fd::AsRawFd;
     use std::process::Stdio;
     let f = Fixture::new();
     let path = f.path("rows.csv");
@@ -889,27 +1065,51 @@ fn convert_slow_reader_receives_every_parallel_batch_in_order() {
         success(&f.run(&[&common[..], &["--threads", "1", "--output", &text(&file)]].concat()));
         let expected = std::fs::read(file).unwrap();
         assert!(expected.len() > 2 * 1024 * 1024);
-        let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
-            .args(common)
-            .args(["--threads", "4", "--output", "-", "--temp-dir"])
-            .arg(f.scratch())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut process = GuardedChild::spawn(
+            Command::new(env!("CARGO_BIN_EXE_quarry"))
+                .args(common)
+                .args(["--threads", "4", "--output", "-", "--temp-dir"])
+                .arg(f.scratch())
+                .stdout(Stdio::piped()),
+        );
         // Drain in irregularly sized reads with backpressure across several
         // worker buffer handoffs, including a final partial buffer.
-        let mut pipe = child.stdout.take().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut pipe = process.child().stdout.take().unwrap();
+        let mut fd = libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
         let mut chunk = [0; 16_381];
         let mut actual = Vec::new();
         loop {
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis();
+            assert!(remaining > 0, "timed out reading {format}");
+            // SAFETY: pipe stays open until this loop consumes the final EOF.
+            let ready = unsafe { libc::poll(&mut fd, 1, remaining as i32) };
+            if ready < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            assert_eq!(
+                ready,
+                1,
+                "stalled {format} output after {} bytes",
+                actual.len()
+            );
             let n = pipe.read(&mut chunk).unwrap();
             if n == 0 {
                 break;
             }
             actual.extend_from_slice(&chunk[..n]);
+            assert!(actual.len() <= expected.len(), "extra {format} output");
             std::thread::sleep(Duration::from_micros(100));
         }
-        assert!(child.wait().unwrap().success());
+        assert!(process.finish(deadline).status.success());
         assert_eq!(actual.len(), expected.len(), "{format}");
         assert!(
             actual == expected,
@@ -1006,37 +1206,29 @@ fn convert_reports_a_late_error_even_when_the_reader_stops_draining_stdout() {
     csv.extend(b"00002,bad\n");
     std::fs::write(&path, gzip(&csv)).unwrap();
     for threads in ["1", "4"] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
-            .arg("convert")
-            .arg(&path)
-            .args([
-                "--header",
-                "first-row",
-                "--type",
-                "amount=number",
-                "--to",
-                "ndjson",
-                "--threads",
-                threads,
-                "--output",
-                "-",
-                "--temp-dir",
-            ])
-            .arg(f.scratch())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let process = GuardedChild::spawn(
+            Command::new(env!("CARGO_BIN_EXE_quarry"))
+                .arg("convert")
+                .arg(&path)
+                .args([
+                    "--header",
+                    "first-row",
+                    "--type",
+                    "amount=number",
+                    "--to",
+                    "ndjson",
+                    "--threads",
+                    threads,
+                    "--output",
+                    "-",
+                    "--temp-dir",
+                ])
+                .arg(f.scratch())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
-        while child.try_wait().unwrap().is_none() {
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("validation error stalled behind stdout with {threads} threads");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let error = failure(&child.wait_with_output().unwrap());
+        let error = failure(&process.finish(deadline));
         assert!(
             error.contains("row 22501, column 2") && error.contains("number"),
             "{error}"
@@ -1086,23 +1278,24 @@ fn check_interrupted_output(terminal: Option<(std::os::fd::OwnedFd, std::os::fd:
         Some((master, slave)) => (Some(master), Stdio::from(slave)),
         None => (None, Stdio::piped()),
     };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
-        .arg("convert")
-        .arg(path)
-        .args([
-            "--header",
-            "first-row",
-            "--to",
-            "ndjson",
-            "--output",
-            "-",
-            "--temp-dir",
-        ])
-        .arg(f.scratch())
-        .stdout(output)
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut process = GuardedChild::spawn(
+        Command::new(env!("CARGO_BIN_EXE_quarry"))
+            .arg("convert")
+            .arg(path)
+            .args([
+                "--header",
+                "first-row",
+                "--to",
+                "ndjson",
+                "--output",
+                "-",
+                "--temp-dir",
+            ])
+            .arg(f.scratch())
+            .stdout(output)
+            .stderr(Stdio::piped()),
+    );
+    let child = process.child();
     // Wait for actual output, then leave the reader open without draining.
     // Closing it early would let even a blocking writer escape via EPIPE.
     let mut fd = libc::pollfd {
@@ -1115,25 +1308,15 @@ fn check_interrupted_output(terminal: Option<(std::os::fd::OwnedFd, std::os::fd:
     };
     // SAFETY: fd is initialized and the pipe or PTY reader is still owned here.
     let ready = unsafe { libc::poll(&mut fd, 1, 10_000) };
-    if ready != 1 || fd.revents & libc::POLLIN == 0 {
-        let _ = child.kill();
-        let _ = child.wait();
-        panic!("no data reached the consumer");
-    }
+    assert!(
+        ready == 1 && fd.revents & libc::POLLIN != 0,
+        "no data reached the consumer"
+    );
     std::thread::sleep(Duration::from_millis(100));
     assert!(!f.leftovers().is_empty());
     // SAFETY: signal only our own live and unreaped child.
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
-    let start = Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > Duration::from_secs(4) {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("did not stop while downstream was idle");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let result = child.wait_with_output().unwrap();
+    let result = process.finish(Instant::now() + Duration::from_secs(4));
     assert!(!result.status.success());
     let error = String::from_utf8_lossy(&result.stderr);
     assert!(

@@ -2,8 +2,8 @@
 mod stdio;
 
 use super::{
-    CliResult, CompressedArgs, interrupt, open_input, open_input_for_filter, parse_delimiter,
-    parse_encoding, parse_header_mode, parse_threads, value, wait_for_filter,
+    CliResult, CompressedArgs, Diagnostics, interrupt, open_input, open_input_for_filter,
+    parse_delimiter, parse_encoding, parse_header_mode, parse_threads, value, wait_for_filter,
 };
 use quarry_core::json_export::{
     Control, Empty, Example, Format, KeyStyle, Kind, Mapping, Missing, Shape, Source,
@@ -32,6 +32,7 @@ Output
   --to json|ndjson|jsonl    Override the preset or destination format. Without a preset,
                             .jsonl and .ndjson select JSON Lines, otherwise JSON
   --output FILE|-           Create a new file atomically or stream to stdout
+                            Use ./--check for a filename that matches a mode flag
   --check                   Validate all rows and report exact output bytes without writing
   --preview N               Print a complete sample of 1 to 100 rows, up to 256 KiB
   --typescript              Print TypeScript types for the mapping without checking rows
@@ -46,6 +47,7 @@ Mapping
                             With headers, a bare number is a name, never a position
   --example FILE            Match one JSON object to headers. Use keys and types only
   --bind PATH=COL           Bind an example field explicitly, e.g. customer.city=City
+                            Exact paths take priority over dotted shorthand
                             A parent binding embeds the entire JSON cell, including
                             extra keys. Child matches take priority over inferred JSON
   --rename COL=KEY          Set an output name. Repeat for more columns
@@ -168,7 +170,19 @@ impl Options {
             match arg {
                 "--help" | "-h" => return Ok(None),
                 "--" => positional = true,
-                "--output" => options.output = Some(next()?.into()),
+                "--output" => {
+                    let path = next()?;
+                    if matches!(
+                        path,
+                        "--output" | "--check" | "--preview" | "--schema" | "--typescript"
+                    ) {
+                        return Err(format!(
+                            "--output needs a file or -. Use ./{path} for a file named {path}."
+                        )
+                        .into());
+                    }
+                    options.output = Some(path.into());
+                }
                 "--preview" => options.preview = Some(next()?.parse()?),
                 "--check" => options.check = true,
                 "--typescript" => options.typescript = true,
@@ -492,10 +506,10 @@ fn open(options: &Options) -> CliResult<(Source, Vec<Option<String>>, super::Cle
                 job.cancel();
             }
             if options.progress && last.elapsed() >= Duration::from_secs(1) {
-                eprintln!(
+                options.compressed.diagnostics.line(format!(
                     "Indexing {} of {} bytes",
                     progress.bytes_scanned, progress.file_size
-                );
+                ));
                 last = Instant::now();
             }
             thread::sleep(Duration::from_millis(2));
@@ -527,7 +541,7 @@ fn open(options: &Options) -> CliResult<(Source, Vec<Option<String>>, super::Cle
 /// worker queue. The scoped receiver wakes immediately when the operation ends.
 fn monitored<T>(
     total: u64,
-    progress: bool,
+    progress: Option<&Diagnostics>,
     f: impl FnOnce(&Control) -> CliResult<T>,
 ) -> CliResult<T> {
     let control = Control::default();
@@ -543,9 +557,14 @@ fn monitored<T>(
                     monitor.cancel();
                     break;
                 }
-                if progress && last.elapsed() >= Duration::from_secs(1) {
+                if let Some(log) = progress
+                    && last.elapsed() >= Duration::from_secs(1)
+                {
                     let p = monitor.progress();
-                    eprintln!("Converting {} of {total} rows, {} bytes", p.rows, p.bytes);
+                    log.line(format!(
+                        "Converting {} of {total} rows, {} bytes",
+                        p.rows, p.bytes
+                    ));
                     last = Instant::now();
                 }
             }
@@ -559,17 +578,18 @@ fn monitored<T>(
     })
 }
 
-pub(super) fn run(args: Vec<String>) -> CliResult<()> {
+pub(super) fn run(args: Vec<String>, log: Diagnostics) -> CliResult<()> {
     let Some(mut options) = Options::parse(&args)? else {
         println!("{HELP}");
         return Ok(());
     };
     interrupt::install();
+    options.compressed.diagnostics = log.clone();
     if options.path != Path::new("-") {
         return from_path(options);
     }
     if options.progress {
-        eprintln!("Reading standard input into private temporary storage…");
+        log.line("Reading standard input into private temporary storage…".into());
     }
     let dir = options
         .compressed
@@ -584,7 +604,7 @@ pub(super) fn run(args: Vec<String>) -> CliResult<()> {
         if result.is_ok() {
             return Err(error.into());
         }
-        eprintln!("Temporary input cleanup failed: {error}");
+        log.line(format!("Temporary input cleanup failed: {error}"));
     }
     result
 }
@@ -594,7 +614,9 @@ fn from_path(options: Options) -> CliResult<()> {
     // Separate local bindings would drop in reverse order and lose warnings.
     let input = open(&options)?;
     let (source, headers, _) = &input;
-    monitored(source.row_count(), options.progress, |control| {
+    let log = &options.compressed.diagnostics;
+    let progress = options.progress.then_some(log);
+    monitored(source.row_count(), progress, |control| {
         let mut mapping = options.mapping(headers, source, control)?;
         if options.mapping.infer {
             let explicit = options
@@ -606,10 +628,10 @@ fn from_path(options: Options) -> CliResult<()> {
             let suggestions = source.suggest_types(&mapping, headers, control)?;
             suggestions.apply(&mut mapping, |column| !explicit.contains(&column));
             if options.progress {
-                eprintln!(
+                log.line(format!(
                     "Inferred types from {} rows. Explicit types take priority.",
                     suggestions.rows
-                );
+                ));
             }
         }
         let report = if options.schema {
@@ -632,7 +654,10 @@ fn from_path(options: Options) -> CliResult<()> {
                 drop(writer.into_parts());
                 let report = result?;
                 if options.progress {
-                    eprintln!("Wrote {} rows, {} bytes", report.rows, report.bytes);
+                    log.line(format!(
+                        "Wrote {} rows, {} bytes",
+                        report.rows, report.bytes
+                    ));
                 }
                 None
             } else {
@@ -647,7 +672,10 @@ fn from_path(options: Options) -> CliResult<()> {
             }
         };
         if let Some(path) = options.save_profile.as_deref() {
-            mapping.save_profile(path, headers)?;
+            if interrupt::requested() {
+                control.cancel();
+            }
+            mapping.save_profile_with_control(path, headers, control)?;
         }
         if let Some(report) = report {
             if options.check {
@@ -658,7 +686,10 @@ fn from_path(options: Options) -> CliResult<()> {
                     report.bytes
                 ))?;
             } else {
-                eprintln!("Wrote {} rows, {} bytes", report.rows, report.bytes);
+                log.line(format!(
+                    "Wrote {} rows, {} bytes",
+                    report.rows, report.bytes
+                ));
             }
         }
         Ok(())

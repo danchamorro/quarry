@@ -17,14 +17,23 @@ pub(super) struct Fixture(PathBuf);
 
 impl Fixture {
     pub(super) fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "quarry-cli-fixture-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root).unwrap();
-        std::fs::create_dir(root.join("scratch")).unwrap();
-        Self(root)
+        loop {
+            let root = std::env::temp_dir().join(format!(
+                "quarry-cli-fixture-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            // PID reuse can leave a previous process's directory at this name.
+            match std::fs::create_dir(&root) {
+                Ok(()) => {
+                    let fixture = Self(root);
+                    std::fs::create_dir(fixture.scratch()).unwrap();
+                    return fixture;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("Cannot create {}: {e}", root.display()),
+            }
+        }
     }
 
     pub(super) fn path(&self, name: &str) -> PathBuf {

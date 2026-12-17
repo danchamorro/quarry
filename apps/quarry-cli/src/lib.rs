@@ -27,6 +27,10 @@ use quarry_core::{
 };
 
 mod convert;
+mod diagnostics;
+
+use diagnostics::Diagnostics;
+pub use diagnostics::report_error;
 
 type CliResult<T> = Result<T, Box<dyn Error>>;
 type SearchRun = (
@@ -60,7 +64,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> CliResult<()> {
         Some("filter") => filter_command(args.collect()),
         Some("export") => export_command(args.collect()),
         Some("edit-save-as") => edit_save_as_command(args.collect()),
-        Some("convert") => convert::run(args.collect()),
+        Some("convert") => Diagnostics::buffered(|log| convert::run(args.collect(), log)),
         Some("convert-utf8") => save_copy_command(args.collect(), true),
         Some("replace-all-save-as") => replace_all_save_as_command(args.collect()),
         Some("transform-save-as") => transform_save_as_command(args.collect()),
@@ -4838,6 +4842,7 @@ struct CompressedArgs {
     temp_dir: Option<PathBuf>,
     max_decompressed_bytes: Option<u64>,
     require_checksum: bool,
+    diagnostics: Diagnostics,
 }
 
 impl CompressedArgs {
@@ -4887,12 +4892,18 @@ struct CompressedSummary {
 }
 
 /// Prints private-copy cleanup failures once the session that owned the copy is gone.
-struct CleanupReport(WorkingCopyCleanup);
+struct CleanupReport(WorkingCopyCleanup, Diagnostics);
+
+impl CleanupReport {
+    fn new(args: &CompressedArgs) -> Self {
+        Self(WorkingCopyCleanup::default(), args.diagnostics.clone())
+    }
+}
 
 impl Drop for CleanupReport {
     fn drop(&mut self) {
         for error in self.0.take_errors() {
-            eprintln!("warning: {error}");
+            self.1.line(format!("warning: {error}"));
         }
     }
 }
@@ -4981,7 +4992,7 @@ fn open_input_for_filter(
     where_expr: Option<&str>,
     case_sensitivity: CaseSensitivity,
 ) -> CliResult<(OpenedInput, FilterQuery)> {
-    let cleanup = CleanupReport(WorkingCopyCleanup::default());
+    let cleanup = CleanupReport::new(compressed);
     let Some(format) = detect_compression(path)? else {
         let session = Session::open_with_encoding(path, options, encoding)?;
         let query = match (prebuilt_query, where_expr) {
@@ -5019,7 +5030,9 @@ fn open_input_for_filter(
     let (session, index, progress) =
         run_decompression(&bootstrap, compressed, &cleanup.0, |_, progress, report| {
             if report {
-                eprintln!("{}", decompression_progress_line(&progress));
+                compressed
+                    .diagnostics
+                    .line(decompression_progress_line(&progress));
             }
             Ok(())
         })?;
@@ -5054,7 +5067,7 @@ fn open_input(
     encoding: Option<Encoding>,
     compressed: &CompressedArgs,
 ) -> CliResult<OpenedInput> {
-    let cleanup = CleanupReport(WorkingCopyCleanup::default());
+    let cleanup = CleanupReport::new(compressed);
     let Some(format) = detect_compression(path)? else {
         return Ok(OpenedInput {
             session: Session::open_with_encoding(path, options, encoding)?,
@@ -5074,7 +5087,9 @@ fn open_input(
     let (session, index, progress) =
         run_decompression(&bootstrap, compressed, &cleanup.0, |_, progress, report| {
             if report {
-                eprintln!("{}", decompression_progress_line(&progress));
+                compressed
+                    .diagnostics
+                    .line(decompression_progress_line(&progress));
             }
             Ok(())
         })?;
@@ -5194,7 +5209,7 @@ fn decompress_for_inspection(
     compressed: &CompressedArgs,
 ) -> CliResult<DecompressedInput> {
     interrupt::install();
-    let cleanup = CleanupReport(WorkingCopyCleanup::default());
+    let cleanup = CleanupReport::new(compressed);
     let job = CompressedRawDecompressJob::start(path, compressed.config(), cleanup.0.clone())?;
     let mut last_report = Instant::now();
     loop {
@@ -5341,7 +5356,7 @@ fn open_compressed(request: CompressedOpenRequest<'_>) -> CliResult<()> {
     }
 
     interrupt::install();
-    let cleanup = CleanupReport(WorkingCopyCleanup::default());
+    let cleanup = CleanupReport::new(request.compressed);
     println!("\nDecompressing and indexing...");
     let mut pending_jump = request.jump;
     let (session, index, progress) = run_decompression(
