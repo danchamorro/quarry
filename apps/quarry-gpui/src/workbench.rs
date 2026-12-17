@@ -1593,17 +1593,21 @@ impl WorkbenchController {
         Arc::new(move || wakeup.notify())
     }
 
-    /// True when any tab has unsaved edits, an inline cell editor is open, or a file write/split/
-    /// combine/join/inspect operation is in progress. Used to protect unsaved edits from macOS
-    /// Sparkle 2 relaunch-on-update.
+    /// Protect unsaved work and active file operations during Sparkle relaunch.
     pub fn has_unsaved_or_busy_work(&self) -> bool {
-        if !self.editing_windows.is_empty()
-            || self.json.busy()
+        !self.editing_windows.is_empty()
+            || self.file_operations_busy()
+            || !self.scheduler.dirty_tabs().is_empty()
+    }
+
+    // Recheck the same operations after the last dirty-tab prompt. Another
+    // window can start an export while quit approval is pending.
+    fn file_operations_busy(&self) -> bool {
+        if self.json.busy()
             || self.split.busy()
             || self.combine.busy()
             || self.join.busy()
             || self.inspect.busy()
-            || !self.scheduler.dirty_tabs().is_empty()
         {
             return true;
         }
@@ -3861,29 +3865,10 @@ impl WorkbenchController {
                 message: "Apply or cancel open edits before quitting Quarry.".into(),
             };
         }
-        if self.json.busy()
-            || self.split.busy()
-            || self.combine.busy()
-            || self.join.busy()
-            || self.inspect.busy()
-        {
+        if self.file_operations_busy() {
             return CloseReviewAction::Wait {
                 message: "Wait for active file operations to finish before quitting.".into(),
             };
-        }
-        for window in self.scheduler.windows() {
-            for id in self.scheduler.tabs_in_window(window) {
-                if self
-                    .scheduler
-                    .tab(id)
-                    .is_some_and(WorkbenchTab::document_writing)
-                {
-                    return CloseReviewAction::Wait {
-                        message: "Wait for active file operations to finish before quitting."
-                            .into(),
-                    };
-                }
-            }
         }
         self.scheduler.begin_quit_review();
         let dirty = self.scheduler.dirty_tabs();
@@ -4174,26 +4159,17 @@ impl WorkbenchController {
                             message: "Apply or cancel open edits before quitting Quarry.".into(),
                         };
                     }
-                    for win in self.scheduler.windows() {
-                        for id in self.scheduler.tabs_in_window(win) {
-                            if self
-                                .scheduler
-                                .tab(id)
-                                .is_some_and(WorkbenchTab::document_writing)
-                            {
-                                self.scheduler.cancel_quit();
-                                if for_sparkle_update {
-                                    self.pending_sparkle_quit_review = true;
-                                    self.sparkle_wait_message_shown = false;
-                                }
-                                cx.notify();
-                                return CloseReviewAction::Wait {
-                                    message:
-                                        "Wait for active file operations to finish before quitting."
-                                            .into(),
-                                };
-                            }
+                    if self.file_operations_busy() {
+                        self.scheduler.cancel_quit();
+                        if for_sparkle_update {
+                            self.pending_sparkle_quit_review = true;
+                            self.sparkle_wait_message_shown = false;
                         }
+                        cx.notify();
+                        return CloseReviewAction::Wait {
+                            message: "Wait for active file operations to finish before quitting."
+                                .into(),
+                        };
                     }
                     match self.scheduler.finalize_quit() {
                         Ok(_) => {

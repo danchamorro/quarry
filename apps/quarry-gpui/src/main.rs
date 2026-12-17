@@ -5827,7 +5827,7 @@ impl QuarryWindow {
                 self.controller.update(cx, |c, _| {
                     c.release_workflow_dialog(WorkflowDialogKind::Json, self.window_id)
                 });
-                self.set_message(AppMessage::warning(message), cx);
+                self.set_message(AppMessage::error(message), cx);
                 self.restore_grid_focus(window, cx);
                 return;
             }

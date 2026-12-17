@@ -308,10 +308,40 @@ impl FieldRow {
             cx.new(|cx| InputState::new(window, cx).default_value(field.separator.clone()));
         let list_editor = separator.clone();
         let subs = vec![
-            on_input(&key, window, cx, move |s, v, _, cx| {
-                s.mapping.fields[index].key = v;
-                s.changed(cx);
-            }),
+            cx.subscribe_in(
+                &key,
+                window,
+                move |s, input, event: &InputEvent, window, cx| {
+                    if s.locked(cx) {
+                        return;
+                    }
+                    match event {
+                        InputEvent::Change => {
+                            s.mapping.fields[index].key = input.read(cx).value().to_string();
+                            // Bulk actions must follow the search immediately. Keep
+                            // the editor mounted so the user can finish typing.
+                            let query = s.editors.search.read(cx).value().to_lowercase();
+                            match (
+                                s.field_matches.binary_search(&index),
+                                s.field_matches_query(index, &query),
+                            ) {
+                                (Ok(pos), false) => {
+                                    s.field_matches.remove(pos);
+                                }
+                                (Err(pos), true) => s.field_matches.insert(pos, index),
+                                _ => {}
+                            }
+                            s.changed(cx);
+                        }
+                        InputEvent::Blur | InputEvent::PressEnter { .. }
+                            if s.field_matches.binary_search(&index).is_err() =>
+                        {
+                            s.refresh_fields(window, cx);
+                        }
+                        _ => {}
+                    }
+                },
+            ),
             on_select(&kind, window, cx, move |s, i, w, cx| {
                 let field = &mut s.mapping.fields[index];
                 field.kind = Kind::ALL[i];
@@ -337,6 +367,18 @@ impl FieldRow {
 }
 
 impl JsonDialog {
+    fn field_matches_query(&self, index: usize, query: &str) -> bool {
+        let field = &self.mapping.fields[index];
+        if let Some(column) = self.isolated {
+            return column == field.column;
+        }
+        query.is_empty()
+            || field.key.to_lowercase().contains(query)
+            || field_label(&self.input, field.column)
+                .to_lowercase()
+                .contains(query)
+    }
+
     pub(super) fn refresh_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Replacing a page discards its editors. Keep focus in the dialog,
         // without interrupting typing in the persistent search field.
@@ -352,24 +394,9 @@ impl JsonDialog {
         }
         // Never create a widget tree per column for a wide document.
         let query = self.editors.search.read(cx).value().to_lowercase();
-        let matches: Vec<usize> = self
-            .mapping
-            .fields
-            .iter()
-            .enumerate()
-            .filter_map(|(i, field)| {
-                if let Some(column) = self.isolated {
-                    return (column == field.column).then_some(i);
-                }
-                (query.is_empty()
-                    || field.key.to_lowercase().contains(&query)
-                    || field_label(&self.input, field.column)
-                        .to_lowercase()
-                        .contains(&query))
-                .then_some(i)
-            })
+        self.field_matches = (0..self.mapping.fields.len())
+            .filter(|&i| self.field_matches_query(i, &query))
             .collect();
-        self.field_matches = matches;
         self.field_page = self
             .field_page
             .min(self.field_matches.len().saturating_sub(1) / PAGE_SIZE);

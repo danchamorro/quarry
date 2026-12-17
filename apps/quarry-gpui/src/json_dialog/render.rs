@@ -373,7 +373,7 @@ impl JsonDialog {
                                     .disabled(locked || total == 0)
                                     .accessibility_label(label)
                                     .on_click(cx.listener(move |s, _, _, cx| {
-                                        // Use the same result set the user is paging through.
+                                        // A key being edited can already be outside this search.
                                         for &i in &s.field_matches {
                                             s.mapping.fields[i].included = include;
                                         }
@@ -704,7 +704,7 @@ impl JsonDialog {
         let copy_too_large = self
             .checked
             .is_some_and(|r| r.bytes > quarry_workbench::MAX_COPY_BYTES as u64);
-        let invalid = self.issues.is_some();
+        let invalid = !self.can_export();
         let anchor = self.anchor.clone();
         let presets = row()
             .gap_1()

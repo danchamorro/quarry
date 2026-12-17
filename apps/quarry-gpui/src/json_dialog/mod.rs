@@ -72,6 +72,7 @@ struct JsonDialog {
     input: Arc<Snapshot>,
     scope: usize,
     mapping: Mapping,
+    mapping_valid: bool,
     // Changing scope and coming back restores edits to that scope.
     previous: Vec<Option<Mapping>>,
     page: Page,
@@ -128,6 +129,7 @@ pub fn open(
             target,
             scope,
             mapping,
+            mapping_valid: false,
             page: Page::Output,
             pane: Pane::Preview,
             show_preview: false,
@@ -197,6 +199,11 @@ impl JsonDialog {
     }
 
     fn schedule_preview(&mut self, delay: bool, cx: &mut Context<Self>) {
+        // Cache the structural check on edits, before the debounced row sample.
+        // Recompiling a wide mapping on every render would stall scrolling.
+        if self.review.is_none() {
+            self.mapping_valid = self.mapping.validate(self.input.headers.len()).is_ok();
+        }
         self.update_snippet(delay, cx);
         self.preview_control.cancel();
         self.preview_control = Control::default();
@@ -389,8 +396,14 @@ impl JsonDialog {
         }
     }
 
+    fn can_export(&self) -> bool {
+        self.mapping_valid && self.issues.is_none()
+    }
+
     fn start(&mut self, action: Operation, cx: &mut Context<Self>) {
-        if self.locked(cx) {
+        if self.locked(cx)
+            || (matches!(action, Operation::Copy | Operation::Write(..)) && !self.can_export())
+        {
             return;
         }
         self.notice = None;
@@ -537,7 +550,7 @@ impl JsonDialog {
     }
 
     fn pick_new(&mut self, preset: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked(cx) {
+        if self.locked(cx) || (!preset && !self.can_export()) {
             return;
         }
         let suggested = self.input.suggested_path(self.mapping.format, preset);

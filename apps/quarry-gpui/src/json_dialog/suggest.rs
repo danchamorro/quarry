@@ -193,6 +193,7 @@ impl JsonDialog {
                         if let Some(Review::Types(review)) = s.review.take() {
                             s.anchor.focus(window, cx);
                             review.apply(&mut s.mapping);
+                            s.show_preview = false;
                             s.page = Page::Fields;
                             s.isolated = None;
                             s.field_page = 0;

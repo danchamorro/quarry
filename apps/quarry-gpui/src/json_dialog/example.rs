@@ -361,6 +361,7 @@ impl JsonDialog {
             Ok(mapping) => {
                 self.review = None;
                 self.mapping = mapping;
+                self.show_preview = false;
                 self.page = Page::Fields;
                 self.rebuild(window, cx);
                 self.changed(cx);
