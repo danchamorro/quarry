@@ -151,6 +151,9 @@ impl JsonDialog {
             })
             .child(detail(
                 match (m.format, m.shape) {
+                    _ if !self.input.has_header && !self.input.section => {
+                        "No header. If row 1 contains names, close this dialog and choose Format → Header → First row is header, then Reopen."
+                    }
                     (_, Shape::Map) => {
                         "One object keyed by text IDs. Blank or duplicate IDs stop export."
                     }
@@ -642,10 +645,8 @@ impl JsonDialog {
             .is_some_and(|r| r.bytes > quarry_workbench::MAX_COPY_BYTES as u64);
         let invalid = self.issues.is_some();
         let anchor = self.anchor.clone();
-        row()
-            .relative()
+        let presets = row()
             .gap_1()
-            .flex_wrap()
             .child(
                 Button::new("json-load")
                     .small()
@@ -661,8 +662,11 @@ impl JsonDialog {
                     .label("Save preset…")
                     .disabled(locked)
                     .on_click(cx.listener(|s, _, w, cx| s.pick_new(true, w, cx))),
-            )
-            .child(div().flex_1())
+            );
+        let actions = row()
+            .gap_1()
+            .flex_wrap()
+            .justify_end()
             .when(!locked, |el| {
                 el.child(
                     Button::new("json-close")
@@ -707,7 +711,12 @@ impl JsonDialog {
                     .label("Export…")
                     .disabled(locked || invalid)
                     .on_click(cx.listener(|s, _, w, cx| s.pick_new(false, w, cx))),
-            )
+            );
+        row()
+            .gap_1()
+            .flex_wrap()
+            .child(presets)
+            .child(actions.flex_grow(1.))
     }
 }
 
@@ -716,8 +725,9 @@ impl Render for JsonDialog {
         let p = self.target.controller.read(cx).resolved_theme().palette;
         let locked = self.locked(cx);
         let scope = &self.input.scopes[self.scope];
-        let height = (window.viewport_size().height - px(218.)).clamp(px(200.), px(510.));
         let compact = window.viewport_size().width < px(780.);
+        let chrome = if compact { 270. } else { 218. };
+        let height = (window.viewport_size().height - px(chrome)).clamp(px(180.), px(510.));
         let (fields, kind) = match &self.review {
             Some(Review::Example(review)) => (review.example.fields.len(), "target field"),
             _ => (self.mapping.field_count(), "field"),
@@ -742,12 +752,22 @@ impl Render for JsonDialog {
             });
         }
         let reviewing = self.review.is_some();
-        let settings = match &self.review {
-            Some(Review::Types(review)) => self.suggestions_panel(review, cx),
-            Some(Review::Example(review)) => self.example_panel(review, cx),
-            None => self.settings(p, locked, cx),
-        };
-        let preview = self.preview_panel(p, locked || reviewing, cx);
+        let panels = div()
+            .flex()
+            .gap_4()
+            .w_full()
+            .min_w_0()
+            .h(height)
+            .when(!compact || !self.show_preview, |el| {
+                el.child(match &self.review {
+                    Some(Review::Types(review)) => self.suggestions_panel(review, cx),
+                    Some(Review::Example(review)) => self.example_panel(review, cx),
+                    None => self.settings(p, locked, cx),
+                })
+            })
+            .when(!compact || self.show_preview, |el| {
+                el.child(self.preview_panel(p, locked || reviewing, cx))
+            });
         column()
             .gap_2()
             .text_color(rgb(p.text.to_rgb_hex()))
@@ -756,6 +776,26 @@ impl Render for JsonDialog {
             .child(
                 row()
                     .pb_1()
+                    .when(compact, |el| {
+                        el.child(
+                            Button::new("json-toggle-preview")
+                                .small()
+                                .outline()
+                                .label(match (self.show_preview, reviewing) {
+                                    (true, true) => "Back to review",
+                                    (true, _) => "Edit mapping",
+                                    (false, true) => "Preview",
+                                    (false, _) if self.pane == Pane::Issues => "See issues",
+                                    _ => "Preview & code",
+                                })
+                                .disabled(locked)
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.anchor.focus(w, cx);
+                                    s.show_preview = !s.show_preview;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         label(filename(&self.input.path))
                             .flex_1()
@@ -775,17 +815,7 @@ impl Render for JsonDialog {
                         ),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .w_full()
-                    .min_w_0()
-                    .h(height)
-                    .when(compact, |el| el.flex_col())
-                    .child(settings)
-                    .child(preview),
-            )
+            .child(panels)
             .child(self.status(p, cx))
             .child(match &self.review {
                 Some(Review::Types(review)) => self.suggestions_footer(review, cx),

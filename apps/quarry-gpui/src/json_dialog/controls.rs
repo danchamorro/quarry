@@ -367,6 +367,7 @@ impl JsonDialog {
         if self.review.is_some() {
             return;
         }
+        self.show_preview = false;
         self.isolated = column;
         self.field_page = 0;
         self.page = Page::Fields;

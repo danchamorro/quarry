@@ -172,6 +172,7 @@ impl JsonDialog {
                     .label("Back")
                     .on_click(cx.listener(|s, _, w, cx| {
                         s.anchor.focus(w, cx);
+                        s.show_preview = false;
                         s.review = None;
                         s.notice = None;
                         s.schedule_preview(false, cx);

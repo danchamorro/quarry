@@ -11724,3 +11724,48 @@ fn json_picker_restores_modal_keyboard_navigation(cx: &mut TestAppContext) {
     .unwrap();
     assert_eq!(std::fs::read_to_string(path).unwrap(), "id,name\n007,Ada\n");
 }
+
+#[gpui_kit::test]
+fn json_narrow_mapping_and_preview_have_room_and_keep_settings_across_resize(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("compact.csv");
+    let (win, _, _) = open_json_fixture(cx, &path, "id,qty\n007,2\n008,4\n");
+    let mut vcx = gpui_kit::VisualTestContext::from_window(win.into(), cx);
+    vcx.simulate_resize(size(px(610.), px(600.)));
+    vcx.run_until_parked();
+    vcx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("json-output-page").visible());
+        assert!(w.try_find("json-pane-sample").is_none());
+        w.click("json-lines-format", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("json-indent").is_none());
+        let export = w.find("json-export").bounds();
+        assert!(
+            export.origin.x > px(420.) && export.bottom() <= px(600.),
+            "{export:?}"
+        );
+        w.click("json-toggle-preview", cx);
+        w.render_frame(cx);
+        assert!(w.find("json-pane-sample").visible());
+        assert!(w.try_find("json-output-page").is_none());
+        w.click("json-pane-schema", cx);
+        w.render_frame(cx);
+        assert!(w.find("json-copy-schema").visible());
+        w.click("json-toggle-preview", cx);
+        w.render_frame(cx);
+        assert!(w.find("json-output-page").visible());
+        assert!(w.try_find("json-indent").is_none());
+    });
+    vcx.simulate_resize(size(px(1100.), px(700.)));
+    vcx.run_until_parked();
+    vcx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("json-output-page").visible());
+        assert!(w.find("json-copy-schema").visible());
+        assert!(w.try_find("json-toggle-preview").is_none());
+        assert!(w.try_find("json-indent").is_none());
+    });
+}

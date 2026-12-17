@@ -71,6 +71,8 @@ struct JsonDialog {
     previous: Vec<Option<Mapping>>,
     page: Page,
     pane: Pane,
+    // Small windows devote the available height to one side at a time.
+    show_preview: bool,
     snippet: Option<Result<String, String>>,
     snippet_generation: u64,
     isolated: Option<usize>,
@@ -145,6 +147,7 @@ pub fn open(
             mapping,
             page: Page::Output,
             pane: Pane::Preview,
+            show_preview: false,
             snippet: None,
             snippet_generation: 0,
             isolated: None,
@@ -454,6 +457,7 @@ impl JsonDialog {
                 }
                 Ok(Done::Invalid(issues)) => {
                     self.checked = None;
+                    self.show_preview = true;
                     self.select_pane(Pane::Issues, cx);
                     let message = format!(
                         "{} invalid {} across {} {}. Edit a field and check again.",

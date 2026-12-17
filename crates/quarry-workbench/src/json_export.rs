@@ -65,6 +65,7 @@ pub struct Input {
     pub path: PathBuf,
     pub scopes: Vec<Projection>,
     pub headers: Vec<Option<String>>,
+    pub has_header: bool,
     pub filtered: bool,
     pub section: bool,
     pub edited: bool,
@@ -227,6 +228,7 @@ impl Document {
             path: self.logical_path.clone(),
             scopes,
             headers,
+            has_header: self.session.dialect.has_header,
             filtered,
             section: self.is_section(),
             edited,
@@ -347,8 +349,14 @@ impl Input {
         mapping: &Mapping,
         preset: Option<&Path>,
     ) -> Result<String, String> {
-        const UNSUPPORTED: &str = "Save the current document first. A command needs an on-disk file and a reproducible view.";
-        let mut cmd = self.scoped_command(scope).ok_or(UNSUPPORTED)?;
+        let unavailable = if self.section {
+            "This command would read the whole file. Export the open section here instead."
+        } else if self.edited {
+            "Save your edits before copying a command. You can still export them here."
+        } else {
+            "The CLI cannot reproduce this view or file format. Export from this window instead."
+        };
+        let mut cmd = self.scoped_command(scope).ok_or(unavailable)?;
         self.validate_scope(scope, mapping)?;
         mapping.validate(self.headers.len())?;
         if let Some(path) = preset {
@@ -879,6 +887,26 @@ mod tests {
         );
         drop(input);
         assert!(!doc.join_reserved());
+    }
+
+    #[test]
+    fn command_explains_why_a_section_or_view_cannot_be_replayed() {
+        let (_dir, doc) = document();
+        let mut snapshot = capture(&doc);
+        let input = Arc::get_mut(&mut snapshot).unwrap();
+        let m = input.default_mapping(0);
+        input.cli = None;
+        input.section = true;
+        let problem = input.command(0, &m, None).unwrap_err();
+        assert!(
+            problem.contains("section") && !problem.contains("Save"),
+            "{problem}"
+        );
+        input.section = false;
+        input.edited = true;
+        assert!(input.command(0, &m, None).unwrap_err().contains("Save"));
+        input.edited = false;
+        assert!(!input.command(0, &m, None).unwrap_err().contains("Save"));
     }
 
     #[test]
