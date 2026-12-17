@@ -56,7 +56,7 @@ impl JsonDialog {
                             .accessibility_label(format!("Use {kind} for {name}"))
                             .checked(review.accepted.contains(&col))
                             .on_click(cx.listener(move |s, enabled: &bool, _, cx| {
-                                if let Some(review) = &mut s.type_review {
+                                if let Some(Review::Types(review)) = &mut s.review {
                                     if *enabled {
                                         review.accepted.insert(col);
                                     } else {
@@ -116,7 +116,7 @@ impl JsonDialog {
     }
 
     fn select_suggestions(&mut self, all: bool, cx: &mut Context<Self>) {
-        if let Some(review) = &mut self.type_review {
+        if let Some(Review::Types(review)) = &mut self.review {
             review.accepted.clear();
             if all {
                 review
@@ -142,7 +142,7 @@ impl JsonDialog {
                     .label("Previous")
                     .disabled(first == 0)
                     .on_click(cx.listener(|s, _, _, cx| {
-                        if let Some(review) = &mut s.type_review {
+                        if let Some(Review::Types(review)) = &mut s.review {
                             review.page = review.page.saturating_sub(1);
                             cx.notify();
                         }
@@ -154,7 +154,7 @@ impl JsonDialog {
                     .label("Next")
                     .disabled(first + PAGE_SIZE >= total)
                     .on_click(cx.listener(|s, _, _, cx| {
-                        if let Some(review) = &mut s.type_review {
+                        if let Some(Review::Types(review)) = &mut s.review {
                             review.page += 1;
                             cx.notify();
                         }
@@ -171,7 +171,7 @@ impl JsonDialog {
                     .small()
                     .label("Back")
                     .on_click(cx.listener(|s, _, _, cx| {
-                        s.type_review = None;
+                        s.review = None;
                         s.notice = None;
                         s.schedule_preview(false, cx);
                         cx.notify();
@@ -188,7 +188,7 @@ impl JsonDialog {
                     ))
                     .disabled(count == 0)
                     .on_click(cx.listener(|s, _, window, cx| {
-                        if let Some(review) = s.type_review.take() {
+                        if let Some(Review::Types(review)) = s.review.take() {
                             review.apply(&mut s.mapping);
                             s.page = Page::Fields;
                             s.isolated = None;

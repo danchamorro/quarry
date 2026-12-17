@@ -153,7 +153,7 @@ impl<'a> Cursor<'a> {
         format!("{message} at byte {}", self.pos + 1)
     }
 
-    fn peek(&mut self) -> Option<u8> {
+    pub(super) fn peek(&mut self) -> Option<u8> {
         let bytes = self.input.as_bytes();
         while matches!(bytes.get(self.pos), Some(b' ' | b'\r' | b'\n' | b'\t')) {
             self.pos += 1;
@@ -281,7 +281,7 @@ impl<'a> Cursor<'a> {
 
     // Use a bounded recursive walk. A row with embedded newlines must still be
     // exactly one physical line in NDJSON. Never convert numbers through f64.
-    fn compact(&mut self, out: &mut String, depth: usize) -> Result<(), String> {
+    pub(super) fn compact(&mut self, out: &mut String, depth: usize) -> Result<(), String> {
         if depth > MAX_DEPTH {
             return Err(self.fail("Embedded JSON exceeds 64 levels"));
         }

@@ -4,8 +4,8 @@ use super::{
     parse_encoding, parse_header_mode, parse_threads, value, wait_for_filter,
 };
 use quarry_core::json_export::{
-    Control, Empty, Format, KeyStyle, Kind, Mapping, Missing, Shape, Source, headers_for_session,
-    resolve_column,
+    Control, Empty, Example, Format, KeyStyle, Kind, Mapping, Missing, Shape, Source,
+    headers_for_session, resolve_column,
 };
 use quarry_core::{CaseSensitivity, Encoding, IndexConfig, OpenOptions};
 use std::collections::HashSet;
@@ -23,6 +23,7 @@ const HELP: &str = r#"Convert a delimited file to UTF-8 JSON
   cat sales.csv | quarry convert - --infer-types --to ndjson --output -
   quarry convert sales.csv --to ndjson --type price=number --output -
   quarry convert sales.tsv --to json --pretty --rename City=user.city --nest . --output sales.json
+  quarry convert orders.csv --example order.json --bind customer.name=Name --preview 3
   quarry convert orders.csv.gz --key id --split tags='|' --type details=json-raw --check --save-profile orders.json
 
 Output
@@ -38,6 +39,8 @@ Output
 
 Mapping
   --columns COL,COL,...     Select columns in output order. Use headers or one-based #N
+  --example FILE            Match one JSON object to headers. Use keys and types only
+  --bind PATH=COL           Bind an example field explicitly, e.g. customer.city=City
   --rename COL=KEY          Set an output name. Repeat for more columns
   --keys original|camel|snake  Change key style after renaming
   --repair-keys             Give blank and duplicate headers deterministic names
@@ -98,6 +101,8 @@ struct Rules {
     indent: Option<u8>,
     key: Option<String>,
     columns: Option<Vec<String>>,
+    example: Option<PathBuf>,
+    bindings: Vec<(String, String)>,
     rename: Vec<(String, String)>,
     keys: Option<KeyStyle>,
     repair: bool,
@@ -128,7 +133,10 @@ impl Options {
         while cursor < args.len() {
             let arg = args[cursor].as_str();
             if arg.starts_with('-')
-                && !matches!(arg, "--type" | "--rename" | "--split" | "--null-value")
+                && !matches!(
+                    arg,
+                    "--type" | "--rename" | "--split" | "--null-value" | "--bind"
+                )
                 && !seen.insert(arg)
             {
                 return Err(format!("{arg} may only be specified once").into());
@@ -175,6 +183,8 @@ impl Options {
                         "--columns" => {
                             rules.columns = Some(next()?.split(',').map(str::to_owned).collect())
                         }
+                        "--example" => rules.example = Some(next()?.into()),
+                        "--bind" => rules.bindings.push(pair(arg, next()?)?),
                         "--rename" => rules.rename.push(pair(arg, next()?)?),
                         "--keys" => rules.keys = Some(next()?.parse()?),
                         "--repair-keys" => rules.repair = true,
@@ -240,6 +250,22 @@ impl Options {
         if options.ignore_case && options.where_expr.is_none() {
             return Err("--ignore-case requires --where".into());
         }
+        let rules = &options.mapping;
+        if rules.example.is_some() {
+            if rules.auto
+                || rules.infer
+                || rules.shape.is_some_and(|s| s != Shape::Objects)
+                || rules.key.is_some()
+                || rules.keys.is_some()
+                || rules.nest.is_some()
+                || rules.repair
+                || !rules.rename.is_empty()
+            {
+                return Err("--example supplies object keys, nesting and types. Use --bind to match a column and --type or --split to adjust a type.".into());
+            }
+        } else if !rules.bindings.is_empty() {
+            return Err("--bind requires --example".into());
+        }
         if options.mapping.auto && options.mapping.infer {
             return Err(
                 "choose --infer-types for fixed columns or --auto-types for individual values"
@@ -255,7 +281,12 @@ impl Options {
         Ok(options)
     }
 
-    fn mapping(&self, headers: &[Option<String>]) -> CliResult<Mapping> {
+    fn mapping(
+        &self,
+        headers: &[Option<String>],
+        source: &Source,
+        control: &Control,
+    ) -> CliResult<Mapping> {
         let rules = &self.mapping;
         let resolve = |col: &str| resolve_column(headers, col);
         let mut mapping = if let Some(path) = &self.profile {
@@ -280,7 +311,8 @@ impl Options {
             if m.shape == Shape::Map && m.key_column.is_none() {
                 return Err("provide --key COL for a keyed map".into());
             }
-            if m.shape == Shape::Arrays
+            if rules.example.is_none()
+                && m.shape == Shape::Arrays
                 && (rules.keys.is_some()
                     || rules.nest.is_some()
                     || rules.repair
@@ -307,13 +339,35 @@ impl Options {
                     field.kind = Kind::Auto;
                 }
             }
+            if let Some(path) = &rules.example {
+                let text = Example::read(path)?;
+                let mut example = source.match_example(&m, headers, &text, control)?;
+                let mut used = HashSet::new();
+                for (key, selector) in &rules.bindings {
+                    if !used.insert(key) {
+                        return Err(format!("Multiple --bind rules for {key:?}").into());
+                    }
+                    let target = example
+                        .fields
+                        .iter_mut()
+                        .find(|field| field.key == *key)
+                        .ok_or_else(|| format!("Unknown example path {key:?}."))?;
+                    target.column = Some(resolve(selector)?);
+                }
+                m = example
+                    .apply(&m, headers.len())
+                    .map_err(|e| format!("{e} Check --bind PATH=COLUMN and --columns."))?;
+            }
             let mut positions = vec![None; headers.len()];
             for (i, field) in m.fields.iter().enumerate() {
-                positions[field.column] = Some(i);
+                if field.included {
+                    positions[field.column] = Some(i);
+                }
             }
             let index = |col: &str| -> Result<usize, String> {
-                positions[resolve(col)?]
-                    .ok_or_else(|| format!("Column {col:?} is absent from --columns"))
+                positions[resolve(col)?].ok_or_else(|| {
+                    format!("Column {col:?} is absent from --columns or the example mapping")
+                })
             };
             let mut used = HashSet::new();
             for (col, key) in &rules.rename {
@@ -547,8 +601,8 @@ fn stdin_reader() -> io::Result<impl io::Read> {
 
 fn from_path(options: Options) -> CliResult<()> {
     let (source, headers, _cleanup) = open(&options)?;
-    let mut mapping = options.mapping(&headers)?;
     monitored(source.row_count(), options.progress, |control| {
+        let mut mapping = options.mapping(&headers, &source, control)?;
         if options.mapping.infer {
             let explicit = options
                 .mapping

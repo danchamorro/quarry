@@ -5,7 +5,8 @@ use crate::{
     Document, DocumentId, DocumentLease, FdBudgetLedger, FdCategory, FdLease, MAX_COPY_BYTES,
 };
 use quarry_core::json_export::{
-    Control, Format, Mapping, Problems, Report, Review, Sample, Shape, Source, Staged, Suggestions,
+    Control, Example, Format, Mapping, Problems, Report, Review, Sample, Shape, Source, Staged,
+    Suggestions,
 };
 use quarry_core::json_export::{Empty, KeyStyle, Kind, Missing};
 use quarry_core::{BoundaryTrust, CaseSensitivity, MAX_TRANSFORMATION_COLUMNS};
@@ -457,9 +458,15 @@ impl Input {
     }
 }
 
+pub enum ExampleSource {
+    Clipboard(String),
+    File(PathBuf),
+}
+
 pub enum Action {
     Check,
     Suggest,
+    Match(ExampleSource),
     Write(PathBuf, Option<u64>),
     Copy,
     LoadPreset(PathBuf),
@@ -478,6 +485,7 @@ impl Action {
         match self {
             Self::Check => "Checking rows",
             Self::Suggest => "Sampling field types",
+            Self::Match(_) => "Matching JSON fields",
             Self::Write(_, _) => "Writing JSON",
             Self::Copy => "Preparing clipboard",
             Self::LoadPreset(_) => "Reading preset",
@@ -496,6 +504,7 @@ pub struct Request {
 pub enum Done {
     Checked(Report),
     Suggested(Suggestions),
+    Matched(Example),
     Invalid(Problems),
     Written(PathBuf, Report),
     Copied(String),
@@ -616,6 +625,18 @@ impl Workflow {
                     quarry_core::validate_scratch_directory(dir).map_err(|e| e.to_string())?;
                 }
                 let done = match action {
+                    Action::Match(example) => {
+                        let text = match example {
+                            ExampleSource::Clipboard(text) => text,
+                            ExampleSource::File(path) => Example::read(&path)?,
+                        };
+                        Done::Matched(source.match_example(
+                            &mapping,
+                            &snapshot.headers,
+                            &text,
+                            control,
+                        )?)
+                    }
                     Action::Suggest => Done::Suggested(source.suggest_types(
                         &mapping,
                         &snapshot.headers,

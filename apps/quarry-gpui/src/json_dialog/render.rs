@@ -492,6 +492,7 @@ impl JsonDialog {
             Page::Output => self.output(locked, cx),
             Page::Fields => self.fields(locked, cx),
             Page::Values => self.values(locked, cx),
+            Page::Example => self.example_input(locked, cx),
         };
         column()
             .flex_1()
@@ -505,6 +506,11 @@ impl JsonDialog {
                             format!("Fields ({})", self.mapping.field_count()),
                         ),
                         (Page::Values, "json-values-page", "Values".to_owned()),
+                        (
+                            Page::Example,
+                            "json-example-page",
+                            "Match example".to_owned(),
+                        ),
                     ]
                     .into_iter()
                     .map(|(page, id, title)| {
@@ -526,7 +532,7 @@ impl JsonDialog {
                     .id((
                         "json-settings",
                         current as usize
-                            + 3 * self.field_page
+                            + 4 * self.field_page
                             + if self.isolated.is_some() { 100_000 } else { 0 },
                     ))
                     .pt_3()
@@ -638,7 +644,7 @@ impl JsonDialog {
                     .ghost()
                     .label("Load preset…")
                     .disabled(locked)
-                    .on_click(cx.listener(|s, _, _, cx| s.load(cx))),
+                    .on_click(cx.listener(|s, _, _, cx| s.load(false, cx))),
             )
             .child(
                 Button::new("json-save")
@@ -727,11 +733,11 @@ impl Render for JsonDialog {
                 _ => "  ·  Includes hidden columns",
             });
         }
-        let reviewing = self.type_review.is_some();
-        let settings = if let Some(review) = &self.type_review {
-            self.suggestions_panel(review, cx)
-        } else {
-            self.settings(p, locked, cx)
+        let reviewing = self.review.is_some();
+        let settings = match &self.review {
+            Some(Review::Types(review)) => self.suggestions_panel(review, cx),
+            Some(Review::Example(review)) => self.example_panel(review, cx),
+            None => self.settings(p, locked, cx),
         };
         let preview = self.preview_panel(p, locked || reviewing, cx);
         column()
@@ -771,10 +777,10 @@ impl Render for JsonDialog {
                     .child(preview),
             )
             .child(self.status(p, cx))
-            .child(if let Some(review) = &self.type_review {
-                self.suggestions_footer(review, cx)
-            } else {
-                self.footer(locked, cx)
+            .child(match &self.review {
+                Some(Review::Types(review)) => self.suggestions_footer(review, cx),
+                Some(Review::Example(review)) => self.example_footer(review, cx),
+                None => self.footer(locked, cx),
             })
     }
 }

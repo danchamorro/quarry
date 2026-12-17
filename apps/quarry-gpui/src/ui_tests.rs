@@ -11606,3 +11606,80 @@ fn json_review_issues_outside_preview_and_fix_with_enter(cx: &mut TestAppContext
                 .is_some_and(|t| t.contains("\"qty\": null"))
     });
 }
+
+#[gpui_kit::test]
+fn json_match_example_reviews_columns_and_preserves_original_mapping_until_apply(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("api.csv");
+    let csv = "user_id,name,paid,private\n007,Mira,true,redacted\n008,Ada,false,secret\n";
+    let (win, view, controller) = open_json_fixture(cx, &path, csv);
+    let example = r#"{"user":{"id":"00000","name":"Value from example"},"paid":false}"#;
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("json-example-page", cx);
+        w.render_frame(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string(r#"{"unknown":42}"#.into()));
+        w.click("json-example-paste", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |_, w, _| {
+        w.try_find("json-match-apply").is_some()
+    });
+    cx.update_window(win.into(), |_, w, cx| {
+        assert_eq!(
+            w.try_find("json-match-apply").unwrap().disabled(),
+            Some(true)
+        );
+        assert!(w.try_find("json-export").is_none());
+        w.click("json-match-back", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("json-copy").is_some());
+    })
+    .unwrap();
+    for apply in [false, true] {
+        cx.update_window(win.into(), |_, w, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(example.into()));
+            w.click("json-example-paste", cx);
+        })
+        .unwrap();
+        wait_for_ui(cx, win, &controller, &view, |_, w, _| {
+            w.try_find("json-match-apply")
+                .is_some_and(|e| e.disabled() != Some(true))
+        });
+        cx.update_window(win.into(), |_, w, cx| {
+            assert!(w.try_find(("json-match-source", 1usize)).is_some());
+            assert!(w.try_find(("json-match-type", 0usize)).is_some());
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+                Some(example)
+            );
+            w.click(
+                if apply {
+                    "json-match-apply"
+                } else {
+                    "json-match-back"
+                },
+                cx,
+            );
+            w.render_frame(cx);
+            w.click("json-copy", cx);
+        })
+        .unwrap();
+        wait_for_ui(cx, win, &controller, &view, |_, _, cx| {
+            !controller.read(cx).json().busy()
+                && cx
+                    .read_from_clipboard()
+                    .and_then(|i| i.text())
+                    .is_some_and(|s| s.contains("Mira"))
+        });
+        let output = cx.read_from_clipboard().and_then(|i| i.text()).unwrap();
+        assert!(!output.contains("Value from example"));
+        assert_eq!(output.contains("\"user\": {"), apply, "{output}");
+        assert_eq!(output.contains("redacted"), !apply, "{output}");
+        assert_eq!(output.contains("\"paid\": true"), apply, "{output}");
+        assert!(output.contains("\"007\""));
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), csv);
+}

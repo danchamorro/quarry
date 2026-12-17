@@ -1156,3 +1156,58 @@ fn convert_interrupt_while_waiting_for_more_stdin_cleans_private_input() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("interrupted"));
     assert!(result.stdout.is_empty() && f.leftovers().is_empty() && !target.exists());
 }
+
+#[test]
+fn convert_example_binds_target_paths_and_freezes_a_repeatable_preset() {
+    let f = Fixture::new();
+    let input = text(&f.path("data.csv"));
+    let example = text(&f.path("sample.json"));
+    let preset = text(&f.path("rules.json"));
+    std::fs::write(&input,b"Customer ID,Full Name,customer_city,Qty,Labels,Secret\n009,Ada,Lima,2,first;new,classified\n").unwrap();
+    std::fs::write(
+        &example,
+        r#"{"customer":{"name":"Example only","id":"fake","city":""},"qty":0,"labels":["test"]}"#,
+    )
+    .unwrap();
+    let base = ["convert", &input, "--header", "first-row", "--to", "ndjson"];
+    let with_example = [&base[..], &["--example", &example]].concat();
+    let result = f.run(&[&with_example[..], &["--output", "-"]].concat());
+    assert!(failure(&result).contains("customer.name") && result.stdout.is_empty());
+    let mapping = [
+        &with_example[..],
+        &[
+            "--type",
+            "Qty=integer",
+            "--split",
+            "Labels=;",
+            "--bind",
+            "customer.name=Full Name",
+        ],
+    ]
+    .concat();
+    let result = f.run(&[&mapping[..], &["--preview", "1", "--save-profile", &preset]].concat());
+    let saved = success(&result);
+    assert_eq!(
+        saved,
+        "{\"customer\":{\"name\":\"Ada\",\"id\":\"009\",\"city\":\"Lima\"},\"qty\":2,\"labels\":[\"first\",\"new\"]}\n"
+    );
+    let profile = std::fs::read_to_string(&preset).unwrap();
+    for v in ["Example only", "fake", "classified", "Ada", "sample.json"] {
+        assert!(!profile.contains(v));
+    }
+    std::fs::remove_file(example.as_str()).unwrap();
+    assert_eq!(
+        success(&f.run(&[&base[..], &["--profile", &preset, "--output", "-"]].concat())),
+        saved
+    );
+    for conflict in ["--auto-types", "--infer-types", "--repair-keys"] {
+        assert!(
+            failure(&f.run(&[&mapping[..], &[conflict, "--check"]].concat()))
+                .contains("--example supplies")
+        );
+    }
+    assert!(
+        failure(&f.run(&[&base[..], &["--bind", "a=b", "--check"]].concat()))
+            .contains("requires --example")
+    );
+}

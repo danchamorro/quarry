@@ -843,3 +843,143 @@ fn estimated_size_counts_framing_once_and_never_substitutes_for_a_size_check() {
     assert_ne!(estimate, report.bytes);
     assert_eq!(fs::read_to_string(file).unwrap(), render(&s, &m));
 }
+
+#[test]
+fn example_from_api_binds_nested_columns_in_order_with_no_example_values() {
+    let (_d, s, m) = input(
+        concat!(
+            "private,Customer City,paid,customer_name,Order_ID,total,tags,details\n",
+            "do-not-export,Oslo,true,Ada,0001,19.50,x|y,\"{\"\"size\"\":\"\"S\"\"}\"\n"
+        )
+        .as_bytes(),
+        true,
+    );
+    let headers = m
+        .fields
+        .iter()
+        .map(|f| Some(f.key.clone()))
+        .collect::<Vec<_>>();
+    let payload = r#"[{"orderId":"example-only","customer":{"name":"example-person","city":"nowhere"},"total":0,"paid":false,"tags":["placeholder"],"details":{"size":"unused"}}]"#;
+    let matched = s
+        .match_example(&m, &headers, payload, &Control::default())
+        .unwrap();
+    let proposal = matched.apply(&m, 8).unwrap();
+    assert_eq!(proposal.field_count(), 7);
+    assert!(!proposal.fields.last().unwrap().included);
+    let text = render(&s, &proposal);
+    assert_eq!(
+        text,
+        concat!(
+            r#"[{"orderId":"0001","customer":{"name":"Ada","city":"Oslo"},"total":19.50,"paid":true,"tags":["x","y"],"details":{"size":"S"}}]"#,
+            "\n"
+        )
+    );
+    let saved = proposal.profile_json(&headers).unwrap();
+    for data in [
+        "example-only",
+        "example-person",
+        "unused",
+        "nowhere",
+        "placeholder",
+        "do-not-export",
+        "Ada",
+        "Oslo",
+        "19.50",
+    ] {
+        assert!(!saved.contains(data));
+    }
+    assert_eq!(
+        Mapping::from_profile_json(&saved, &headers).unwrap(),
+        proposal
+    );
+    assert!(m.fields.iter().all(|f| f.included && f.kind == Kind::Text));
+}
+
+#[test]
+fn example_matching_never_reuses_a_column_or_reads_excluded_data() {
+    let (_d, s, mut m) = input(
+        b"user-id,user_id,city,hidden,value\n001,003,Quito,classified,34\n",
+        true,
+    );
+    let headers = m
+        .fields
+        .iter()
+        .map(|f| Some(f.key.clone()))
+        .collect::<Vec<_>>();
+    m.fields[3].included = false;
+    let payload = r#"{"userId":"","home":{"city":""},"job":{"city":""},"hidden":null}"#;
+    let mut found = s
+        .match_example(&m, &headers, payload, &Control::default())
+        .unwrap();
+    assert!(found.fields.iter().all(|f| f.column.is_none()));
+    assert!(found.apply(&m, 5).unwrap_err().contains("userId"));
+    for (i, f) in found.fields.iter_mut().enumerate() {
+        f.column = Some(i);
+    }
+    assert!(found.apply(&m, 5).unwrap_err().contains("included"));
+    found.fields[3].column = Some(2);
+    assert!(
+        found
+            .apply(&m, 5)
+            .unwrap_err()
+            .contains("both use column 3")
+    );
+    found.fields[3].column = Some(4);
+    assert!(!render(&s, &found.apply(&m, 5).unwrap()).contains("classified"));
+    let one = s
+        .match_example(
+            &m,
+            &headers,
+            r#"{"user_id":"","home":{"city":""}}"#,
+            &Control::default(),
+        )
+        .unwrap();
+    assert_eq!(one.fields[0].column, Some(1));
+    assert_eq!(one.fields[1].column, Some(2));
+}
+
+#[test]
+fn example_literal_dots_raw_arrays_null_guesses_and_limits() {
+    let (_d, s, m) = input(b"a.b,arr,x\nQ,\"[\"\"a\"\",\"\"b\"\"]\",005\n", true);
+    let headers = m
+        .fields
+        .iter()
+        .map(|f| Some(f.key.clone()))
+        .collect::<Vec<_>>();
+    let parse = |text: &str| s.match_example(&m, &headers, text, &Control::default());
+    let found = parse(r#"{"a.b":"test","arr":["a"],"outer":{"x":null}}"#).unwrap();
+    assert_eq!(found.fields[1].kind, Kind::Json);
+    let out = render(&s, &found.apply(&m, 3).unwrap());
+    assert_eq!(
+        out,
+        "[{\"a.b\":\"Q\",\"arr\":[\"a\",\"b\"],\"outer\":{\"x\":\"005\"}}]\n"
+    );
+    for invalid in [
+        "",
+        "[]",
+        "[1]",
+        "null",
+        "{}",
+        "[{},{}]",
+        r#"{"x":1,"\u0078":2}"#,
+        r#"{"x":"\uDEAD"}"#,
+        r#"{"":null}"#,
+        r#"{"k":true,}"#,
+        r#"{"k":1}{}"#,
+        r#"{"k":NaN}"#,
+    ] {
+        assert!(parse(invalid).is_err(), "{invalid}");
+    }
+    assert!(parse(&" ".repeat(MAX_EXAMPLE_BYTES + 1)).is_err());
+    assert!(
+        parse(&format!("{}1{}", "{\"x\":".repeat(33), "}".repeat(33)))
+            .unwrap_err()
+            .contains("32")
+    );
+    let cancelled = Control::default();
+    cancelled.cancel();
+    assert!(
+        s.match_example(&m, &headers, r#"{"x":null}"#, &cancelled)
+            .is_err()
+    );
+}

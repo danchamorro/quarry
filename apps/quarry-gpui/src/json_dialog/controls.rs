@@ -43,7 +43,7 @@ pub(super) const KIND_LABELS: [&str; 8] = [
 const STYLE_LABELS: [&str; 3] = ["Keep original", "camelCase", "snake_case"];
 const SHAPE_LABELS: [&str; 3] = ["Objects", "Arrays", "Keyed by ID"];
 
-fn select(
+pub(super) fn select(
     labels: &[&str],
     current: usize,
     window: &mut Window,
@@ -62,7 +62,7 @@ pub(super) fn index<T: PartialEq>(options: &[T], value: T) -> usize {
     options.iter().position(|v| v == &value).unwrap_or(0)
 }
 
-fn on_select(
+pub(super) fn on_select(
     state: &Entity<ChoiceState>,
     window: &mut Window,
     cx: &mut Context<JsonDialog>,
@@ -364,7 +364,7 @@ impl JsonDialog {
         if self.locked(cx) {
             return;
         }
-        if self.type_review.is_some() {
+        if self.review.is_some() {
             return;
         }
         self.isolated = column;

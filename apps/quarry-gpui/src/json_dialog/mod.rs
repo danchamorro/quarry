@@ -1,9 +1,11 @@
 //! One dialog for the first-row preview, field mapping, format controls and
 //! checked export. All file reads and the whole-document checks run off-thread.
 mod controls;
+mod example;
 mod preview;
 mod render;
 mod suggest;
+use example::ExampleReview;
 use suggest::TypeReview;
 
 use std::path::{Path, PathBuf};
@@ -43,6 +45,12 @@ enum Page {
     Output,
     Fields,
     Values,
+    Example,
+}
+
+enum Review {
+    Types(TypeReview),
+    Example(Box<ExampleReview>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,7 +75,7 @@ struct JsonDialog {
     snippet_generation: u64,
     isolated: Option<usize>,
     issues: Option<Problems>,
-    type_review: Option<TypeReview>,
+    review: Option<Review>,
     field_page: usize,
     field_total: usize,
     editors: Editors,
@@ -141,7 +149,7 @@ pub fn open(
             snippet_generation: 0,
             isolated: None,
             issues: None,
-            type_review: None,
+            review: None,
             field_page: 0,
             field_total: 0,
             editors,
@@ -212,19 +220,31 @@ impl JsonDialog {
             if control.is_cancelled() {
                 return;
             }
-            let Ok((input, scope, mapping)) = weak.update(cx, |s, _| {
+            let Ok((input, scope, mapping, example)) = weak.update(cx, |s, _| {
                 let mut mapping = s.mapping.clone();
-                if let Some(review) = &s.type_review {
-                    review.apply(&mut mapping);
-                }
-                (s.input.clone(), s.scope, mapping)
+                let example = match &s.review {
+                    Some(Review::Types(review)) => {
+                        review.apply(&mut mapping);
+                        None
+                    }
+                    Some(Review::Example(review)) => Some(Arc::clone(&review.example)),
+                    None => None,
+                };
+                (s.input.clone(), s.scope, mapping, example)
             }) else {
                 return;
             };
             let stop = control.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { input.preview(scope, &mapping, rows, &stop) })
+                .spawn(async move {
+                    let mapping = if let Some(example) = example {
+                        example.apply(&mapping, input.headers.len())?
+                    } else {
+                        mapping
+                    };
+                    input.preview(scope, &mapping, rows, &stop)
+                })
                 .await;
             let _ = weak.update(cx, |s, cx| {
                 if control.is_cancelled() {
@@ -232,7 +252,7 @@ impl JsonDialog {
                 }
                 if let Ok(sample) = &result
                     && rows >= s.count()
-                    && s.type_review.is_none()
+                    && s.review.is_none()
                 {
                     s.checked = Some(Report {
                         rows: s.count(),
@@ -398,6 +418,13 @@ impl JsonDialog {
         if let Some(result) = result {
             self.notice = Some(match result {
                 Err(e) => Err(e),
+                Ok(Done::Matched(example)) => {
+                    let review = ExampleReview::new(example, self, window, cx);
+                    self.pane = Pane::Preview;
+                    self.review = Some(Review::Example(Box::new(review)));
+                    self.schedule_preview(false, cx);
+                    Ok("Review matches before applying. Only the chosen CSV fields will be included.".into())
+                }
                 Ok(Done::Suggested(suggestions)) => {
                     let rows = row_label(suggestions.rows);
                     if suggestions.fields.is_empty() {
@@ -406,7 +433,7 @@ impl JsonDialog {
                         ))
                     } else {
                         self.pane = Pane::Preview;
-                        self.type_review = Some(TypeReview::new(suggestions));
+                        self.review = Some(Review::Types(TypeReview::new(suggestions)));
                         self.schedule_preview(false, cx);
                         Ok(format!(
                             "Previewing suggestions from {rows}. Apply your choices or go back."
@@ -523,7 +550,7 @@ impl JsonDialog {
         .detach();
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
+    fn load(&mut self, example: bool, cx: &mut Context<Self>) {
         if self.locked(cx) {
             return;
         }
@@ -531,7 +558,14 @@ impl JsonDialog {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Load JSON preset".into()),
+            prompt: Some(
+                if example {
+                    "Match JSON example"
+                } else {
+                    "Load JSON preset"
+                }
+                .into(),
+            ),
         });
         self.picking = true;
         cx.notify();
@@ -542,7 +576,14 @@ impl JsonDialog {
                 match selection {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            s.start(Operation::LoadPreset(path), cx);
+                            let action = if example {
+                                Operation::Match(
+                                    quarry_workbench::json_export::ExampleSource::File(path),
+                                )
+                            } else {
+                                Operation::LoadPreset(path)
+                            };
+                            s.start(action, cx);
                         }
                     }
                     Ok(Err(err)) => s.notice = Some(Err(err.to_string())),
