@@ -9,6 +9,19 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-12-17]
+
+### Added
+
+- **File → Export to JSON…** converts a file, filtered view, verified section, or selection to JSON or JSON Lines. Preview real rows, check the full export for errors, and save your mapping as a reusable preset. (#301)
+- Match a sample API response to CSV columns, nest keys, split lists and embed JSON. Review which fields include whole cells, then copy the TypeScript types, JSON Schema or a command that repeats the conversion. (#301)
+- When a CSV supplier moves columns, review the new positions before matching a preset by name. Extra columns stay excluded. The same option is available in scripts with `--match-headers`. (#301)
+- `quarry convert` uses the same rules and presets in terminal workflows. Read plain or compressed files or standard input, write to a new file, or pipe records to another command. (#301)
+
+### Fixed
+
+- Fast indexing could report completion before the last columns were available. Quarry now applies the full column count before reporting that a file is ready for export. (#301)
+
 ## [2026-12-08]
 
 ### Changed

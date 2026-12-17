@@ -78,6 +78,7 @@ pub enum CommandId {
     SaveAs,
     SaveAsUtf8,
     ExportFiltered,
+    ExportJson,
     DiscardChanges,
     TemporaryStorage,
     InspectFile,
@@ -275,6 +276,7 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         | CommandId::SaveAsUtf8
         | CommandId::SplitFile
         | CommandId::ExportFiltered
+        | CommandId::ExportJson
         | CommandId::DiscardChanges
         | CommandId::Undo
         | CommandId::Redo
@@ -419,6 +421,10 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
         | CommandId::Quit
         | CommandId::UserGuide
         | CommandId::ReportIssue => true,
+        CommandId::ExportJson => {
+            ctx.write_slot_available
+                && document.is_some_and(|doc| doc.json_export_disabled_reason().is_none())
+        }
         CommandId::SplitFile => {
             ctx.write_slot_available
                 && document.is_some_and(|doc| doc.split_file_disabled_reason().is_none())
@@ -528,6 +534,9 @@ pub fn command_disabled_reason(
         {
             "Clear the active filter first"
         }
+        CommandId::ExportJson => doc
+            .json_export_disabled_reason()
+            .unwrap_or("Another file write is in progress"),
         CommandId::SplitFile => doc
             .split_file_disabled_reason()
             .unwrap_or("Another file write is in progress"),

@@ -19,5 +19,6 @@ name = "quarry-bench"
 path = "src/bin/quarry-bench.rs"
 
 [dev-dependencies]
+quarry-workbench = { path = "../../crates/quarry-workbench" }
 flate2 = { version = "1.1.9", default-features = false, features = ["rust_backend"] }
 zstd-safe = { version = "8.4.0", default-features = false, features = ["std"] }

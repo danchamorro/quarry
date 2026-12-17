@@ -708,7 +708,7 @@ impl FileIdentity {
 /// external changes while a document tab is dormant without holding an open file handle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceGuard {
-    stamp: SourceStamp,
+    pub(crate) stamp: SourceStamp,
 }
 
 impl SourceGuard {

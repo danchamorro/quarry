@@ -2382,6 +2382,15 @@ impl Document {
         })
     }
 
+    // Even a tiny file can finish on the worker before start, pause or resume
+    // returns. Only poll() can collect the result and publish the final width.
+    fn pending_index_progress(job: &IndexJob) -> IndexProgress {
+        IndexProgress {
+            done: false,
+            ..job.progress()
+        }
+    }
+
     pub fn start_indexing(&mut self) -> Result<(), String> {
         if self.start_decompression()? {
             return Ok(());
@@ -2395,7 +2404,7 @@ impl Document {
             .session
             .start_indexing_with_options(IndexConfig::default(), None, cache_config)
             .map_err(|error| self.diagnostic_error(error))?;
-        self.progress = job.progress();
+        self.progress = Self::pending_index_progress(&job);
         self.job = Some(job);
         self.last_poll = Instant::now() - POLL_INTERVAL;
         Ok(())
@@ -2935,7 +2944,7 @@ impl Document {
             return Err("Indexing is already complete.".into());
         }
         job.pause();
-        self.progress = job.progress();
+        self.progress = Self::pending_index_progress(job);
         self.last_poll = Instant::now() - POLL_INTERVAL;
         Ok(())
     }
@@ -2958,7 +2967,7 @@ impl Document {
             return Err(self.diagnostic_error(error));
         }
         if let Some(job) = &self.job {
-            self.progress = job.progress();
+            self.progress = Self::pending_index_progress(job);
         }
         self.last_poll = Instant::now() - POLL_INTERVAL;
         Ok(())
@@ -2983,6 +2992,7 @@ impl Document {
             // An in-place save can publish a new source before its completion is polled.
             // Its reload owns the next index. A cancelled save leaves this job to collect.
             if self.saving_in_place {
+                self.progress.done = false;
                 return Ok(());
             }
             let job = self.job.take().expect("index job is present");
@@ -7074,7 +7084,7 @@ impl Document {
     }
 
     /// Resolves the effective display-space range for Smart Copy (`Copy Range / Smart Copy`).
-    fn resolve_smart_copy_range(&self) -> Result<DisplayCellRange, SmartCopyError> {
+    pub(crate) fn resolve_smart_copy_range(&self) -> Result<DisplayCellRange, SmartCopyError> {
         if let Some(range) = self.active_cell_range() {
             return Ok(range);
         }
@@ -8218,6 +8228,42 @@ mod tests {
         let preview = grid_field_text(boundary.as_bytes());
         assert!(!preview.contains('�'));
         assert_eq!(preview.chars().count(), limit);
+    }
+
+    #[test]
+    fn json_export_waits_for_completed_worker_to_publish_late_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("late.csv");
+        fs::write(&path, format!("{}1,2,3\n", "1,2\n".repeat(1000))).unwrap();
+        let mut doc = Document::open(
+            &path,
+            OpenOptions {
+                header_mode: HeaderMode::NoHeader,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        await_index_worker(&doc);
+        // A worker can finish before the first progress snapshot, or just before
+        // a pause. Force the latter without relying on thread scheduling.
+        assert!(!doc.progress.done);
+        doc.pause_indexing().unwrap();
+        assert!(
+            !doc.progress.done,
+            "the document has not collected its index yet"
+        );
+        assert_eq!(doc.total_columns, 2);
+        assert!(doc.json_export_disabled_reason().is_some());
+        // A save that might replace this index also defers adoption until it ends.
+        doc.saving_in_place = true;
+        doc.poll().unwrap();
+        assert!(!doc.progress.done && !doc.width_confirmed());
+        doc.saving_in_place = false;
+        doc.poll().unwrap();
+        assert!(doc.progress.done && doc.width_confirmed());
+        assert_eq!(doc.total_columns, 3);
+        assert_eq!(doc.columns.visible, [0, 1, 2]);
+        assert_eq!(doc.json_export_disabled_reason(), None);
     }
 
     #[test]

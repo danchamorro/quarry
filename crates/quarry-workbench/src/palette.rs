@@ -513,6 +513,22 @@ const PALETTE_COMMANDS: &[PaletteCommand] = &[
         keywords: &["encoding", "utf8", "convert"],
     },
     PaletteCommand {
+        id: CommandId::ExportJson,
+        label: "Export to JSON…",
+        category: "File",
+        shortcut_macos: None,
+        shortcut_other: None,
+        keywords: &[
+            "convert",
+            "csv to json",
+            "ndjson",
+            "jsonl",
+            "json lines",
+            "mapping",
+            "export",
+        ],
+    },
+    PaletteCommand {
         id: CommandId::ExportFiltered,
         label: "Export Filtered Rows…",
         category: "File",

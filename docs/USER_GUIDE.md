@@ -1,6 +1,6 @@
 # Quarry User Guide
 
-This guide explains how to open, inspect, edit, filter, query, reshape, sort, slice, split, bookmark, watch, and save delimited files in the Quarry desktop app and `quarry` CLI on **macOS** and **Linux / Omarchy**.
+This guide explains how to open, inspect, edit, filter, query, reshape, sort, slice, split, bookmark, watch, save and convert delimited files in the Quarry desktop app and `quarry` CLI on **macOS** and **Linux / Omarchy**.
 
 This guide covers all user-facing features shipped through **v0.2.0-beta.10** (and `main`). For an earlier downloaded build, use the matching release tag in GitHub’s branch selector.
 
@@ -36,6 +36,14 @@ This guide covers all user-facing features shipped through **v0.2.0-beta.10** (a
   - [Bounded regular expressions](#bounded-regular-expressions)
   - [Case matching](#case-matching)
   - [Export filtered rows](#export-filtered-rows)
+- [Convert CSV to JSON or JSON Lines](#convert-csv-to-json-or-json-lines)
+  - [Match an API example](#match-an-api-example)
+  - [Choose individual keys or a whole JSON cell](#choose-individual-keys-or-a-whole-json-cell)
+  - [Choose rows, keys and values](#choose-rows-keys-and-values)
+  - [Keep numbers and IDs intact](#keep-numbers-and-ids-intact)
+  - [Check, save and repeat](#check-save-and-repeat)
+  - [Convert from the terminal](#convert-from-the-terminal)
+  - [Bind keys with dots or equals signs](#bind-keys-with-dots-or-equals-signs)
 - [Editing and reshaping data](#editing-and-reshaping-data)
   - [Edit cells and headers](#edit-cells-and-headers)
   - [Undo and redo changes](#undo-and-redo-changes)
@@ -191,7 +199,7 @@ The temporary copy needs free space equal to the expanded size. It goes in the f
 
 Quarry verifies every gzip member’s CRC-32 checksum and length, and strictly validates every Zstandard frame (RFC 8878 §3.1: concatenated data frames, bounded skippable frames, declared `Frame_Content_Size`, any present xxHash64 content checksum, and a `128 MiB` maximum decompression window). Truncated, damaged, legacy Zstandard (v0.1–v0.7), external-dictionary, or trailing data is rejected. Because Zstandard content checksums are optional in RFC 8878, Quarry accepts valid checksum-free `.zst` frames by default and displays **Integrity: structural only (no checksum)** in the status bar (and CLI summaries). Enable **Require Zstandard (.zst) content checksums when opening** in **File → Temporary Storage…** (or pass `--require-checksum` in the CLI) to reject checksum-free `.zst` frames. Quarry does not open bzip2, XZ, ZIP, or tar archives (`.tar.gz`, `.tgz`, `.tar.zst`, `.tzst`). Decompress or extract those first.
 
-In the CLI, `open`, `inspect`, `viewport`, `search`, `filter`, `export`, `suggest-date-format`, and `convert-utf8` read `.gz` and `.zst` files. `--temp-dir DIRECTORY` chooses the folder for the temporary copy, `--max-decompressed-bytes` caps its size (for example `1GB`), and `--require-checksum` rejects checksum-free Zstandard frames. `quarry open FILE.zst --no-wait` reads only the first rows and writes no temporary file. The CLI removes the temporary copy when the command ends, fails, or is interrupted with `Ctrl+C`.
+In the CLI, `open`, `inspect`, `viewport`, `search`, `filter`, `export`, `convert`, `suggest-date-format`, and `convert-utf8` read `.gz` and `.zst` files. `--temp-dir DIRECTORY` chooses the folder for the temporary copy, `--max-decompressed-bytes` caps its size (for example `1GB`), and `--require-checksum` rejects checksum-free Zstandard frames. `quarry open FILE.zst --no-wait` reads only the first rows and writes no temporary file. The CLI removes the temporary copy when the command ends, fails, or is interrupted with `Ctrl+C`.
 
 ```sh
 quarry convert-utf8 sales.csv.zst --output sales.csv --max-decompressed-bytes 20GB --require-checksum
@@ -333,7 +341,7 @@ Right-click a column header, a row number in the `#` gutter, or a data cell to o
 
 - **Column header:** **Insert Columns Before…**, **Insert Columns After…**, **Rename Column Header…**, **Pin Column Left** (or **Unpin Column**), **Unpin All Columns**, **Clean Up Columns…**, **Split Selected Column…**, **Combine Selected Columns…**, **Move Selected Columns…**, **Delete Selected Columns**, **Find Duplicates…**, and **Sort Rows…**. The clicked column becomes the selection anchor for these actions.
 - **Row number (`#` gutter):** **Add Bookmark** or **Remove Bookmark**, **Insert Rows Above…**, **Insert Rows Below…**, **Copy Row**, and **Delete Selected Rows**.
-- **Data cell:** **Inspect Cell**, **Filter to This Value**, **Filter Out This Value**, **Copy Cell** (or **Copy Range (R×C cells)** when right-clicking inside an active rectangular range), **Copy as TSV** (for single-cell clicks), **Copy as CSV**, **Copy as JSON**, **Copy as SQL IN (…)**, **Copy as Markdown**, and **Edit Cell…**. The two quick-filter actions replace the current filter with a single rule on the clicked cell’s column.
+- **Data cell:** **Inspect Cell**, **Filter to This Value**, **Filter Out This Value**, **Copy Cell** (or **Copy Range (R×C cells)** when right-clicking inside an active rectangular range), **Copy as TSV** (for single-cell clicks), **Copy as CSV**, **Copy as JSON**, **Export Selection to JSON…**, **Copy as SQL IN (…)**, **Copy as Markdown**, and **Edit Cell…**. The two quick-filter actions replace the current filter with a single rule on the clicked cell’s column.
 
 Actions stay disabled while a conflicting operation or a pending split confirmation is in progress, on empty files that cannot take the action, and on documents that cannot be edited (compressed files, Live Watch tabs, or `Speculative` sections for disallowed actions), matching the equivalent menu and toolbar commands.
 
@@ -352,6 +360,8 @@ Actions stay disabled while a conflicting operation or a pending split confirmat
   - **Markdown:** pipe table escaping `\` and `|` and converting line breaks to `<br>`.
 
 Large or unbuffered ranges stream on a cancellable background worker with a **64 MiB** post-escape limit. Invalid UTF-8 or selections exceeding 64 MiB refuse the copy cleanly without overwriting your existing clipboard.
+
+Choose [Export Selection to JSON…](#convert-csv-to-json-or-json-lines) to rename keys, set types, preview the result, or write a larger selection to a file.
 
 ### Inspect whitespace
 
@@ -449,7 +459,7 @@ Find and Replace, Filters / Query Bar, Text sorting, and Find Duplicates each ha
 In **Join Files…**, key matching is **case-sensitive by default** (check **Ignore ASCII case** to fold ASCII letters). Search inside the **Columns** popover is always case-insensitive. **Split Selected Column…** matches its separator literally, and **Combine Selected Columns…** inserts its separator literally.
 
 In the CLI:
-- `quarry search`, `quarry filter`, and `quarry export` are **case-sensitive by default** and accept `--ignore-case`.
+- `quarry search`, `quarry filter`, `quarry export`, and `quarry convert --where` are **case-sensitive by default** and accept `--ignore-case`.
 - `quarry sort-save-as` is **case-sensitive by default** and accepts `--ignore-case` for `text` and `natural` sort modes only.
 - `quarry duplicates` is **case-insensitive (ASCII) by default** and accepts `--match-case`.
 - `quarry replace-all-save-as` matches literals case-sensitively.
@@ -463,6 +473,128 @@ After a filter finishes over the **complete** file index (when indexing is pause
 3. Wait for the export to finish, or click **Cancel** in the progress banner or Filters popover.
 
 The export contains the header (and any frozen preamble rows), when present, plus every matching row. It writes a new file and does not replace the source. Unsaved cell values and header renames are included. The document stays unsaved after exporting; use **Save** separately if you want those changes in the original file.
+
+---
+
+## Convert CSV to JSON or JSON Lines
+
+Choose **File → Export to JSON…** or search for **Export to JSON** with `Command+K` on macOS or `Ctrl+K` on Linux. For a rectangle, right-click inside it and choose **Export Selection to JSON…**. Press **Esc** to close the dialog. If a filter or scroll makes that selection unavailable, Quarry asks you to select the cells again. Wait for indexing and any filter to finish. On a compressed file, choose **Decompress Full File** first. Verify a speculative section boundary or stop Live Watch before exporting.
+
+### Match an API example
+
+Suppose you have this CSV in `orders.csv`. The leading zeros matter, and the last column is for internal use.
+
+```csv
+order_id,customer_name,ship_city,amount,paid,tags,private_note
+00042,Ada,Oslo,19.95,true,fragile|gift,internal
+00043,Noor,Lima,9.50,false,local|rush,internal
+```
+
+1. Copy one example record from the API documentation, such as the object below. Open **Match example → Paste JSON**. You can also save this example as `order-example.json` and use **Open JSON file…**.
+
+   ```json
+   {
+     "orderId": "EXAMPLE",
+     "customer": {"name": "Example", "address": {"city": "Example"}},
+     "payment": {"amount": 0, "paid": false},
+     "tags": ["example"]
+   }
+   ```
+
+2. Quarry matches included headers and current JSON keys to the example. It tries full paths and then individual names, allowing spelling differences such as `order_id` and `orderId`. **Show unmatched** jumps to the first field that needs a choice. For `customer.address.city`, choose `ship_city`.
+3. Check the **Type** column. The example supplies names, order and type hints. Only the CSV supplies data. **Apply mapping** includes just the matched columns. **Back** keeps the previous mapping.
+4. Check the preview, choose **Check all** and then **Export…**. The first record now looks like this.
+
+   ```json
+   {
+     "orderId": "00042",
+     "customer": {"name": "Ada", "address": {"city": "Oslo"}},
+     "payment": {"amount": 19.95, "paid": true},
+     "tags": ["fragile", "gift"]
+   }
+   ```
+
+Use one nonempty object or an array containing one object, up to 256 KiB. Each target field needs a distinct source column. An array of strings suggests **List**. Quarry keeps a valid custom separator or starts with `|`. An example `null` defaults to **String**. One input row produces one record.
+
+### Choose individual keys or a whole JSON cell
+
+Suppose the CSV contains a `customer` cell with `{"name":"Ada","privateNote":"internal"}` and a separate `customer.name` column. With `{"customer":{"name":""}}` as the example, Quarry uses the name column. If only some requested keys match, it asks you to choose a source for the rest.
+
+**JSON** in the Type column means the entire cell will be copied, including extra keys on rows beyond the preview. Quarry can suggest this when no child matches and the cell already contains JSON. To request the whole cell intentionally, use `{"customer":{}}` as the example. Review the source and type before applying. **Check all** validates JSON syntax. It does not restrict keys to those in the example.
+
+### Choose rows, keys and values
+
+- **Scope** defaults to the filtered or current view when it differs from the whole file. It respects visible column order and includes committed cell edits and header renames, even before saving. **Whole file** uses all columns in file order and ignores the filter. **Selection** follows the selected cells. **Open section** stays within the verified section. Frozen preamble rows and the header are never data rows.
+- **Output** offers an array of objects, an array of arrays, or a single object **Keyed by ID**. Headerless inputs start with arrays. If the first preview row contains your column names, close the dialog, choose **Format → Header → First row is header** and click **Reopen**. Map IDs remain text and must be present, nonblank and unique. You can uncheck the ID field to omit its copy inside each record. JSON supports compact output or 1–8 spaces of indentation. **JSON Lines** writes one compact record per line and excludes keyed maps. The desktop starts with JSON Lines for inputs at least 256 MiB when the scope exceeds 100 rows.
+- **Fields** lets you search, include, reorder, rename and type columns. Search for `private_`, for example, then choose **Exclude** to remove every match across all pages. Clear the search to see the remaining fields. Click a value or key in the preview to find its field. Choose **Key style** for `camelCase` or `snake_case`. Select **Nest keys by separator** to turn `user.address.city` into a nested object. Otherwise dots stay literal. Use **Repair blank or duplicate keys** to assign distinct names, including missing parts of paths such as `.id` or `user..name`. Switching to **Arrays** discards an invalid nesting separator. **Skip unnamed** excludes columns whose source headers are blank or missing. This can happen when a preamble or later row has extra cells. Review the unchecked fields before exporting. Resolve a conflict like `user` and `user.name` by renaming one key.
+- **Suggest types…** examines up to 1,000 rows of the included String fields. If suggestions are unavailable, check that at least one included field uses **String** and that the scope has data. Excluded columns keep their types when you toggle **Detect numbers and booleans**. Review the proposed rules and apply only the ones you want to enforce on later rows. **Detect numbers and booleans** uses **Auto** per cell instead. Strings are the default, so identifiers like `007` and long account numbers stay intact. Set a field explicitly to **String** to keep it as text.
+- **Boolean** accepts `true` and `false` regardless of case. **JSON** validates an embedded JSON value and writes it directly. **List** splits on a literal separator and preserves empty items. If you exclude a list column, you can export the other fields without finishing its separator. **Null** always produces `null`.
+- **Values** distinguishes an empty cell (default `""`) from a missing cell in a short row (default `null`). Object fields can also be omitted. Array positions always stay fixed. Enter each exact, case-sensitive null marker such as `N/A` and press Enter or **Add**. Without a marker, `NULL` stays text in string fields.
+
+### Keep numbers and IDs intact
+
+Choose **String** for IDs and exact decimals that your receiving application might round. **Integer** and **Number** preserve the original digits of valid numbers. A value like `1e400` would become infinity in many JSON readers. **Auto** keeps such values as text. **Number**, **Integer** and embedded **JSON** flag them during validation.
+
+For JavaScript, turn on **Values → Protect JavaScript integers** or use `--safe-integers`. Auto then keeps integers beyond ±9,007,199,254,740,991 as strings. Numeric and embedded JSON fields report an error for those integers.
+
+### Check, save and repeat
+
+In narrow windows, **Preview & code** and **Edit mapping** switch between the two panels. Applying suggested types or an example brings you back to **Fields**. In a short window, scroll through the settings above the export buttons.
+
+When you rename a key during a search, **Include** and **Exclude** count only current matches. Press Enter or leave the field to finish editing. If the key and source name no longer match, the row leaves the results. If **Copy** and **Export…** are disabled, choose **Check all** to locate missing fields or conflicting keys.
+
+**Preview** shows up to 100 records within 256 KiB. **Copy sample** copies just those records. The estimate comes from the sample. **Check all** validates every row in the chosen scope and reports the exact output size on success. When a typed value fails, **Issues** shows the first problem for each of up to 20 columns. Use **Edit field** or copy the issue report. Data row numbers start at 1 before filtering.
+
+**Copy JSON** or **Copy JSONL** copies the entire result up to 64 MiB. **Export…** validates as it writes and publishes a new UTF-8 file only after success. Choose a fresh name. **Cancel job** stops a running conversion. Export leaves the source and any unsaved edits in place.
+
+**Save preset…** writes the mapping, value rules and expected headers to a local `.quarry-json.json` file. It omits sample rows and source paths. **Load preset…** checks the input column count, header spelling and order. If columns have moved, review the proposed matches and preview before choosing **Match by name**. New columns stay unchecked. A missing required field, duplicate name or blank header blocks a remap. Choose your scope and filter separately. Only share a preset if its header names, output keys and null markers are safe to share.
+
+**TypeScript** and **Schema** describe the mapping, including optional and nullable fields. For JSON Lines they describe one record. **CLI** generates a shell command for a view that can be reproduced from disk. It uses the full input path, so you can paste it in a different directory. Save unsaved edits first. For a section, save it as a new file and open the copy. Review the command before sharing it, since it may contain paths and filter values.
+
+### Convert from the terminal
+
+These commands use the same `orders.csv` and `order-example.json` shown above. Run them in a fresh directory. The first command checks every row and saves the mapping.
+
+```sh
+quarry convert orders.csv --header first-row --pretty \
+  --example order-example.json --bind customer.address.city=ship_city \
+  --check --save-profile orders.quarry-json.json
+
+quarry convert orders.csv --header first-row --profile orders.quarry-json.json --output orders.json
+quarry convert orders.csv --header first-row --profile orders.quarry-json.json --schema > orders.schema.json
+quarry convert orders.csv --header first-row --profile orders.quarry-json.json --typescript > orders.ts
+quarry convert - --header first-row --profile orders.quarry-json.json --to ndjson --output - < orders.csv
+```
+
+To write the rules directly, use the header or a one-based position such as `'#3'`. With headers, `2` means the column named `2`. If that name disappears, the command fails. Quote names such as `'#'` and `'#Order'` so the shell passes them through. A hash followed only by digits always selects a position. If a column named `#2` is first, use `'#1'` to select it. Headerless files also accept bare numbers as positions. This command previews just three fields.
+
+```sh
+quarry convert orders.csv --header first-row --columns order_id,amount,tags \
+  --rename order_id=orderId --type amount=number --split 'tags=|' --preview 2
+```
+
+- Both `--bind` and `--bind-path` require `--example FILE`. Use `--bind customer.name=display_name` for a nested key or `--bind customer=payload` for a whole JSON cell. Choose the parent or its children. You can bind several fields, but each path and source column can only be bound once.
+- Use `--where` to filter, then `--offset` and `--limit` to select a range. An offset past the last match produces `[]`, `{}` for a keyed map or zero lines for JSON Lines.
+- For a filename starting with a dash, put all options first and use `--` before the name, as in `quarry convert --check -- -orders.csv`. Both `quarry convert -h` and `quarry convert orders.csv --help` show the available options.
+- Use `--skip-unnamed` to exclude columns with missing or blank source headers, or `--repair-keys` to include them with generated names.
+- `--infer-types` proposes and enforces fixed column types. It keeps identifiers such as `customerIDNumber` as text. `--auto-types` decides per cell.
+- With `--profile`, headers must match in order. Add `--match-headers` to accept reordered, unique, nonblank names with exactly the same spelling. New columns stay excluded, and missing unused columns are allowed. Use `--check --save-profile next-week.quarry-json.json` to validate and save the revised layout.
+- The preset sets the format unless you pass `--to`. If a JSON preset conflicts with a `.ndjson` or `.jsonl` destination, choose `--to ndjson` for compact records or `--to json` to keep the JSON document. Without a preset, these extensions select JSON Lines. Other output names and stdout default to JSON.
+- The CLI writes compact JSON by default. Use `--pretty` or `--indent 2` to match the desktop’s two-space indentation. Run `quarry convert --help` for all options.
+- Give `--output` a path or `-` for standard output. If the output or preset filename starts with a dash, include the directory, as in `--output ./--check` or `--save-profile ./--progress`.
+
+For standard input (`-`), Quarry makes a private temporary copy so it can index the entire input. Use `--max-input-bytes` to cap that copy, `--max-decompressed-bytes` to cap expansion, and `--temp-dir` to choose scratch storage. `--progress` writes to standard error. If the reader stops draining that stream, Quarry may skip messages so cancellation and cleanup can finish. Press `Ctrl+C` to interrupt. A pipe can contain partial output after a late error. Use a new output file for all-or-nothing publication.
+
+### Bind keys with dots or equals signs
+
+Use `--example FILE` with either binding option. Copy the path shown in **Match example**. With `{"person.name":"","person":{"name":""}}`, the first key contains a literal dot. The nested key appears as `person/name`. For CSV columns named `Literal` and `Nested`, pass `--bind person.name=Literal --bind person/name=Nested`. A dotted shorthand works when no exact path claims it and it identifies a single field.
+
+`--bind PATH=COL` splits at the first equals sign. If the key itself contains `=`, give the path and column as separate arguments. For example, if `account.json` contains `{"account=id":""}`, this command maps the first column to the exact key `account=id`.
+
+```sh
+quarry convert orders.csv --header first-row --example account.json \
+  --bind-path 'account=id' '#1' --preview 1
+```
 
 ---
 
@@ -852,6 +984,7 @@ quarry duplicates orders.csv --all-fields --header first-row --output unique.csv
 | `quarry search <FILE>` | Find first match (`--query PATTERN`, `--regex`, `--ignore-case`, `--start-row`, `--start-column`, `--threads`, `--no-index-cache`, `--index-cache-dir`) |
 | `quarry filter <FILE>` | Count and sample matching rows (`--where EXPR` or `--column N --operator contains\|equals\|not-equals\|regex\|gt\|gte\|lt\|lte\|between --value V [--upper-bound U] [--and ...]`, `--ignore-case`, `--delimiter`, `--header`, `--threads`) |
 | `quarry export <FILE> --output FILE` | Export matching rows to a new uncompressed file (same filter flags as `filter`) |
+| `quarry convert <FILE>` | [Convert CSV to JSON or JSON Lines](#convert-csv-to-json-or-json-lines), or use `-` for standard input (`--example`, `--bind`, `--bind-path`, `--profile`, `--preview`, `--check`, `--output`, `--typescript`, `--schema`) |
 | `quarry edit-save-as <FILE> --output FILE` | Apply one or more `--edit DATA_ROW COLUMN VALUE` cell edits into a new copy (`--threads`) |
 | `quarry convert-utf8 <FILE> --output FILE` | Convert a legacy, `.gz`, or `.zst` input to UTF-8 with optional `--edit` overrides (`--encoding`, `--threads`, `--require-checksum`) |
 | `quarry replace-all-save-as <FILE> --output FILE` | Literal whole-file replacement (`--query LITERAL`, `--replacement LITERAL`, `--threads`) |
@@ -870,7 +1003,7 @@ quarry duplicates orders.csv --all-fields --header first-row --output unique.csv
 - `--encoding auto|utf8|utf16le|utf16be|windows1252|latin1` (hyphenated aliases such as `utf-8`, `utf-16le`, `windows-1252`, `iso-8859-1` are also accepted) works on all file-reading commands (`generate` excluded).
 - `--threads N` sets worker count on parallel commands (defaults to available CPU parallelism minus 1, clamped to `1`–`64` workers).
 - `--memory-budget SIZE` accepts byte counts or size suffixes (`512MB`, `512MiB`, `1.5GB`) on `sort-save-as` and `duplicates`.
-- `--temp-dir DIRECTORY`, `--max-decompressed-bytes SIZE`, and `--require-checksum` control temporary `.gz`/`.zst` decompression on `open`, `inspect`, `viewport`, `search`, `filter`, `export`, `suggest-date-format`, and `convert-utf8`. Outputs are always uncompressed and must not end in `.gz`, `.tgz`, `.zst`, `.zstd`, or `.tzst`.
+- `--temp-dir DIRECTORY`, `--max-decompressed-bytes SIZE`, and `--require-checksum` control temporary `.gz`/`.zst` decompression on `open`, `inspect`, `viewport`, `search`, `filter`, `export`, `convert`, `suggest-date-format`, and `convert-utf8`. Outputs are always uncompressed and must not end in `.gz`, `.tgz`, `.zst`, `.zstd`, or `.tzst`.
 
 See [Filter expressions (Query Bar & CLI `--where`)](#filter-expressions-query-bar--cli---where) for quoting header names, matching text, and combining rules.
 

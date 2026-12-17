@@ -1,110 +1,14 @@
 //! Subprocess checks for gzip-compressed inputs: read-only commands work through a
 //! private copy, mutating commands refuse, and no temporary file outlives a command.
 
+mod common;
+
+use common::*;
+#[cfg(unix)]
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Command;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
-
-use flate2::Compression;
-use flate2::write::GzEncoder;
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-const CSV: &[u8] = b"name,value\r\nalpha,1\r\nbeta,2\r\ngamma,3\r\ndelta,4\r\n";
-
-/// A process-unique fixture folder with a separate scratch folder for private copies.
-struct Fixture(PathBuf);
-
-impl Fixture {
-    fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "quarry-cli-compressed-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(root.join("scratch")).unwrap();
-        Self(root)
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-
-    fn scratch(&self) -> PathBuf {
-        self.0.join("scratch")
-    }
-
-    /// Every private decompressed copy lives in a `.quarry-compressed-*` folder.
-    fn leftovers(&self) -> Vec<String> {
-        std::fs::read_dir(self.scratch())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect()
-    }
-
-    /// Runs quarry with `--temp-dir` pointing at the scratch folder.
-    fn run(&self, args: &[&str]) -> Output {
-        let output = Command::new(env!("CARGO_BIN_EXE_quarry"))
-            .args(args)
-            .arg("--temp-dir")
-            .arg(self.scratch())
-            .output()
-            .unwrap();
-        assert!(
-            self.leftovers().is_empty(),
-            "quarry {args:?} left temporary files: {:?}",
-            self.leftovers()
-        );
-        output
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn gzip(bytes: &[u8]) -> Vec<u8> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(bytes).unwrap();
-    encoder.finish().unwrap()
-}
-
-fn text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
-fn success(output: &Output) -> String {
-    assert!(
-        output.status.success(),
-        "stdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout.clone()).unwrap()
-}
-
-fn failure(output: &Output) -> String {
-    assert!(
-        !output.status.success(),
-        "expected failure, got:\n{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-/// A two-member gzip file, so every command also covers concatenated members.
-fn write_source(fixture: &Fixture) -> PathBuf {
-    let source = fixture.path("sales.csv.gz");
-    let split = CSV.len() / 2;
-    let mut bytes = gzip(&CSV[..split]);
-    bytes.extend(gzip(&CSV[split..]));
-    std::fs::write(&source, bytes).unwrap();
-    source
-}
 
 #[test]
 fn read_only_commands_open_gzip_through_a_private_copy() {
@@ -612,30 +516,6 @@ fn generate_and_other_writers_reject_compressed_output_names() {
             assert!(!destination.exists(), "{args:?} wrote {name}");
         }
     }
-}
-
-fn zstd_bytes(data: &[u8], checksum: bool) -> Vec<u8> {
-    use zstd_safe::{CCtx, CParameter, InBuffer, OutBuffer, zstd_sys::ZSTD_EndDirective};
-
-    let mut cctx = CCtx::create();
-    cctx.set_parameter(CParameter::ChecksumFlag(checksum))
-        .unwrap();
-    cctx.set_pledged_src_size(Some(data.len() as u64)).unwrap();
-    let mut out = Vec::new();
-    let mut chunk = vec![0_u8; 64 * 1024];
-    let mut in_buf = InBuffer::around(data);
-    loop {
-        let mut out_buf = OutBuffer::around(chunk.as_mut_slice());
-        let remaining = cctx
-            .compress_stream2(&mut out_buf, &mut in_buf, ZSTD_EndDirective::ZSTD_e_end)
-            .unwrap();
-        let written = out_buf.pos();
-        out.extend_from_slice(&chunk[..written]);
-        if remaining == 0 && in_buf.pos == data.len() {
-            break;
-        }
-    }
-    out
 }
 
 #[test]

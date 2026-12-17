@@ -8,6 +8,7 @@ mod config_paths;
 pub mod document;
 pub mod dormancy;
 pub mod history;
+pub mod json_export;
 pub mod keymap;
 pub mod navigation;
 pub mod palette;

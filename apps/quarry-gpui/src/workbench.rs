@@ -17,6 +17,7 @@ use quarry_core::{
 use quarry_workbench::compressed::{
     DecompressionStatus, decompression_status, gzip_destination_warning,
 };
+use quarry_workbench::json_export;
 use quarry_workbench::split_file::{SplitBy, SplitWorkflow};
 use quarry_workbench::{
     AppMessage, AvailableUpdate, CellCoord, CombineWorkflow, CommandContext, CommandId,
@@ -337,6 +338,7 @@ type StorageCheckWorker = (u64, JoinHandle<StorageCheckOutcome>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkflowDialogKind {
+    Json,
     Split,
     Combine,
     Join,
@@ -361,6 +363,8 @@ pub struct WorkbenchController {
     omarchy_fingerprint: Option<String>,
     omarchy_watcher: Option<OmarchyThemeWatcher>,
     ui_wakeup: Arc<UiWakeup>,
+    json: Box<json_export::Workflow>,
+    json_dialog_owner: Option<WindowId>,
     split: Box<SplitWorkflow>,
     split_dialog_owner: Option<WindowId>,
     combine: Box<CombineWorkflow>,
@@ -528,6 +532,8 @@ impl WorkbenchController {
             omarchy_fingerprint,
             omarchy_watcher,
             ui_wakeup,
+            json: Box::default(),
+            json_dialog_owner: None,
             split: Box::default(),
             split_dialog_owner: None,
             combine: Box::default(),
@@ -1162,6 +1168,10 @@ impl WorkbenchController {
         self.window_messages.remove(&id);
         self.hud_announcements.remove(&id);
         self.last_hud_announcement.remove(&id);
+        if self.json_dialog_owner == Some(id) {
+            self.json_dialog_owner = None;
+            self.json.reset();
+        }
         if self.split_dialog_owner == Some(id) {
             self.split_dialog_owner = None;
             self.split.reset();
@@ -1187,6 +1197,7 @@ impl WorkbenchController {
         cx: &mut Context<Self>,
     ) -> bool {
         let current = match kind {
+            WorkflowDialogKind::Json => self.json_dialog_owner,
             WorkflowDialogKind::Split => self.split_dialog_owner,
             WorkflowDialogKind::Combine => self.combine_dialog_owner,
             WorkflowDialogKind::Join => self.join_dialog_owner,
@@ -1202,6 +1213,13 @@ impl WorkbenchController {
             }
         }
         match kind {
+            WorkflowDialogKind::Json => {
+                if self.json.busy() {
+                    return false;
+                }
+                self.json.reset();
+                self.json_dialog_owner = Some(window);
+            }
             WorkflowDialogKind::Split => {
                 if self.split.busy() {
                     return false;
@@ -1218,6 +1236,7 @@ impl WorkbenchController {
 
     pub fn release_workflow_dialog(&mut self, kind: WorkflowDialogKind, window: WindowId) {
         let slot = match kind {
+            WorkflowDialogKind::Json => &mut self.json_dialog_owner,
             WorkflowDialogKind::Split => &mut self.split_dialog_owner,
             WorkflowDialogKind::Combine => &mut self.combine_dialog_owner,
             WorkflowDialogKind::Join => &mut self.join_dialog_owner,
@@ -1225,6 +1244,9 @@ impl WorkbenchController {
         };
         if *slot == Some(window) {
             *slot = None;
+            if kind == WorkflowDialogKind::Json {
+                self.json.reset();
+            }
             if kind == WorkflowDialogKind::Split {
                 self.split.reset();
             }
@@ -1232,7 +1254,8 @@ impl WorkbenchController {
     }
 
     pub fn write_slot_available(&self) -> bool {
-        let workflow_ops = usize::from(self.split.busy())
+        let workflow_ops = usize::from(self.json.busy())
+            + usize::from(self.split.busy())
             + usize::from(self.combine.running_writer())
             + self.join.active_operation_count()
             + self.inspect.active_recovery_count();
@@ -1570,16 +1593,21 @@ impl WorkbenchController {
         Arc::new(move || wakeup.notify())
     }
 
-    /// True when any tab has unsaved edits, an inline cell editor is open, or a file write/split/
-    /// combine/join/inspect operation is in progress. Used to protect unsaved edits from macOS
-    /// Sparkle 2 relaunch-on-update.
+    /// Protect unsaved work and active file operations during Sparkle relaunch.
     pub fn has_unsaved_or_busy_work(&self) -> bool {
-        if !self.editing_windows.is_empty()
+        !self.editing_windows.is_empty()
+            || self.file_operations_busy()
+            || !self.scheduler.dirty_tabs().is_empty()
+    }
+
+    // Recheck the same operations after the last dirty-tab prompt. Another
+    // window can start an export while quit approval is pending.
+    fn file_operations_busy(&self) -> bool {
+        if self.json.busy()
             || self.split.busy()
             || self.combine.busy()
             || self.join.busy()
             || self.inspect.busy()
-            || !self.scheduler.dirty_tabs().is_empty()
         {
             return true;
         }
@@ -3574,7 +3602,8 @@ impl WorkbenchController {
                 let matches_parent = |res: &Path| {
                     res == parent_path || Self::normalize_output_alias(res) == target_norm
                 };
-                let write_conflict = self.split.reserved_output().is_some_and(matches_parent)
+                let write_conflict = self.json.reserved_output().is_some_and(matches_parent)
+                    || self.split.reserved_output().is_some_and(matches_parent)
                     || self.combine.reserved_output().is_some_and(matches_parent)
                     || self.join.reserved_output().is_some_and(matches_parent)
                     || self
@@ -3836,24 +3865,10 @@ impl WorkbenchController {
                 message: "Apply or cancel open edits before quitting Quarry.".into(),
             };
         }
-        if self.split.busy() || self.combine.busy() || self.join.busy() || self.inspect.busy() {
+        if self.file_operations_busy() {
             return CloseReviewAction::Wait {
                 message: "Wait for active file operations to finish before quitting.".into(),
             };
-        }
-        for window in self.scheduler.windows() {
-            for id in self.scheduler.tabs_in_window(window) {
-                if self
-                    .scheduler
-                    .tab(id)
-                    .is_some_and(WorkbenchTab::document_writing)
-                {
-                    return CloseReviewAction::Wait {
-                        message: "Wait for active file operations to finish before quitting."
-                            .into(),
-                    };
-                }
-            }
         }
         self.scheduler.begin_quit_review();
         let dirty = self.scheduler.dirty_tabs();
@@ -4144,26 +4159,17 @@ impl WorkbenchController {
                             message: "Apply or cancel open edits before quitting Quarry.".into(),
                         };
                     }
-                    for win in self.scheduler.windows() {
-                        for id in self.scheduler.tabs_in_window(win) {
-                            if self
-                                .scheduler
-                                .tab(id)
-                                .is_some_and(WorkbenchTab::document_writing)
-                            {
-                                self.scheduler.cancel_quit();
-                                if for_sparkle_update {
-                                    self.pending_sparkle_quit_review = true;
-                                    self.sparkle_wait_message_shown = false;
-                                }
-                                cx.notify();
-                                return CloseReviewAction::Wait {
-                                    message:
-                                        "Wait for active file operations to finish before quitting."
-                                            .into(),
-                                };
-                            }
+                    if self.file_operations_busy() {
+                        self.scheduler.cancel_quit();
+                        if for_sparkle_update {
+                            self.pending_sparkle_quit_review = true;
+                            self.sparkle_wait_message_shown = false;
                         }
+                        cx.notify();
+                        return CloseReviewAction::Wait {
+                            message: "Wait for active file operations to finish before quitting."
+                                .into(),
+                        };
                     }
                     match self.scheduler.finalize_quit() {
                         Ok(_) => {
@@ -5418,6 +5424,69 @@ impl WorkbenchController {
         }
     }
 
+    pub fn json_input(
+        &self,
+        window: WindowId,
+        id: DocumentId,
+    ) -> Result<Arc<json_export::Input>, String> {
+        if self.scheduler.active_document(window) != Some(id) {
+            return Err("The target document is no longer active.".into());
+        }
+        self.active_document(window)
+            .ok_or("Open a file first.")?
+            .json_input(
+                id,
+                self.scheduler.fd_budget().clone(),
+                self.storage_prefs.scratch_directory.clone(),
+            )
+    }
+
+    pub fn json(&self) -> &json_export::Workflow {
+        &self.json
+    }
+
+    pub fn json_result(&mut self, window: WindowId) -> Option<Result<json_export::Done, String>> {
+        if self.json_dialog_owner == Some(window) {
+            self.json.take_result()
+        } else {
+            None
+        }
+    }
+
+    pub fn json_start(
+        &mut self,
+        window: WindowId,
+        id: DocumentId,
+        request: json_export::Request,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.json_dialog_owner != Some(window)
+            || self.scheduler.active_document(window) != Some(id)
+        {
+            return Err("The target document is no longer active.".into());
+        }
+        if !self.write_slot_available() {
+            return Err("Two file operations are running. Wait for one to finish.".into());
+        }
+        if request
+            .action
+            .output()
+            .is_some_and(|path| self.path_reserved(path))
+        {
+            return Err(
+                "Choose a new file. This path is in use by another operation or tab.".into(),
+            );
+        }
+        let doc = self
+            .scheduler
+            .tab(id)
+            .and_then(|tab| tab.document.as_ref())
+            .ok_or("Open a file first.")?;
+        self.json.start(doc, id, request)?;
+        cx.notify();
+        Ok(())
+    }
+
     pub fn split(&self) -> &SplitWorkflow {
         &self.split
     }
@@ -5632,7 +5701,8 @@ impl WorkbenchController {
         let matches_path = |res: &Path| -> bool {
             res == path || Self::normalize_output_alias(res) == target_norm
         };
-        self.split.reserved_output().is_some_and(matches_path)
+        self.json.reserved_output().is_some_and(matches_path)
+            || self.split.reserved_output().is_some_and(matches_path)
             || (!exclude_combine && self.combine.reserved_output().is_some_and(matches_path))
             || (!exclude_join && self.join.reserved_output().is_some_and(matches_path))
             || self
@@ -6084,7 +6154,8 @@ impl WorkbenchController {
     }
 
     fn any_hydrated_tab_busy(&self) -> bool {
-        self.split.busy()
+        self.json.busy()
+            || self.split.busy()
             || self.combine.busy()
             || self.join.running_operation()
             || self.inspect.busy()
@@ -6104,7 +6175,8 @@ impl WorkbenchController {
     /// tab whitespace inspection batch requires active 32 ms background polling. When `false`,
     /// the GPUI coordinator parks with zero timers and zero main-thread wake-ups until signalled.
     pub fn has_active_background_work(&self) -> bool {
-        self.split.busy()
+        self.json.busy()
+            || self.split.busy()
             || self.combine.busy()
             || self.join.running_operation()
             || self.inspect.busy()
@@ -6280,6 +6352,15 @@ impl WorkbenchController {
         // Track whether any hydrated tab had an active background job BEFORE polling so
         // the exact tick a job finishes cleanly still notifies observers.
         let mut changed = self.any_hydrated_tab_busy();
+        if self.json.busy() {
+            let document = self
+                .json_dialog_owner
+                .and_then(|window| self.scheduler.active_document(window))
+                .filter(|id| Some(*id) == self.json.document())
+                .and_then(|id| self.scheduler.tab(id))
+                .and_then(|tab| tab.document.as_ref());
+            self.json.poll(document);
+        }
         if self.split.busy() {
             let document = self
                 .split_dialog_owner

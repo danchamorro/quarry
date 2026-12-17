@@ -287,6 +287,12 @@ impl PreparedDestination {
         &self.parent
     }
 
+    /// Keep checking the chosen volume through the original directory handle,
+    /// including after the destination moves into a streaming writer.
+    pub(crate) fn storage_handle(&self) -> Arc<Directory> {
+        Arc::clone(&self.parent)
+    }
+
     pub(crate) fn physical_path(&self) -> PathBuf {
         self.parent.path.join(&self.name)
     }

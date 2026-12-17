@@ -49,6 +49,12 @@ impl DialogAnchor {
         div().absolute().size_0().track_focus(&self.handle)
     }
 
+    /// Focus a stable node in the modal when an OS picker or a transient
+    /// panel has removed the control that used to hold keyboard focus.
+    pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.handle.focus(window, cx);
+    }
+
     pub(crate) fn dispatch(&self, action: &dyn Action, window: &mut Window, cx: &mut App) {
         if self.handle.is_focused(window) || self.handle.contains(&self.handle, window) {
             self.handle.dispatch_action(action, window, cx);
@@ -67,7 +73,7 @@ impl DialogAnchor {
 }
 
 #[derive(Clone)]
-struct Choice {
+pub(crate) struct Choice {
     value: usize,
     title: SharedString,
 }
@@ -84,9 +90,9 @@ impl SelectItem for Choice {
     }
 }
 
-type ChoiceState = SelectState<SearchableVec<Choice>>;
+pub(crate) type ChoiceState = SelectState<SearchableVec<Choice>>;
 
-fn choices(labels: impl IntoIterator<Item = String>) -> Vec<Choice> {
+pub(crate) fn choices(labels: impl IntoIterator<Item = String>) -> Vec<Choice> {
     labels
         .into_iter()
         .enumerate()
@@ -97,7 +103,7 @@ fn choices(labels: impl IntoIterator<Item = String>) -> Vec<Choice> {
         .collect()
 }
 
-fn make_select(
+pub(crate) fn make_select(
     labels: impl IntoIterator<Item = String>,
     selected: usize,
     searchable: bool,

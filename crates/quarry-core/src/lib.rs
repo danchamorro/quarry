@@ -15,6 +15,7 @@ mod inspection;
 mod join;
 #[cfg(test)]
 mod join_faults;
+pub mod json_export;
 mod pool;
 mod positional_io;
 mod regex_match;

@@ -1654,9 +1654,13 @@ impl SaveAsJob {
         let publication = output.defer_private_publication();
         let shared = Arc::new(SharedState::new(file_size));
         let worker_state = Arc::clone(&shared);
+        #[cfg(test)]
+        let instrumentation = crate::join_faults::capture();
         let handle = thread::Builder::new()
             .name("quarry-save-as".into())
             .spawn(move || {
+                #[cfg(test)]
+                let _instrumentation = crate::join_faults::install(instrumentation);
                 let _completion = WorkerCompletion(&worker_state);
                 let result = run_save_as(
                     source,
@@ -8597,6 +8601,8 @@ mod tests {
 
     #[test]
     fn save_to_original_does_not_publish_when_original_changes_during_copy() {
+        use crate::join_faults::{Event, Probe};
+
         let source = fixture(b"id,email\n1,original@example.com\n");
         let original = session(&source, b',', HeaderMode::FirstRow);
         let working_path = destination(&source, "working.csv");
@@ -8606,6 +8612,9 @@ mod tests {
         #[cfg(unix)]
         fs::set_permissions(&working_path, fs::Permissions::from_mode(0o600)).unwrap();
         let working = session(&working_path, b',', HeaderMode::FirstRow);
+        // Hold the worker mid-copy. Observing progress alone lets it finish
+        // before this thread gets another turn to modify the original.
+        let probe = Probe::pause_after(Event::OutputWrite, 8, None);
         let job = SaveAsJob::start_with_edits(
             working_path.clone(),
             working.file_size,
@@ -8631,15 +8640,12 @@ mod tests {
             },
         )
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while job.progress().bytes_scanned < 100 {
-            assert!(!job.progress().done, "save completed before source change");
-            assert!(Instant::now() < deadline, "save did not make progress");
-            thread::yield_now();
-        }
-
+        let paused = probe.wait();
+        let progress = job.progress();
+        assert!(progress.bytes_written > 0 && progress.bytes_scanned < progress.total_bytes);
         let external = b"id,email\n1,external@example.com\n";
         fs::write(&source, external).unwrap();
+        drop(paused);
         wait_until_save_done(&job);
         assert!(matches!(job.wait(), Err(QuarryError::SourceChanged)));
         assert_eq!(fs::read(&source).unwrap(), external);

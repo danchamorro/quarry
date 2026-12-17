@@ -5592,6 +5592,7 @@ dependencies = [
  "flate2",
  "libc",
  "quarry-core",
+ "quarry-workbench",
  "zstd-safe",
 ]
 
