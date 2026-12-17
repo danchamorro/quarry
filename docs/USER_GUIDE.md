@@ -43,6 +43,7 @@ This guide covers all user-facing features shipped through **v0.2.0-beta.10** (a
   - [Keep numbers and IDs intact](#keep-numbers-and-ids-intact)
   - [Check, save and repeat](#check-save-and-repeat)
   - [Convert from the terminal](#convert-from-the-terminal)
+  - [Bind literal and nested keys](#bind-literal-and-nested-keys)
 - [Editing and reshaping data](#editing-and-reshaping-data)
   - [Edit cells and headers](#edit-cells-and-headers)
   - [Undo and redo changes](#undo-and-redo-changes)
@@ -538,7 +539,9 @@ For JavaScript, turn on **Values → Protect JavaScript integers** or use `--saf
 
 ### Check, save and repeat
 
-In narrow windows, **Preview & code** and **Edit mapping** switch between the two panels. In a short window, scroll through the settings above the export buttons.
+In narrow windows, **Preview & code** and **Edit mapping** switch between the two panels. Applying suggested types or an example brings you back to **Fields**. In a short window, scroll through the settings above the export buttons.
+
+When you rename a key during a search, **Include** and **Exclude** count only current matches. Press Enter or leave the field to finish editing. If the key and source name no longer match, the row leaves the results. If **Copy** and **Export…** are disabled, choose **Check all** to locate missing fields or conflicting keys.
 
 **Preview** shows up to 100 records within 256 KiB. **Copy sample** copies just those records. The estimate comes from the sample. **Check all** validates every row in the chosen scope and reports the exact output size on success. When a typed value fails, **Issues** shows the first problem for each of up to 20 columns. Use **Edit field** or copy the issue report. Data row numbers start at 1 before filtering.
 
@@ -570,16 +573,21 @@ quarry convert orders.csv --header first-row --columns order_id,amount,tags \
   --rename order_id=orderId --type amount=number --split 'tags=|' --preview 2
 ```
 
-- Use dotted paths such as `--bind customer.name=display_name` even when another key contains a literal dot. Bind a parent such as `--bind customer=payload` to include a whole JSON cell. Choose the parent or its children. Ambiguous or repeated bindings fail before export.
+- Use `--bind customer.name=display_name` for a nested key or `--bind customer=payload` for a whole JSON cell. Choose the parent or its children. Ambiguous or repeated bindings fail before export.
 - Use `--where` to filter, then `--offset` and `--limit` to select a range. An offset past the last match produces `[]`, `{}` for a keyed map or zero lines for JSON Lines.
 - For a filename starting with a dash, put all options first and use `--` before the name, as in `quarry convert --check -- -orders.csv`. Both `quarry convert -h` and `quarry convert orders.csv --help` show the available options.
 - Use `--skip-unnamed` to exclude columns with missing or blank source headers, or `--repair-keys` to include them with generated names.
-- `--infer-types` proposes and enforces fixed column types. `--auto-types` decides per cell.
+- `--infer-types` proposes and enforces fixed column types. It keeps identifiers such as `customerIDNumber` as text. `--auto-types` decides per cell.
 - With `--profile`, headers must match in order. Add `--match-headers` to accept reordered, unique, nonblank names with exactly the same spelling. New columns stay excluded, and missing unused columns are allowed. Use `--check --save-profile next-week.quarry-json.json` to validate and save the revised layout.
 - The preset sets the format unless you pass `--to`. If a JSON preset conflicts with a `.ndjson` or `.jsonl` destination, choose `--to ndjson` for compact records or `--to json` to keep the JSON document. Without a preset, these extensions select JSON Lines. Other output names and stdout default to JSON.
 - The CLI writes compact JSON by default. Use `--pretty` or `--indent 2` to match the desktop’s two-space indentation. Run `quarry convert --help` for all options.
+- Give `--output` a path or `-` for standard output. To create a file named like a mode flag, include the directory, for example `--output ./--check`.
 
-For standard input (`-`), Quarry makes a private temporary copy so it can index the entire input. Use `--max-input-bytes` to cap that copy, `--max-decompressed-bytes` to cap expansion, and `--temp-dir` to choose scratch storage. `--progress` writes to standard error. Press `Ctrl+C` to interrupt. A pipe can contain partial output after a late error. Use a new output file for all-or-nothing publication.
+For standard input (`-`), Quarry makes a private temporary copy so it can index the entire input. Use `--max-input-bytes` to cap that copy, `--max-decompressed-bytes` to cap expansion, and `--temp-dir` to choose scratch storage. `--progress` writes to standard error. If the reader stops draining that stream, Quarry may skip messages so cancellation and cleanup can finish. Press `Ctrl+C` to interrupt. A pipe can contain partial output after a late error. Use a new output file for all-or-nothing publication.
+
+### Bind literal and nested keys
+
+Use the path shown in **Match example**. With `{"person.name":"","person":{"name":""}}`, the first key contains a literal dot. The nested key appears as `person/name`. For CSV columns named `Literal` and `Nested`, pass `--bind person.name=Literal --bind person/name=Nested`. A dotted shorthand works when no exact path claims it and it identifies a single field.
 
 ---
 

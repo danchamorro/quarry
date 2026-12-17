@@ -169,6 +169,18 @@ assert rows == [{"id": f"{n:03}", "city": city} for n, city in enumerate(cities,
 PY
 ```
 
+## Edit filtered keys and apply reviewed changes
+
+1. Open `api-orders.csv` and choose **Export to JSON… → Fields → None**. Both **Copy JSON** and **Export…** must be disabled. **Check all** must still explain that a column is required. Choose **All** and confirm that both actions become available.
+2. Change the JSON key for `order_id` to `legacy`, then search for `legacy`. Expect one result. Replace the key by typing `current` a character at a time. **Exclude** must count zero matches while you finish typing. Press Enter. Confirm no rows match. Clear the search and verify that `current` is still included and its first value is `"00042"`.
+3. Close and reopen the dialog. Use **Suggest types…**. In a narrow tile, switch to **Preview & code** before applying. With both panels visible, select **Preview**. Apply the types. Verify **Fields** appears immediately, with `amount` as Number and `paid` as Boolean.
+4. Repeat with **Match example → Paste JSON** using `{"order_id":"","amount":1,"paid":true}`. Preview the proposal and choose **Apply mapping**. Expect **Fields** with three included keys. Check all six rows and export a fresh `api-orders.json`. Compare its bytes with the following command in the fixtures folder.
+
+```sh
+quarry convert api-orders.csv --header first-row --columns order_id,amount,paid \
+  --type amount=number --type paid=boolean --pretty --output - | cmp - api-orders.json
+```
+
 ## Protect selected rows and example fields
 
 Run these checks in the fixtures directory. Use the first row as headers in each file.
@@ -235,6 +247,8 @@ for path in ("location.when", "location/when"):
         {"order.id": "007", "location": {"when": "Friday"}}]
 Path("mixed.json").write_text('{"location.when":"","location":{"when":""}}')
 run("mixed.csv", "--example", "mixed.json", "--bind", "location.when=delivery", "--output", "-", reject=True)
+assert rows("mixed.csv", "--example", "mixed.json", "--bind", "location.when=order.id",
+            "--bind", "location/when=delivery") == [{"location.when": "007", "location": {"when": "Friday"}}]
 
 Path("name.json").write_text('{"name":""}')
 for flags in (["--columns", "2", "--rename", "2=name"], ["--example", "name.json", "--bind", "name=2"]):
@@ -320,6 +334,48 @@ with tempfile.TemporaryDirectory() as work:
                 p.kill()
                 p.wait()
     print("Stopped on the first interrupt and removed the working copy")
+PY
+```
+
+## Interrupt with a full progress stream
+
+Fill the standard error pipe before starting the conversion. Keep both readers open and idle while the monitor tries to report progress. One interrupt must stop the command and clean up before either reader closes.
+
+```sh
+python3 - <<'PY'
+import gzip, os, select, signal, subprocess, tempfile, time
+from pathlib import Path
+with tempfile.TemporaryDirectory() as work:
+    source = Path(work) / "data.csv.gz"
+    scratch = Path(work) / "scratch"
+    scratch.mkdir()
+    source.write_bytes(gzip.compress(b"id,name\n" + b"00042,Ada\n" * 150000))
+    r, w = os.pipe()
+    with os.fdopen(r, "rb"), os.fdopen(w, "wb") as sink:
+        os.set_blocking(w, False)
+        for chunk in (b"x" * 4096, b"x"):
+            try:
+                while True:
+                    os.write(w, chunk)
+            except BlockingIOError:
+                pass
+        os.set_blocking(w, True)
+        p = subprocess.Popen(["quarry", "convert", source, "--header", "first-row",
+                              "--temp-dir", scratch, "--progress", "--output", "-"],
+                             stdout=subprocess.PIPE, stderr=sink)
+        try:
+            assert select.select([p.stdout], [], [], 15)[0]
+            time.sleep(1.25)
+            assert p.poll() is None and any(scratch.iterdir())
+            p.send_signal(signal.SIGINT)
+            assert p.wait(timeout=5) == 1
+            assert not any(scratch.iterdir())
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            p.stdout.close()
+    print("Stopped and cleaned up with stdout and stderr both stalled")
 PY
 ```
 
