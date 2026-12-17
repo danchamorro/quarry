@@ -22,6 +22,20 @@ pub struct Report {
     pub bytes: u64,
 }
 
+/// A complete valid preview plus byte ranges for finding a source column
+/// from its rendered output. Values of embedded JSON are one source cell.
+#[derive(Debug, Default)]
+pub struct Sample {
+    pub text: String,
+    pub links: Vec<SourceLink>,
+}
+
+#[derive(Debug)]
+pub struct SourceLink {
+    pub column: usize,
+    pub range: std::ops::Range<usize>,
+}
+
 #[derive(Clone, Default)]
 pub struct Control {
     pub(super) cancel: Arc<AtomicBool>,
@@ -196,21 +210,32 @@ impl Source {
         rows: u64,
         control: &Control,
     ) -> Result<String, String> {
+        Ok(self.sample(mapping, rows, control)?.text)
+    }
+
+    pub fn sample(
+        &self,
+        mapping: &Mapping,
+        rows: u64,
+        control: &Control,
+    ) -> Result<Sample, String> {
+        control.check()?;
         if !(1..=MAX_PREVIEW_ROWS).contains(&rows) {
             return Err(format!("Preview between 1 and {MAX_PREVIEW_ROWS} rows."));
         }
         let mut sample = self.clone();
         sample.count = sample.count.min(rows);
         sample.threads = Some(1);
-        let mut out = String::new();
-        sample.run(mapping, control, |part| {
-            if out.len() + part.len() > MAX_PREVIEW_BYTES {
+        let mut out = Sample::default();
+        let encoder = Encoder::compile(mapping, self.width)?;
+        sample.encode(encoder, control, Some(&mut out.links), |part| {
+            if out.text.len() + part.len() > MAX_PREVIEW_BYTES {
                 return Err(
                     "Preview exceeds 256 KiB. Try fewer rows or check the file without a preview."
                         .into(),
                 );
             }
-            out.push_str(part);
+            out.text.push_str(part);
             Ok(())
         })?;
         Ok(out)
@@ -219,6 +244,18 @@ impl Source {
     /// Full dry run, including exact byte count, type checks and ID uniqueness.
     pub fn check(&self, mapping: &Mapping, control: &Control) -> Result<Report, String> {
         self.run(mapping, control, |_| Ok(()))
+    }
+
+    /// Check the entire scope with bounded examples for invalid cells. A bad
+    /// schema, unreadable input or duplicate ID is a structural error and
+    /// stops the scan. A dry run never publishes data or exposes cell values.
+    pub fn review(&self, mapping: &Mapping, control: &Control) -> Result<super::Review, String> {
+        control.check()?;
+        let mut encoder = Encoder::compile(mapping, self.width)?;
+        let collector = Arc::new(super::review::Collector::new(self.width));
+        encoder.review = Some(collector.clone());
+        let report = self.encode(encoder, control, None, |_| Ok(()))?;
+        Ok(collector.finish(report))
     }
 
     /// Stream to a pipe. No human-readable diagnostics go to this writer.
@@ -334,10 +371,21 @@ impl Source {
         &self,
         mapping: &Mapping,
         control: &Control,
-        mut write: impl FnMut(&str) -> Result<(), String>,
+        write: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Report, String> {
         control.check()?;
-        let encoder = Arc::new(Encoder::compile(mapping, self.width)?);
+        self.encode(Encoder::compile(mapping, self.width)?, control, None, write)
+    }
+
+    fn encode(
+        &self,
+        encoder: Encoder,
+        control: &Control,
+        mut links: Option<&mut Vec<SourceLink>>,
+        mut write: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Report, String> {
+        let encoder = Arc::new(encoder);
+        let mapping = &encoder.mapping;
         let workers = resolve_worker_count(self.threads).map_err(|e| e.to_string())?;
         let mut keys = (mapping.shape == Shape::Map).then(|| Keys::new(self.scratch.clone()));
         let mut queue = (keys.is_none() && workers > 1 && self.count >= 4096)
@@ -359,6 +407,7 @@ impl Source {
         self.verify()?;
         emit(encoder.start(), 0)?;
         let mut ordinal = 0u64;
+        let mut offset = encoder.start().len();
         let mut line = String::new();
         self.visit(control, |physical, fields| {
             let row = physical.saturating_sub(self.session.data_start_row()) + 1;
@@ -393,7 +442,17 @@ impl Source {
                     None
                 };
                 line.clear();
-                encoder.row(&mut line, ordinal, row, id, get)?;
+                encoder.row(&mut line, ordinal, row, id, get, &mut |column, range| {
+                    if let Some(list) = links.as_mut()
+                        && offset + range.end <= MAX_PREVIEW_BYTES
+                    {
+                        list.push(SourceLink {
+                            column,
+                            range: (offset + range.start)..(offset + range.end),
+                        });
+                    }
+                })?;
+                offset = offset.saturating_add(line.len());
                 emit(&line, 1)?;
             }
             ordinal += 1;

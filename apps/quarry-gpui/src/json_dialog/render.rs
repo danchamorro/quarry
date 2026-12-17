@@ -1,22 +1,22 @@
 use super::*;
-use quarry_workbench::{CellFormat, Palette, inspector_token_color, tokenize_line};
+use quarry_workbench::Palette;
 
-fn row() -> Div {
+pub(super) fn row() -> Div {
     div().flex().items_center().gap_2().min_w_0()
 }
 
-fn column() -> Div {
+pub(super) fn column() -> Div {
     div().flex().flex_col().min_w_0().min_h(px(0.))
 }
 
-fn label(text: impl Into<SharedString>) -> Div {
+pub(super) fn label(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .child(text.into())
 }
 
-fn detail(text: impl Into<SharedString>, cx: &App) -> Div {
+pub(super) fn detail(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_size(px(12.))
         .text_color(cx.theme().muted_foreground)
@@ -43,7 +43,7 @@ fn choice(
         )
 }
 
-fn tab(id: &'static str, name: impl Into<SharedString>, active: bool) -> Button {
+pub(super) fn tab(id: &'static str, name: impl Into<SharedString>, active: bool) -> Button {
     let button = Button::new(id).label(name.into()).small();
     if active {
         button.primary()
@@ -52,7 +52,7 @@ fn tab(id: &'static str, name: impl Into<SharedString>, active: bool) -> Button 
     }
 }
 
-fn frame(p: Palette) -> Div {
+pub(super) fn frame(p: Palette) -> Div {
     column()
         .border_1()
         .border_color(rgb(p.separator.to_rgb_hex()))
@@ -218,45 +218,66 @@ impl JsonDialog {
     fn fields(&self, locked: bool, cx: &mut Context<Self>) -> Div {
         let arrays = self.mapping.shape == Shape::Arrays;
         let num_pages = self.field_total.div_ceil(PAGE_SIZE);
+        let searching = !self.editors.search.read(cx).value().is_empty();
         column()
             .gap_2()
-            .child(
-                row()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.editors.search)
+            .when(self.isolated.is_some(), |el| {
+                el.child(
+                    row()
+                        .child(
+                            Button::new("json-show-fields")
+                                .label(if searching {
+                                    "Back to results"
+                                } else {
+                                    "Show all fields"
+                                })
                                 .small()
-                                .aria_label("Find a source column or JSON key")
-                                .disabled(locked),
+                                .ghost()
+                                .disabled(locked)
+                                .on_click(cx.listener(|s, _, w, cx| s.reveal(None, w, cx))),
+                        )
+                        .child(detail("Selected from output", cx)),
+                )
+            })
+            .when(self.isolated.is_none(), |el| {
+                el.child(
+                    row()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.editors.search)
+                                    .small()
+                                    .aria_label("Find a source column or JSON key")
+                                    .disabled(locked),
+                            ),
+                        )
+                        .child(
+                            Button::new("json-all")
+                                .label("All")
+                                .small()
+                                .disabled(locked)
+                                .accessibility_label("Include all columns")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    for f in &mut s.mapping.fields {
+                                        f.included = true;
+                                    }
+                                    s.changed(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("json-none")
+                                .label("None")
+                                .small()
+                                .disabled(locked)
+                                .accessibility_label("Exclude all columns")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    for f in &mut s.mapping.fields {
+                                        f.included = false;
+                                    }
+                                    s.changed(cx);
+                                })),
                         ),
-                    )
-                    .child(
-                        Button::new("json-all")
-                            .label("All")
-                            .small()
-                            .disabled(locked)
-                            .accessibility_label("Include all columns")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                for f in &mut s.mapping.fields {
-                                    f.included = true;
-                                }
-                                s.changed(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("json-none")
-                            .label("None")
-                            .small()
-                            .disabled(locked)
-                            .accessibility_label("Exclude all columns")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                for f in &mut s.mapping.fields {
-                                    f.included = false;
-                                }
-                                s.changed(cx);
-                            })),
-                    ),
-            )
+                )
+            })
             .when(num_pages > 1, |el| {
                 el.child(
                     row()
@@ -287,7 +308,10 @@ impl JsonDialog {
                 row()
                     .child(label("Source").flex_1())
                     .when(!arrays, |el| el.child(label("JSON key").flex_1()))
-                    .child(label("Type").w(px(102.))),
+                    .child(label("Type").w(px(90.)))
+                    .when(!searching && self.isolated.is_none(), |el| {
+                        el.child(label("Order").w(px(47.)))
+                    }),
             )
             .when(self.fields.is_empty(), |el| {
                 el.child(detail("No columns match your search.", cx))
@@ -297,10 +321,12 @@ impl JsonDialog {
                     .iter()
                     .map(|editor| self.field(editor, locked, cx)),
             )
-            .child(detail(
-                "JSON embeds a valid value. List splits text on a literal separator.",
-                cx,
-            ))
+            .when(self.isolated.is_some(), |el| {
+                el.child(detail(
+                    "JSON embeds a valid value. List splits text on a literal separator.",
+                    cx,
+                ))
+            })
     }
 
     fn field(&self, editor: &FieldRow, locked: bool, cx: &mut Context<Self>) -> Div {
@@ -312,6 +338,7 @@ impl JsonDialog {
             .map(|s| s.chars().take(100).collect::<String>())
             .unwrap_or_else(|| format!("Column {}", f.column + 1));
         let disabled = locked || !f.included;
+        let reorder = self.isolated.is_none() && self.editors.search.read(cx).value().is_empty();
         column()
             .gap_1()
             .flex_shrink_0()
@@ -355,14 +382,46 @@ impl JsonDialog {
                         )
                     })
                     .child(
-                        div().w(px(102.)).flex_shrink_0().child(
+                        div().w(px(90.)).flex_shrink_0().child(
                             Select::new(&editor.kind)
                                 .id(("json-field-type", i))
                                 .small()
                                 .accessibility_label(format!("Type for {header}"))
                                 .disabled(disabled),
                         ),
-                    ),
+                    )
+                    .when(reorder, |el| {
+                        el.child(
+                            row()
+                                .gap_0()
+                                .w(px(47.))
+                                .flex_shrink_0()
+                                .child(
+                                    Button::new(("json-up", i))
+                                        .label("↑")
+                                        .small()
+                                        .ghost()
+                                        .accessibility_label(format!("Move {header} up"))
+                                        .tooltip("Move field up")
+                                        .disabled(locked || i == 0)
+                                        .on_click(cx.listener(move |s, _, w, cx| {
+                                            s.move_field(i, true, w, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new(("json-down", i))
+                                        .label("↓")
+                                        .small()
+                                        .ghost()
+                                        .accessibility_label(format!("Move {header} down"))
+                                        .tooltip("Move field down")
+                                        .disabled(locked || i + 1 == self.mapping.fields.len())
+                                        .on_click(cx.listener(move |s, _, w, cx| {
+                                            s.move_field(i, false, w, cx)
+                                        })),
+                                ),
+                        )
+                    }),
             )
             .when(f.kind == Kind::List && f.included, |el| {
                 el.child(
@@ -377,153 +436,6 @@ impl JsonDialog {
                                     .disabled(locked),
                             ),
                         ),
-                )
-            })
-    }
-
-    fn preview_code(&self, text: &str, cx: &App) -> Div {
-        let theme = self.target.controller.read(cx).resolved_theme();
-        let p = theme.palette;
-        let mut lines = Vec::new();
-        let mut limited = false;
-        let mut shown = 0;
-        for (i, source) in text.lines().enumerate() {
-            if i >= 320 || shown >= 48 * 1024 {
-                limited = true;
-                break;
-            }
-            let tokens = tokenize_line(source, CellFormat::Json, false, 4096);
-            shown += tokens.text.len();
-            limited |= tokens.truncated_bytes > 0;
-            let highlights = tokens.spans.into_iter().map(|span| {
-                let color = inspector_token_color(span.kind, theme.appearance, &p);
-                (
-                    span.range,
-                    HighlightStyle {
-                        color: Some(rgb(color.to_rgb_hex()).into()),
-                        ..Default::default()
-                    },
-                )
-            });
-            let styled = StyledText::new(tokens.text).with_highlights(highlights);
-            lines.push(
-                row()
-                    .flex_shrink_0()
-                    .items_start()
-                    .child(
-                        div()
-                            .w(px(30.))
-                            .flex_shrink_0()
-                            .text_right()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.text_tertiary.to_rgb_hex()))
-                            .child((i + 1).to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(13.))
-                            .text_color(rgb(p.text.to_rgb_hex()))
-                            .child(styled),
-                    ),
-            );
-        }
-        column()
-            .flex_1()
-            .child(
-                column()
-                    .flex_1()
-                    .id("json-code")
-                    .overflow_y_scroll()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .line_height(px(20.))
-                    .py_2()
-                    .pr_2()
-                    .children(lines)
-                    .when(text.is_empty(), |el| {
-                        el.child(detail("No matching rows", cx).pl_3())
-                    }),
-            )
-            .when(limited, |el| {
-                el.child(detail("Display shortened. Copy sample for complete records.", cx).p_2())
-            })
-    }
-
-    fn preview_panel(&self, p: Palette, locked: bool, cx: &mut Context<Self>) -> Div {
-        let text = self.preview.as_ref().and_then(|r| r.as_ref().ok());
-        let sample_size = self.rows.min(self.count());
-        let view = match &self.preview {
-            Some(Ok(text)) => self.preview_code(text, cx),
-            Some(Err(error)) => column()
-                .p_4()
-                .gap_2()
-                .child(label("Review the mapping").text_color(rgb(p.error_text.to_rgb_hex())))
-                .child(
-                    div()
-                        .id("json-preview-error")
-                        .role(Role::Alert)
-                        .text_sm()
-                        .child(error.clone()),
-                ),
-            None => column().p_4().child(detail("Updating preview…", cx)),
-        };
-        frame(p)
-            .flex_1()
-            .bg(rgb(p.canvas.to_rgb_hex()))
-            .child(
-                row()
-                    .h(px(42.))
-                    .px_2()
-                    .bg(rgb(p.chrome.to_rgb_hex()))
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(label("Preview").flex_1().pl_1())
-                    .child(
-                        div().w(px(98.)).child(
-                            Select::new(&self.editors.sample)
-                                .small()
-                                .id("json-preview-count")
-                                .accessibility_label("Preview rows")
-                                .disabled(locked),
-                        ),
-                    )
-                    .child(
-                        Button::new("json-copy-sample")
-                            .label("Copy sample")
-                            .small()
-                            .ghost()
-                            .disabled(locked || text.is_none())
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                if let Some(Ok(sample)) = &s.preview {
-                                    s.copy_text(sample.clone(), "Copied preview rows.", cx);
-                                }
-                            })),
-                    ),
-            )
-            .child(view.flex_1())
-            .when_some(text, |el, t| {
-                el.child(
-                    row()
-                        .px_3()
-                        .h(px(30.))
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            detail(
-                                format!(
-                                    "{} of {} rows",
-                                    group_digits(sample_size),
-                                    group_digits(self.count())
-                                ),
-                                cx,
-                            )
-                            .flex_1(),
-                        )
-                        .child(detail(
-                            format!("{} bytes", group_digits(t.len() as u64)),
-                            cx,
-                        )),
                 )
             })
     }
@@ -565,7 +477,12 @@ impl JsonDialog {
             .child(
                 column()
                     .flex_1()
-                    .id(("json-settings", current as usize))
+                    .id((
+                        "json-settings",
+                        current as usize
+                            + 3 * self.field_page
+                            + if self.isolated.is_some() { 100_000 } else { 0 },
+                    ))
                     .pt_3()
                     .pr_1()
                     .border_t_1()
@@ -628,7 +545,7 @@ impl JsonDialog {
                 Role::Status,
             ),
             None => (
-                "Check all rows to validate values and measure the exact file size.".into(),
+                "Click a preview value to edit its field. Check all rows for errors and exact size.".into(),
                 p.text_secondary,
                 Role::Status,
             ),
@@ -651,12 +568,9 @@ impl JsonDialog {
         let copy_too_large = self
             .checked
             .is_some_and(|r| r.bytes > quarry_workbench::MAX_COPY_BYTES as u64);
-        let check_needed = self.input.large && self.checked.is_none();
+        let invalid = self.issues.is_some();
+        let check_needed = invalid || (self.input.large && self.checked.is_none());
         let anchor = self.anchor.clone();
-        let cli = self
-            .preset
-            .as_deref()
-            .and_then(|path| self.input.command(self.scope, path));
         row()
             .relative()
             .gap_1()
@@ -678,22 +592,6 @@ impl JsonDialog {
                     .disabled(locked)
                     .on_click(cx.listener(|s, _, _, cx| s.pick_new(true, cx))),
             )
-            .when_some(cli, |el, cmd| {
-                el.child(
-                    Button::new("json-cli")
-                        .small()
-                        .label("Copy CLI")
-                        .disabled(locked)
-                        .accessibility_label("Copy CLI command with preset")
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.copy_text(
-                                cmd.clone(),
-                                "Copied a CLI command with the current scope and preset.",
-                                cx,
-                            )
-                        })),
-                )
-            })
             .child(div().flex_1())
             .when(!locked, |el| {
                 el.child(
@@ -729,7 +627,7 @@ impl JsonDialog {
                     } else {
                         "Copy JSONL"
                     })
-                    .disabled(locked || copy_too_large)
+                    .disabled(locked || invalid || copy_too_large)
                     .on_click(cx.listener(|s, _, _, cx| s.start(Operation::Copy, cx))),
             )
             .child(
@@ -748,7 +646,7 @@ impl Render for JsonDialog {
         let p = self.target.controller.read(cx).resolved_theme().palette;
         let locked = self.locked(cx);
         let scope = &self.input.scopes[self.scope];
-        let height = (window.viewport_size().height - px(268.)).clamp(px(200.), px(492.));
+        let height = (window.viewport_size().height - px(218.)).clamp(px(200.), px(510.));
         let compact = window.viewport_size().width < px(780.);
         let mut detail_text = format!(
             "{} rows  ·  {} fields",

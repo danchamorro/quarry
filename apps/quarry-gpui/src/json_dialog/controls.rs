@@ -239,6 +239,7 @@ impl Editors {
                 }
             }),
             on_input(&search, window, cx, |s, _, window, cx| {
+                s.isolated = None;
                 s.field_page = 0;
                 s.refresh_fields(window, cx);
             }),
@@ -305,6 +306,9 @@ impl JsonDialog {
             .iter()
             .enumerate()
             .filter_map(|(i, field)| {
+                if let Some(column) = self.isolated {
+                    return (column == field.column).then_some(i);
+                }
                 (query.is_empty()
                     || field.key.to_lowercase().contains(&query)
                     || field_label(&self.input, field.column)
@@ -324,6 +328,48 @@ impl JsonDialog {
             .map(|i| FieldRow::new(i, &self.mapping.fields[i], window, cx))
             .collect();
         cx.notify();
+    }
+
+    pub(super) fn reveal(
+        &mut self,
+        column: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.locked(cx) {
+            return;
+        }
+        self.isolated = column;
+        self.field_page = 0;
+        self.page = Page::Fields;
+        self.refresh_fields(window, cx);
+    }
+
+    pub(super) fn move_field(
+        &mut self,
+        index: usize,
+        up: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.locked(cx)
+            || self.isolated.is_some()
+            || !self.editors.search.read(cx).value().is_empty()
+        {
+            return;
+        }
+        let destination = if up {
+            index.saturating_sub(1)
+        } else {
+            index + 1
+        };
+        if index == destination || destination >= self.mapping.fields.len() {
+            return;
+        }
+        self.mapping.fields.swap(index, destination);
+        self.field_page = destination / PAGE_SIZE;
+        self.refresh_fields(window, cx);
+        self.changed(cx);
     }
 
     pub(super) fn set_format(

@@ -410,3 +410,156 @@ fn parallel_matches_one_worker_across_batch_boundaries_and_oversized_rows() {
             .contains("cancelled")
     );
 }
+
+#[test]
+fn review_counts_cells_in_parallel_and_points_to_the_first_bad_row_for_each_field() {
+    let mut csv = "id,qty,active,metadata\n".to_owned();
+    for i in 1..=16000 {
+        let quantity = if i % 3000 == 0 { "3.1" } else { "10" };
+        let active = if i >= 9000 { "PRIVATE_VALUE" } else { "true" };
+        let metadata = if i == 9999 { "{??" } else { "[]" };
+        writeln!(csv, "{i},{quantity},{active},{metadata}").unwrap();
+    }
+    let (dir, s, mut m) = input(csv.as_bytes(), true);
+    m.fields[1].kind = Kind::Integer;
+    m.fields[2].kind = Kind::Boolean;
+    m.fields[3].kind = Kind::Json;
+    m.fields.swap(1, 3);
+    let source = s.with_threads(Some(4));
+    let Review::Invalid(issues) = source.review(&m, &Control::default()).unwrap() else {
+        panic!("unexpected success")
+    };
+    assert_eq!((issues.cells, issues.columns), (7007, 3));
+    assert_eq!(
+        issues
+            .examples
+            .iter()
+            .map(|issue| (issue.row, issue.column, issue.cells))
+            .collect::<Vec<_>>(),
+        [(3000, 1, 5), (9000, 2, 7001), (9999, 3, 1)]
+    );
+    assert!(!issues.to_string().contains("PRIVATE_VALUE"));
+    assert!(source.preview(&m, 3, &Control::default()).is_ok());
+    let dest = dir.path().join("bad.json");
+    assert!(source.export(&m, &dest, None, &Control::default()).is_err());
+    assert!(!dest.exists());
+    for field in &mut m.fields {
+        field.kind = Kind::Text;
+    }
+    let Review::Ready(report) = source.review(&m, &Control::default()).unwrap() else {
+        panic!("unnecessary error")
+    };
+    assert_eq!(report.bytes, render(&source, &m).len() as u64);
+}
+
+#[test]
+fn review_is_bounded_and_keeps_physical_row_and_column_coordinates() {
+    let row = ["bad"; 42].join(",");
+    let (_dir, s, mut m) = input(format!("{row}\n{row}\n").as_bytes(), false);
+    for field in &mut m.fields {
+        field.kind = Kind::Number;
+    }
+    m.fields.reverse();
+    let Review::Invalid(issues) = s
+        .range(1, 1)
+        .unwrap()
+        .review(&m, &Control::default())
+        .unwrap()
+    else {
+        panic!("expected issues")
+    };
+    assert_eq!(issues.columns, 42);
+    assert_eq!(issues.examples.len(), 20);
+    assert_eq!(issues.examples[0].row, 2);
+    assert_eq!(issues.examples[0].column, 0);
+    assert_eq!(issues.examples[19].column, 19);
+}
+
+#[test]
+fn preview_links_point_to_physical_columns_after_omissions_nesting_and_reordering() {
+    let (_dir, s, mut m) = input(
+        "id,name,other,city,value\n007,Ada,,Lima,\"{\"\"x\"\":1}\"\n008,Renée,,Montréal,[]\n"
+            .as_bytes(),
+        true,
+    );
+    m.nest = Some(".".into());
+    m.indent = 2;
+    m.empty = Empty::Omit;
+    m.fields[1].key = "customer.name".into();
+    m.fields[2].key = "omitted.missing".into();
+    m.fields[3].key = "customer.city".into();
+    m.fields[4].kind = Kind::Json;
+    m.fields.swap(0, 4);
+    let sample = s.sample(&m, 3, &Control::default()).unwrap();
+    assert_eq!(sample.text, render(&s, &m));
+    assert_eq!(
+        sample.links.iter().map(|s| s.column).collect::<Vec<_>>(),
+        [4, 1, 3, 0, 4, 1, 3, 0]
+    );
+    assert_eq!(
+        &sample.text[sample.links[0].range.clone()],
+        r#""value": {"x":1}"#
+    );
+    assert_eq!(
+        &sample.text[sample.links[6].range.clone()],
+        r#""city": "Montréal""#
+    );
+    m.shape = Shape::Arrays;
+    m.format = Format::Ndjson;
+    m.indent = 0;
+    m.empty = Empty::Null;
+    let sample = s.sample(&m, 2, &Control::default()).unwrap();
+    assert_eq!(&sample.text[sample.links[6].range.clone()], "\"Renée\"");
+    assert_eq!(&sample.text[sample.links[7].range.clone()], "null");
+}
+
+#[test]
+fn typescript_describes_the_contract_instead_of_guessing_from_sample_rows() {
+    let (_dir, s, mut m) = input(
+        b"User.First Name,User.active,amount,items,metadata\nAda,true,2,a|b,[]\n",
+        true,
+    );
+    m.nest = Some(".".into());
+    m.key_style = KeyStyle::Camel;
+    m.fields[1].kind = Kind::Boolean;
+    m.fields[2].kind = Kind::Number;
+    m.fields[3].kind = Kind::List;
+    m.fields[4].kind = Kind::Json;
+    let ts = m.typescript(s.width()).unwrap();
+    assert!(ts.contains("export type JsonValue"));
+    assert!(ts.contains(
+        r#""user": {
+    "firstName": string | null;
+    "active": boolean | "" | null;
+  };
+  "amount": number | "" | null;
+  "items": string[] | "" | null;
+  "metadata": JsonValue;"#
+    ));
+    assert!(ts.ends_with("export type Output = Row[];\n"));
+    assert!(!ts.contains("Ada"));
+    m.empty = Empty::Omit;
+    m.missing = Missing::Omit;
+    m.fields[4].included = false;
+    m.format = Format::Ndjson;
+    let ts = m.typescript(s.width()).unwrap();
+    assert!(ts.contains("\"user\"?: {\n    \"firstName\"?: string;"));
+    assert!(!ts.contains("JsonValue"));
+    assert!(ts.ends_with("export type JsonLine = Row;\n"));
+    m.format = Format::Json;
+    m.shape = Shape::Map;
+    m.key_column = Some(0);
+    m.key_style = KeyStyle::Original;
+    m.fields[0].key = "enemy\";\n/*\u{2028}".into();
+    let ts = m.typescript(s.width()).unwrap();
+    assert!(ts.contains(r#""enemy\";\n/*\u2028"?: string;"#));
+    assert!(ts.ends_with("export type Output = Record<string, Row>;\n"));
+    m.shape = Shape::Arrays;
+    m.empty = Empty::Null;
+    m.missing = Missing::Null;
+    assert!(
+        m.typescript(s.width())
+            .unwrap()
+            .contains("Row = [\n  string | null,\n  boolean | null,")
+    );
+}

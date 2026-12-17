@@ -6,13 +6,16 @@ mod keys;
 mod lex;
 mod parallel;
 mod profile;
+mod review;
 mod stream;
 mod syntax;
+mod typescript;
 mod writer;
 
 #[doc(hidden)]
 pub use lex::{scan_json_number, scan_json_string};
-pub use stream::{Control, Report, Source, Staged};
+pub use review::{Problem, Problems, Review};
+pub use stream::{Control, Report, Sample, Source, SourceLink, Staged};
 
 use std::collections::HashSet;
 use std::str::FromStr;

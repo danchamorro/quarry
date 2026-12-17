@@ -1,22 +1,24 @@
+use super::review::Collector;
 use super::syntax::{embedded, integer, js_safe_integer, number, quote};
 use super::{
     Empty, Field, Format, KeyStyle, Kind, MAX_INDENT, MAX_PROFILE_BYTES, Mapping, Missing, Shape,
 };
 use crate::MAX_TRANSFORMATION_COLUMNS;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 const MAX_PATH_DEPTH: usize = 32;
 const MAX_PATH_COMPONENTS: usize = 262_144;
 const MAX_SEPARATOR: usize = 128;
 const MAX_RECORD_OUTPUT: usize = 64 * 1024 * 1024;
 
-struct Member {
-    key: String, // quoted once, reused for every record
-    value: Value,
+pub(super) struct Member {
+    pub(super) key: String, // quoted once, reused for every record
+    pub(super) value: Value,
 }
 
 #[derive(Clone, Copy)]
-enum Value {
+pub(super) enum Value {
     Field(usize),
     Object(usize),
 }
@@ -25,7 +27,8 @@ enum Value {
 /// even when input columns for two nested objects are interleaved.
 pub(super) struct Encoder {
     pub(super) mapping: Mapping,
-    members: Vec<Vec<Member>>,
+    pub(super) review: Option<Arc<Collector>>,
+    pub(super) members: Vec<Vec<Member>>,
     pub(super) row_overhead: usize,
 }
 
@@ -187,6 +190,7 @@ impl Encoder {
         let row_overhead =
             key_bytes + units * (16 + 2 * (MAX_PATH_DEPTH + 2) * mapping.indent as usize);
         Ok(Self {
+            review: None,
             mapping,
             members,
             row_overhead,
@@ -236,6 +240,7 @@ impl Encoder {
         row: u64,
         id: Option<&str>,
         get: impl Fn(usize) -> Option<&'a [u8]>,
+        links: &mut impl FnMut(usize, std::ops::Range<usize>),
     ) -> Result<(), String> {
         let start = out.len();
         if self.mapping.format == Format::Json && ordinal != 0 {
@@ -253,13 +258,15 @@ impl Encoder {
                     out.push(',');
                 }
                 self.line(out, 2);
+                let start_value = out.len();
                 self.field(out, field, get(i), row)?;
+                links(field.column, start_value..out.len());
                 check_size(out.len() - start, row)?;
             }
             self.line(out, 1);
             out.push(']');
         } else {
-            self.object(out, 0, 1, row, &get)?;
+            self.object(out, 0, 1, row, &get, links)?;
         }
         if self.mapping.format == Format::Ndjson {
             out.push('\n');
@@ -274,6 +281,7 @@ impl Encoder {
         depth: usize,
         row: u64,
         get: &impl Fn(usize) -> Option<&'a [u8]>,
+        links: &mut impl FnMut(usize, std::ops::Range<usize>),
     ) -> Result<bool, String> {
         let start = out.len();
         out.push('{');
@@ -284,12 +292,18 @@ impl Encoder {
                 out.push(',');
             }
             self.line(out, depth + 1);
+            let start_member = out.len();
             out.push_str(&member.key);
             self.colon(out);
             let keep = match member.value {
-                Value::Object(child) => self.object(out, child, depth + 1, row, get)?,
+                Value::Object(child) => self.object(out, child, depth + 1, row, get, links)?,
                 Value::Field(index) => {
-                    self.field(out, &self.mapping.fields[index], get(index), row)?
+                    let field = &self.mapping.fields[index];
+                    let keep = self.field(out, field, get(index), row)?;
+                    if keep {
+                        links(field.column, start_member..out.len());
+                    }
+                    keep
                 }
             };
             if keep {
@@ -307,6 +321,29 @@ impl Encoder {
     }
 
     fn field(
+        &self,
+        out: &mut String,
+        field: &Field,
+        data: Option<&[u8]>,
+        row: u64,
+    ) -> Result<bool, String> {
+        let mark = out.len();
+        match self.encode_field(out, field, data, row) {
+            Err(error) if self.review.is_some() => {
+                // Only Source::review installs a collector. Its sink discards every
+                // output byte and only reports a size if all values were valid.
+                self.review
+                    .as_ref()
+                    .unwrap()
+                    .record(field.column, row, error);
+                out.truncate(mark);
+                Ok(false)
+            }
+            result => result,
+        }
+    }
+
+    fn encode_field(
         &self,
         out: &mut String,
         field: &Field,

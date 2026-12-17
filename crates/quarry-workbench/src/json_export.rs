@@ -4,9 +4,13 @@
 use crate::{
     Document, DocumentId, DocumentLease, FdBudgetLedger, FdCategory, FdLease, MAX_COPY_BYTES,
 };
-use quarry_core::json_export::{Control, Format, Mapping, Report, Shape, Source, Staged};
+use quarry_core::json_export::{
+    Control, Format, Mapping, Problems, Report, Review, Sample, Shape, Source, Staged,
+};
+use quarry_core::json_export::{Empty, KeyStyle, Kind, Missing};
 use quarry_core::{BoundaryTrust, CaseSensitivity, MAX_TRANSFORMATION_COLUMNS};
 use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -313,7 +317,7 @@ impl Input {
         self.path.with_file_name(name)
     }
 
-    pub fn command(&self, scope: usize, preset: &Path) -> Option<String> {
+    fn scoped_command(&self, scope: usize) -> Option<String> {
         let projection = self.scopes.get(scope)?;
         let mut cmd = self.cli.as_ref()?.clone();
         if self.filtered && projection.scope != Scope::All {
@@ -326,11 +330,111 @@ impl Input {
                 projection.source.row_count()
             ));
         }
-        cmd.push_str(&format!(
-            " --profile {} --output -",
-            shell_arg(preset.to_str()?)
-        ));
         Some(cmd)
+    }
+
+    /// Build only for scopes the CLI can reproduce from disk. Single-quote
+    /// every user string and use stable physical positions for duplicate names.
+    pub fn command(
+        &self,
+        scope: usize,
+        mapping: &Mapping,
+        preset: Option<&Path>,
+    ) -> Result<String, String> {
+        const UNSUPPORTED: &str = "Save the current document first. A command needs an on-disk file and a reproducible view.";
+        let mut cmd = self.scoped_command(scope).ok_or(UNSUPPORTED)?;
+        self.validate_scope(scope, mapping)?;
+        mapping.validate(self.headers.len())?;
+        if let Some(path) = preset {
+            write!(
+                cmd,
+                " --profile {}",
+                shell_arg(
+                    path.to_str()
+                        .ok_or("The preset path must be valid UTF-8.")?
+                )
+            )
+            .unwrap();
+        } else {
+            write!(
+                cmd,
+                " --to {} --shape {}",
+                mapping.format.as_str(),
+                mapping.shape.as_str()
+            )
+            .unwrap();
+            if mapping.indent != 0 {
+                write!(cmd, " --indent {}", mapping.indent).unwrap();
+            }
+            if mapping.shape == Shape::Map {
+                write!(
+                    cmd,
+                    " --key '#{}'",
+                    mapping.key_column.expect("validated map") + 1
+                )
+                .unwrap();
+            }
+            let included = || mapping.fields.iter().filter(|field| field.included);
+            if included().map(|f| f.column).ne(0..self.headers.len()) {
+                let columns = included()
+                    .map(|f| format!("#{}", f.column + 1))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                write!(cmd, " --columns {}", shell_arg(&columns)).unwrap();
+            }
+            if mapping.shape != Shape::Arrays {
+                if mapping.key_style != KeyStyle::Original {
+                    write!(cmd, " --keys {}", mapping.key_style.as_str()).unwrap();
+                }
+                if let Some(sep) = &mapping.nest {
+                    write!(cmd, " --nest {}", shell_arg(sep)).unwrap();
+                }
+            }
+            if mapping.safe_integers {
+                cmd.push_str(" --safe-integers");
+            }
+            if mapping.empty != Empty::String {
+                write!(cmd, " --empty {}", mapping.empty.as_str()).unwrap();
+            }
+            if mapping.missing != Missing::Null {
+                write!(cmd, " --missing {}", mapping.missing.as_str()).unwrap();
+            }
+            for marker in &mapping.null_values {
+                write!(cmd, " --null-value {}", shell_arg(marker)).unwrap();
+            }
+            let auto = included().filter(|f| f.kind == Kind::Auto).count()
+                > included().filter(|f| f.kind == Kind::Text).count();
+            let default = if auto {
+                cmd.push_str(" --auto-types");
+                Kind::Auto
+            } else {
+                Kind::Text
+            };
+            for field in included() {
+                let pair = |s: &str| shell_arg(&format!("#{}={s}", field.column + 1));
+                if mapping.shape != Shape::Arrays
+                    && self.headers[field.column].as_deref().unwrap_or("") != field.key
+                {
+                    write!(cmd, " --rename {}", pair(&field.key)).unwrap();
+                }
+                if field.kind == Kind::List {
+                    write!(cmd, " --split {}", pair(&field.separator)).unwrap();
+                } else if field.kind != default {
+                    write!(cmd, " --type {}", pair(field.kind.as_str())).unwrap();
+                }
+                if cmd.len() > 64 * 1024 {
+                    return Err("This command is long. Save a preset to shorten it.".into());
+                }
+            }
+        }
+        cmd.push_str(" --output -");
+        if cmd.chars().any(char::is_control) {
+            return Err("A command argument contains control characters. Use a preset and simple file paths.".into());
+        }
+        if cmd.len() > 64 * 1024 {
+            return Err("This command is long. Save a preset to shorten it.".into());
+        }
+        Ok(cmd)
     }
 
     pub fn preview(
@@ -339,13 +443,13 @@ impl Input {
         mapping: &Mapping,
         rows: u64,
         control: &Control,
-    ) -> Result<String, String> {
+    ) -> Result<Sample, String> {
         self.validate_scope(scope, mapping)?;
         let _fds = self
             .budget
             .try_reserve(FdCategory::BackgroundJob, 4)
             .map_err(|e| e.to_string())?;
-        self.scopes[scope].source.preview(mapping, rows, control)
+        self.scopes[scope].source.sample(mapping, rows, control)
     }
 }
 
@@ -385,6 +489,7 @@ pub struct Request {
 
 pub enum Done {
     Checked(Report),
+    Invalid(Problems),
     Written(PathBuf, Report),
     Copied(String),
     Loaded(PathBuf, Mapping),
@@ -501,7 +606,10 @@ impl Workflow {
                 let control = &worker_control;
                 let source = &snapshot.scopes[scope].source;
                 let done = match action {
-                    Action::Check => Done::Checked(source.check(&mapping, control)?),
+                    Action::Check => match source.review(&mapping, control)? {
+                        Review::Ready(report) => Done::Checked(report),
+                        Review::Invalid(problems) => Done::Invalid(problems),
+                    },
                     Action::Write(path, bytes) => {
                         return Ok(Output::Staged(Box::new(
                             source.stage(&mapping, &path, bytes, control)?,
@@ -701,12 +809,35 @@ mod tests {
             input
                 .preview(2, &mapping, 5, &Control::default())
                 .unwrap()
+                .text
                 .trim(),
             r#"[{"name":"Unsaved","ID":"009"}]"#
         );
-        assert!(input.command(2, Path::new("test.json")).is_none());
+        assert!(
+            input
+                .command(2, &mapping, Some(Path::new("test.json")))
+                .is_err()
+        );
         drop(input);
         assert!(!doc.join_reserved());
+    }
+
+    #[test]
+    fn command_encodes_current_mapping_and_refuses_terminal_control_characters() {
+        use quarry_core::json_export::Kind;
+        let (_dir, doc) = document();
+        let input = capture(&doc);
+        let mut m = input.default_mapping(0);
+        m.fields.swap(0, 2);
+        m.fields[0].kind = Kind::Boolean;
+        m.fields[1].included = false;
+        m.fields[2].key = "buyer.id's $(echo value)".into();
+        m.nest = Some(".".into());
+        m.null_values = vec!["NULL".into()];
+        let cmd = input.command(0, &m, None).unwrap();
+        assert!(cmd.ends_with(" --to json --shape objects --indent 2 --columns '#3,#1' --nest '.' --null-value 'NULL' --type '#3=boolean' --rename '#1=buyer.id'\\''s $(echo value)' --output -"),"{cmd}");
+        m.fields[2].key = "name\nexit".into();
+        assert!(input.command(0, &m, None).is_err());
     }
 
     #[test]
@@ -731,7 +862,11 @@ mod tests {
         let (dir, doc) = document();
         let input = capture(&doc);
         let command = input
-            .command(0, Path::new("/tmp/my 'preset'.json"))
+            .command(
+                0,
+                &input.default_mapping(0),
+                Some(Path::new("/tmp/my 'preset'.json")),
+            )
             .unwrap();
         assert!(command.contains("it'\\''s orders.csv'"));
         assert!(command.ends_with("--profile '/tmp/my '\\''preset'\\''.json' --output -"));

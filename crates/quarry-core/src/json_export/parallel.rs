@@ -35,10 +35,17 @@ impl Batch {
         let columns = encoder.mapping.fields.len();
         for (index, &row) in self.rows.iter().enumerate() {
             control.check()?;
-            encoder.row(&mut out, self.first + index as u64, row, None, |column| {
-                let (start, end) = self.offsets[index * columns + column];
-                (end != u32::MAX).then(|| &self.data[start as usize..end as usize])
-            })?;
+            encoder.row(
+                &mut out,
+                self.first + index as u64,
+                row,
+                None,
+                |column| {
+                    let (start, end) = self.offsets[index * columns + column];
+                    (end != u32::MAX).then(|| &self.data[start as usize..end as usize])
+                },
+                &mut |_, _| {},
+            )?;
         }
         debug_assert!(out.len() <= self.bound);
         Ok((out, self.rows.len() as u64))
@@ -117,7 +124,8 @@ impl<'a> Queue<'a> {
         if input > BATCH_INPUT || output > BATCH_OUTPUT {
             self.finish(emit)?;
             let mut single = String::new();
-            self.encoder.row(&mut single, ordinal, row, None, get)?;
+            self.encoder
+                .row(&mut single, ordinal, row, None, get, &mut |_, _| {})?;
             return emit(&single, 1);
         }
         if self.batch.input_size() + input > BATCH_INPUT

@@ -1,6 +1,7 @@
 //! One dialog for the first-row preview, field mapping, format controls and
 //! checked export. All file reads and the whole-document checks run off-thread.
 mod controls;
+mod preview;
 mod render;
 
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use quarry_core::json_export::{
-    Control, Empty, Format, KeyStyle, Kind, Mapping, Missing, Report, Shape,
+    Control, Empty, Format, KeyStyle, Kind, Mapping, Missing, Problems, Report, Sample, Shape,
 };
 use quarry_workbench::json_export::{Action as Operation, Done, Input as Snapshot, Request, Scope};
 use quarry_workbench::{format_bytes, group_digits};
@@ -34,6 +35,14 @@ enum Page {
     Values,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Preview,
+    Types,
+    Command,
+    Issues,
+}
+
 struct JsonDialog {
     target: DialogTarget,
     input: Arc<Snapshot>,
@@ -42,12 +51,17 @@ struct JsonDialog {
     // Changing scope and coming back restores edits to that scope.
     previous: Vec<Option<Mapping>>,
     page: Page,
+    pane: Pane,
+    snippet: Option<Result<String, String>>,
+    snippet_generation: u64,
+    isolated: Option<usize>,
+    issues: Option<Problems>,
     field_page: usize,
     field_total: usize,
     editors: Editors,
     fields: Vec<FieldRow>,
     rows: u64,
-    preview: Option<Result<String, String>>,
+    preview: Option<Result<Sample, String>>,
     preview_control: Control,
     checked: Option<Report>,
     notice: Option<Result<String, String>>,
@@ -110,6 +124,11 @@ pub fn open(
             scope,
             mapping,
             page: Page::Output,
+            pane: Pane::Preview,
+            snippet: None,
+            snippet_generation: 0,
+            isolated: None,
+            issues: None,
             field_page: 0,
             field_total: 0,
             editors,
@@ -165,6 +184,7 @@ impl JsonDialog {
     }
 
     fn schedule_preview(&mut self, delay: bool, cx: &mut Context<Self>) {
+        self.update_snippet(delay, cx);
         self.preview_control.cancel();
         self.preview_control = Control::default();
         self.preview = None;
@@ -198,7 +218,7 @@ impl JsonDialog {
                 {
                     s.checked = Some(Report {
                         rows: s.count(),
-                        bytes: sample.len() as u64,
+                        bytes: sample.text.len() as u64,
                     });
                 }
                 s.preview = Some(result);
@@ -209,8 +229,65 @@ impl JsonDialog {
         cx.notify();
     }
 
+    fn select_pane(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        self.pane = pane;
+        self.update_snippet(false, cx);
+        cx.notify();
+    }
+
+    // Keep schema compilation off the UI thread for files with thousands of columns.
+    fn update_snippet(&mut self, delay: bool, cx: &mut Context<Self>) {
+        self.snippet = None;
+        self.snippet_generation = self.snippet_generation.wrapping_add(1);
+        let generation = self.snippet_generation;
+        let pane = self.pane;
+        if !matches!(pane, Pane::Command | Pane::Types) {
+            return;
+        }
+        cx.spawn(async move |weak, cx| {
+            if delay {
+                cx.background_executor()
+                    .timer(Duration::from_millis(110))
+                    .await;
+            }
+            let Ok(Some((input, scope, mapping, preset))) = weak.update(cx, |s, _| {
+                (s.snippet_generation == generation).then(|| {
+                    (
+                        s.input.clone(),
+                        s.scope,
+                        s.mapping.clone(),
+                        s.preset.clone(),
+                    )
+                })
+            }) else {
+                return;
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if pane == Pane::Types {
+                        mapping.typescript(input.headers.len())
+                    } else {
+                        input.command(scope, &mapping, preset.as_deref())
+                    }
+                })
+                .await;
+            let _ = weak.update(cx, |s, cx| {
+                if s.snippet_generation == generation {
+                    s.snippet = Some(result);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.checked = None;
+        self.issues = None;
+        if self.pane == Pane::Issues {
+            self.pane = Pane::Preview;
+        }
         self.notice = None;
         self.preset = None;
         self.schedule_preview(true, cx);
@@ -239,6 +316,9 @@ impl JsonDialog {
             cx,
         );
         self.field_page = 0;
+        self.isolated = None;
+        self.issues = None;
+        self.pane = Pane::Preview;
         self.fields.clear();
         if self.page == Page::Fields {
             self.refresh_fields(window, cx);
@@ -280,7 +360,28 @@ impl JsonDialog {
         if let Some(result) = result {
             self.notice = Some(match result {
                 Err(e) => Err(e),
+                Ok(Done::Invalid(issues)) => {
+                    self.checked = None;
+                    self.select_pane(Pane::Issues, cx);
+                    let message = format!(
+                        "{} invalid {} across {} {}. Edit a field and check again.",
+                        group_digits(issues.cells),
+                        if issues.cells == 1 { "cell" } else { "cells" },
+                        group_digits(issues.columns as u64),
+                        if issues.columns == 1 {
+                            "column"
+                        } else {
+                            "columns"
+                        }
+                    );
+                    self.issues = Some(issues);
+                    Err(message)
+                }
                 Ok(Done::Checked(report)) => {
+                    self.issues = None;
+                    if self.pane == Pane::Issues {
+                        self.pane = Pane::Preview;
+                    }
                     self.checked = Some(report);
                     Ok(format!(
                         "All {} rows validated · {} bytes",
@@ -329,6 +430,7 @@ impl JsonDialog {
                 }
                 Ok(Done::Saved(path)) => {
                     self.preset = Some(path.clone());
+                    self.update_snippet(false, cx);
                     Ok(format!("Saved preset {}", filename(&path)))
                 }
             });

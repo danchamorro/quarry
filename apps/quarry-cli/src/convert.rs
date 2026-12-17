@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 const HELP: &str = r#"Convert a delimited file to UTF-8 JSON
 
-  quarry convert FILE [--to json|ndjson] (--output FILE|- | --check | --preview N)
+  quarry convert FILE [--to json|ndjson] (--output FILE|- | --check | --preview N | --typescript)
   quarry convert FILE --profile PRESET.json --output FILE|-
 
   quarry convert sales.csv --to ndjson --type price=number --output -
@@ -29,6 +29,7 @@ Output
   --output FILE|-           Create a new file atomically or stream to stdout
   --check                   Validate all rows and report exact output bytes without writing
   --preview N               Print a complete sample of 1 to 100 rows, up to 256 KiB
+  --typescript              Print TypeScript types for the mapping without checking rows
   --pretty | --indent N     Indent JSON by 2 or 0 to 8 spaces. JSON Lines is compact
   --shape objects|arrays|map  Default objects with headers, arrays without
   --key COL                 Index a single JSON object by unique, nonempty text IDs
@@ -66,6 +67,7 @@ struct Options {
     output: Option<PathBuf>,
     preview: Option<u64>,
     check: bool,
+    typescript: bool,
     input: OpenOptions,
     encoding: Option<Encoding>,
     compressed: CompressedArgs,
@@ -126,6 +128,7 @@ impl Options {
                 "--output" => options.output = Some(next()?.into()),
                 "--preview" => options.preview = Some(next()?.parse()?),
                 "--check" => options.check = true,
+                "--typescript" => options.typescript = true,
                 "--profile" => options.profile = Some(next()?.into()),
                 "--save-profile" => options.save_profile = Some(next()?.into()),
                 "--header" => options.input.header_mode = parse_header_mode(next()?)?,
@@ -194,12 +197,13 @@ impl Options {
             return Err("convert requires an input file".into());
         }
         if usize::from(options.check)
+            + usize::from(options.typescript)
             + usize::from(options.preview.is_some())
             + usize::from(options.output.is_some())
             != 1
         {
             return Err(
-                "choose exactly one of --output FILE, --output -, --check or --preview N".into(),
+                "choose exactly one of --output FILE, --output -, --check, --typescript or --preview N".into(),
             );
         }
         if matches!(options.preview, Some(0 | 101..)) {
@@ -211,7 +215,7 @@ impl Options {
                     .into(),
             );
         }
-        if options.save_profile.is_some() && options.output.is_some() {
+        if options.save_profile.is_some() && (options.output.is_some() || options.typescript) {
             return Err("use --save-profile with --preview or --check".into());
         }
         if options.ignore_case && options.where_expr.is_none() {
@@ -461,7 +465,12 @@ pub(super) fn run(args: Vec<String>) -> CliResult<()> {
     let (source, headers, _cleanup) = open(&options)?;
     let mapping = options.mapping(&headers)?;
     monitored(source.row_count(), options.progress, |control| {
-        let report = if let Some(rows) = options.preview {
+        let report = if options.typescript {
+            io::stdout()
+                .lock()
+                .write_all(mapping.typescript(headers.len())?.as_bytes())?;
+            None
+        } else if let Some(rows) = options.preview {
             let text = source.preview(&mapping, rows, control)?;
             io::stdout().lock().write_all(text.as_bytes())?;
             None
@@ -477,7 +486,12 @@ pub(super) fn run(args: Vec<String>) -> CliResult<()> {
                 Some(source.export(&mapping, path, None, control)?)
             }
         } else {
-            Some(source.check(&mapping, control)?)
+            match source.review(&mapping, control)? {
+                quarry_core::json_export::Review::Ready(report) => Some(report),
+                quarry_core::json_export::Review::Invalid(problems) => {
+                    return Err(problems.to_string().into());
+                }
+            }
         };
         if let Some(path) = options.save_profile.as_deref() {
             mapping.save_profile(path, &headers)?;

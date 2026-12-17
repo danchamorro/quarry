@@ -889,3 +889,51 @@ fn convert_headerless_tsv_encoding_and_conflicting_rules() {
         assert!(!Path::new(&path).exists());
     }
 }
+
+#[test]
+fn convert_checks_bad_cells_across_columns_and_generates_types_from_the_same_rules() {
+    let f = Fixture::new();
+    let path = text(&f.path("orders.csv"));
+    std::fs::write(
+        &path,
+        "id,active,qty\n007,true,2\n008,SECRET,unknown\n009,false,bad\n",
+    )
+    .unwrap();
+    let base = [
+        "convert",
+        &path,
+        "--header",
+        "first-row",
+        "--type",
+        "active=boolean",
+        "--type",
+        "qty=integer",
+        "--empty",
+        "null",
+        "--rename",
+        "active=user.active",
+        "--nest",
+        ".",
+    ];
+    let review = f.run(&[&base[..], &["--check"]].concat());
+    let errors = failure(&review);
+    assert!(
+        errors.contains("3 invalid cells across 2 columns."),
+        "{errors}"
+    );
+    assert!(errors.contains("Data row 2, column 2"));
+    assert!(errors.contains("Data row 2, column 3"));
+    assert!(!errors.contains("SECRET"));
+    assert!(review.stdout.is_empty());
+    let out = f.run(&[&base[..], &["--typescript"]].concat());
+    assert_eq!(
+        success(&out),
+        concat!(
+            "export type Row = {\n  \"id\": string | null;\n  \"user\": {\n",
+            "    \"active\": boolean | null;\n  };\n  \"qty\": number | null;\n};\n\n",
+            "export type Output = Row[];\n"
+        )
+    );
+    let conflict = f.run(&[&base[..], &["--typescript", "--output", "-"]].concat());
+    assert!(failure(&conflict).contains("exactly one"));
+}
