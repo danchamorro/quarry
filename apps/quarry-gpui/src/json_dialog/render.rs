@@ -44,7 +44,7 @@ fn choice(
 }
 
 pub(super) fn tab(id: &'static str, name: impl Into<SharedString>, active: bool) -> Button {
-    let button = Button::new(id).label(name.into()).small();
+    let button = Button::new(id).label(name.into()).toggled(active).small();
     if active {
         button.primary()
     } else {
@@ -604,17 +604,23 @@ impl JsonDialog {
                             .bg(rgb(p.selection_strong.to_rgb_hex())),
                     ),
             );
+            let progress = format!(
+                "{label} · {} of {} · {}",
+                group_digits(report.rows),
+                row_label(total),
+                format_bytes(report.bytes)
+            );
+            // Make progress queryable without announcing every batch as a status change.
             return status.child(
                 div()
                     .id("json-progress")
-                    .role(Role::Status)
+                    .role(Role::ProgressIndicator)
+                    .aria_label(progress.clone())
+                    .aria_min_numeric_value(0.)
+                    .aria_max_numeric_value(total.max(1) as f64)
+                    .aria_numeric_value(report.rows.min(total) as f64)
                     .text_size(px(12.))
-                    .child(format!(
-                        "{label} · {} of {} · {}",
-                        group_digits(report.rows),
-                        row_label(total),
-                        format_bytes(report.bytes)
-                    )),
+                    .child(progress),
             );
         }
         let sample = self
@@ -658,6 +664,8 @@ impl JsonDialog {
             div()
                 .id("json-status")
                 .role(role)
+                .aria_label(message.clone())
+                .test_support()
                 .flex_1()
                 .min_w_0()
                 .text_size(px(12.))
@@ -806,6 +814,13 @@ impl Render for JsonDialog {
             .child(self.anchor.element())
             .child(
                 row()
+                    .id("json-source")
+                    .role(Role::Group)
+                    .aria_label(format!(
+                        "Export to JSON · {} · {detail_text}",
+                        filename(&self.input.path)
+                    ))
+                    .test_support()
                     .pb_1()
                     .when(compact, |el| {
                         el.child(

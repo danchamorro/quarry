@@ -160,7 +160,15 @@ impl JsonDialog {
                                         })),
                                 ),
                         )
-                        .child(div().text_size(px(12.)).child(issue.message.clone()))
+                        .child(
+                            div()
+                                .id(("json-issue", col))
+                                .role(Role::Label)
+                                .aria_label(format!("{} {count} in this column.", issue.message))
+                                .test_support()
+                                .text_size(px(12.))
+                                .child(issue.message.clone()),
+                        )
                 }))
                 .when(issues.columns > issues.examples.len(), |el| {
                     el.child(detail(
@@ -189,6 +197,8 @@ impl JsonDialog {
                         div()
                             .id("json-preview-error")
                             .role(Role::Alert)
+                            .aria_label(error.clone())
+                            .test_support()
                             .text_sm()
                             .child(error.clone()),
                     ),
@@ -226,7 +236,12 @@ impl JsonDialog {
                                 .border_color(cx.theme().border),
                         )
                 }
-                Some(Err(error)) => column().p_4().child(detail(error.clone(), cx)),
+                Some(Err(error)) => column().p_4().child(
+                    detail(error.clone(), cx)
+                        .id("json-code-error")
+                        .role(Role::Alert)
+                        .aria_label(error.clone()),
+                ),
                 None => column().p_4().child(detail("Updating…", cx)),
             },
             Pane::Issues => self.issues_panel(
@@ -324,23 +339,23 @@ impl JsonDialog {
             .bg(rgb(p.canvas.to_rgb_hex()))
             .child(header)
             .when(missing > 0, |el| {
+                let partial = format!(
+                    "Partial preview  ·  {} {} to match",
+                    group_digits(missing as u64),
+                    if missing == 1 { "field" } else { "fields" }
+                );
                 el.child(
                     row()
                         .px_2()
                         .py_1()
                         .child(
-                            detail(
-                                format!(
-                                    "Partial preview  ·  {} {} to match",
-                                    group_digits(missing as u64),
-                                    if missing == 1 { "field" } else { "fields" }
-                                ),
-                                cx,
-                            )
-                            .flex_1()
-                            .id("json-partial-preview")
-                            .role(Role::Status)
-                            .text_color(cx.theme().warning),
+                            detail(partial.clone(), cx)
+                                .flex_1()
+                                .id("json-partial-preview")
+                                .role(Role::Status)
+                                .aria_label(partial)
+                                .test_support()
+                                .text_color(cx.theme().warning),
                         )
                         .child(
                             Button::new("json-show-unmatched")

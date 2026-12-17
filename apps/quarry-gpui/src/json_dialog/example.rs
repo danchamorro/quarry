@@ -199,6 +199,9 @@ impl JsonDialog {
         let total = review.example.fields.len();
         let assigned = review.assigned();
         let header = row()
+            .id("json-match-count")
+            .role(Role::Label)
+            .aria_label(format!("{assigned} of {total} matched"))
             .min_h(px(42.))
             .border_b_1()
             .border_color(cx.theme().border)

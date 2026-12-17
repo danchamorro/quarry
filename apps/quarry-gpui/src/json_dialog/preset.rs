@@ -27,9 +27,10 @@ impl JsonDialog {
         let column_name = |index: usize| self.input.headers[index].as_deref().unwrap_or("");
         let rows = changes
             .iter()
+            .enumerate()
             .skip(review.page * PAGE_SIZE)
             .take(PAGE_SIZE)
-            .map(|change| {
+            .map(|(index, change)| {
                 let (name, before, after) = match change {
                     HeaderChange::Moved { from, to } => (
                         column_name(*to),
@@ -53,6 +54,10 @@ impl JsonDialog {
                     .map(|c| if c.is_control() { ' ' } else { c })
                     .collect();
                 row()
+                    .id(("json-header-change", index))
+                    .role(Role::Label)
+                    .aria_label(format!("{display}. Preset {before}. This file {after}."))
+                    .test_support()
                     .py_2()
                     .flex_shrink_0()
                     .border_b_1()

@@ -11463,6 +11463,35 @@ fn open_json_fixture(
 }
 
 #[gpui_kit::test]
+fn json_accessibility_names_scope_and_announces_check_result(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shipments.csv");
+    let (win, view, controller) = open_json_fixture(cx, &path, "order,city\n007,Lima\n008,Seoul\n");
+    cx.update_window(win.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let source = w.find("json-source");
+        let name = source.label().expect("name the source and scope");
+        assert!(
+            name.contains("shipments.csv") && name.contains("2 rows") && name.contains("2 fields"),
+            "{name}"
+        );
+        w.click("json-check", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |_, w, cx| {
+        !controller.read(cx).json().busy()
+            && w.try_find("json-status").is_some_and(|s| {
+                s.label()
+                    .is_some_and(|t| t.contains("2 rows validated") && t.contains("bytes"))
+            })
+    });
+    cx.update_window(win.into(), |_, w, _| {
+        assert_eq!(w.find("json-status").role(), Some(gpui_kit::Role::Status))
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn json_review_suggestions_apply_only_accepted_types_and_match_clipboard(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("typed.csv");
@@ -11566,6 +11595,18 @@ fn json_review_issues_outside_preview_and_fix_with_enter(cx: &mut TestAppContext
         w.try_find(("json-fix", 1usize)).is_some()
     });
     cx.update_window(win.into(), |_, w, cx| {
+        let status = w.find("json-status");
+        assert_eq!(status.role(), Some(gpui_kit::Role::Alert));
+        assert!(
+            status
+                .label()
+                .is_some_and(|s| s.contains("1 invalid cell across 1 column"))
+        );
+        assert!(
+            w.find(("json-issue", 1usize))
+                .label()
+                .is_some_and(|s| s.contains("Data row 4, column 2") && !s.contains("N/A"))
+        );
         w.click("json-copy-issues", cx);
         let value = cx.read_from_clipboard().and_then(|i| i.text()).unwrap();
         assert!(
@@ -11635,6 +11676,13 @@ fn json_match_example_reviews_columns_and_preserves_original_mapping_until_apply
             Some(true)
         );
         assert!(w.try_find("json-export").is_none());
+        let partial = w.find("json-partial-preview");
+        assert_eq!(partial.role(), Some(gpui_kit::Role::Status));
+        assert!(
+            partial
+                .label()
+                .is_some_and(|s| s.contains("1 field to match"))
+        );
         w.click("json-show-unmatched", cx);
         w.render_frame(cx);
         assert!(w.find(("json-match-source", 0usize)).visible());
@@ -11801,6 +11849,10 @@ fn json_preset_header_review_requires_a_decision_and_replays_that_decision(
         cx.update_window(win.into(), |_, w, cx| {
             assert!(w.try_find("json-export").is_none());
             assert_eq!(w.find("json-copy-sample").disabled(), Some(true));
+            assert!(snapshots(w).iter().any(|node| {
+                node.label()
+                    .is_some_and(|s| s.contains("secret") && s.contains("Excluded"))
+            }));
             assert_eq!(
                 cx.read_from_clipboard().and_then(|c| c.text()).unwrap(),
                 "old clipboard"

@@ -169,6 +169,12 @@ assert rows == [{"id": f"{n:03}", "city": city} for n, city in enumerate(cities,
 PY
 ```
 
+## Check keyboard navigation and accessibility
+
+Use the keyboard to open the exporter through the command palette. Tab to a format, select it with the keyboard and check the preview. Cancel a file picker and confirm Tab still moves inside the dialog. Escape should close an idle dialog and restore focus to the grid.
+
+Inspect the live macOS accessibility tree and the Linux AT-SPI tree in the test VMs. Confirm the export identifies its source, row and field counts, and any warnings about scope. Verify that field controls include the source name. With the fixtures above, check for the partial match count, the excluded new column during preset review, the invalid row and column details and the successful validation byte count. A role with no readable name is insufficient. Record audible screen reader checks separately and restore any test settings.
+
 ## Check inferred types, shapes and large files
 
 - Open `orders-api.csv`. Choose `camelCase` and **Nest keys by separator**, then **Suggest types…**. Expect five suggestions for quantity, total, paid, tags and metadata. After applying, the nested customer should include `city`. Confirm that `orderId` remains `"00042"`. Export and compare every record, including accents and list order.
