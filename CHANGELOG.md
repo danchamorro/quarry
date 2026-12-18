@@ -9,6 +9,12 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-12-18]
+
+### Fixed
+
+- Quarry now opens normally from the desktop or file manager in Ubuntu virtual machines on Apple silicon. It skips versions of Mesa’s Venus graphics driver that could freeze startup. (#302)
+
 ## [2026-12-17]
 
 ### Added
@@ -21,7 +27,6 @@ GitHub pull requests.
 ### Fixed
 
 - Fast indexing could report completion before the last columns were available. Quarry now applies the full column count before reporting that a file is ready for export. (#301)
-- Quarry now opens normally from the desktop or file manager in Ubuntu virtual machines on Apple silicon. It skips versions of Mesa’s Venus graphics driver that could freeze startup. (#302)
 
 ## [2026-12-08]
 
