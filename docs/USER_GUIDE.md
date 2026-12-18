@@ -8,6 +8,7 @@ This guide covers all user-facing features shipped through **v0.2.0-beta.10** (a
 
 - [Getting started](#getting-started)
   - [1. Install and open Quarry](#1-install-and-open-quarry)
+    - [Linux virtual machines on Apple silicon](#linux-virtual-machines-on-apple-silicon)
   - [2. Open a file](#2-open-a-file)
   - [Character encodings](#character-encodings)
   - [3. Understand the grid](#3-understand-the-grid)
@@ -83,6 +84,10 @@ Follow [Download & Install](../README.md#download--install) to install via the o
 
 - For macOS packaging, updates, and rollback, see the [macOS packaging guide](MACOS_PACKAGING.md).
 - For Linux `.deb` packages, Wayland/Hyprland builds, GNOME titlebar controls, and Omarchy theme sync, see the [Linux & Omarchy guide](LINUX_AND_OMARCHY.md).
+
+#### Linux virtual machines on Apple silicon
+
+Open Quarry from the desktop as usual. Some versions of the Mesa Venus graphics driver can hang before the first window appears. On affected guests, builds after beta.11 automatically skip that driver and can use accelerated OpenGL. This leaves the system graphics settings unchanged. See [Linux graphics and startup](LINUX_AND_OMARCHY.md#graphics-in-apple-silicon-virtual-machines) for details.
 
 ### 2. Open a file
 

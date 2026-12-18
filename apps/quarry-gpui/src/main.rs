@@ -3,6 +3,8 @@ mod command_palette;
 mod find_bar;
 mod grid;
 mod json_dialog;
+#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
+mod linux_venus;
 mod menus;
 mod operations;
 mod panels;
@@ -8866,6 +8868,9 @@ fn apply_keymap_or_fallback(
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    linux_venus::prepare_graphics();
+
     #[cfg(target_os = "macos")]
     let _install_lock = match quarry_core::acquire_macos_install_lock(APP_ID) {
         Ok(lock) => lock,

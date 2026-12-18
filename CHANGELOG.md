@@ -21,6 +21,7 @@ GitHub pull requests.
 ### Fixed
 
 - Fast indexing could report completion before the last columns were available. Quarry now applies the full column count before reporting that a file is ready for export. (#301)
+- Quarry now opens normally from the desktop or file manager in Ubuntu virtual machines on Apple silicon. It skips versions of Mesa’s Venus graphics driver that could freeze startup.
 
 ## [2026-12-08]
 

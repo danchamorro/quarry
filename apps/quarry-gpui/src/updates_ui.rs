@@ -167,7 +167,10 @@ pub fn open_external_url_validated(url: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     {
-        Command::new("xdg-open")
+        let mut command = Command::new("xdg-open");
+        #[cfg(target_arch = "aarch64")]
+        crate::linux_venus::restore_browser_environment(&mut command, |key| std::env::var_os(key));
+        command
             .arg(url)
             .spawn()
             .map_err(|err| format!("Could not open URL in browser: {err}"))?;

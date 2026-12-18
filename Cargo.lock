@@ -5629,6 +5629,7 @@ dependencies = [
  "quarry-core",
  "quarry-workbench",
  "tempfile",
+ "wgpu",
  "zstd-safe",
 ]
 

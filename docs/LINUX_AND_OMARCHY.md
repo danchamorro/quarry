@@ -81,6 +81,14 @@ sudo apt-get install -y ./target/package/linux-*/quarry-editor_*.deb
 
 ---
 
+## Graphics in Apple silicon virtual machines
+
+In ARM64 Linux guests using Apple’s Virtualization framework, the Mesa Venus Vulkan driver can hang while creating the first window. On these guests Quarry skips Apple GPU Venus adapters from Mesa 26.0.x, 26.1.x and 26.2.0–26.2.5. This lets the renderer choose another available driver, including accelerated OpenGL through VirGL. No changes to the desktop launcher or system drivers are needed.
+
+[Mesa 26.2.6](https://docs.mesa3d.org/relnotes/26.2.6.html) includes the upstream fix. Quarry leaves that version and newer drivers available. The automatic workaround was added after Quarry beta.11.
+
+If the window still does not appear, check for graphics overrides in your launcher or shell. Quarry honors nonempty values of `VK_LOADER_DRIVERS_DISABLE`, `VK_LOADER_DRIVERS_SELECT`, `VK_LOADER_DRIVER_ID_FILTER`, `VK_DRIVER_FILES`, `VK_ADD_DRIVER_FILES`, `VK_ICD_FILENAMES`, `MESA_VK_DEVICE_SELECT`, `DRI_PRIME` and `ZED_DEVICE_ID`. Any of these can keep the affected driver active. Try launching `quarry-gpui` from a terminal without those overrides to see startup errors. [Check for a working window](verification/linux-venus-startup.md).
+
 ## Building from Source
 
 Quarry pins its Rust toolchain in [`rust-toolchain.toml`](../rust-toolchain.toml) (currently **Rust `1.100.0`**).
