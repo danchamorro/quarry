@@ -11,6 +11,10 @@ gpui-kit = "=0.10.0"
 quarry-core = { path = "../../crates/quarry-core" }
 quarry-workbench = { path = "../../crates/quarry-workbench" }
 
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
+# Query the same Vulkan adapter metadata GPUI uses before it compiles shaders.
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "vulkan"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 objc2.workspace = true
