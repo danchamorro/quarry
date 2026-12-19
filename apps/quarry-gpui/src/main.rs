@@ -531,8 +531,8 @@ impl QuarryWindow {
                         }
                     }
                     QueryBarEvent::SwitchToFind => {
-                        this.query_bar.update(cx, |bar, cx| bar.close_silent(cx));
-                        if this.snapshot(cx).is_some() && !this.confirming && !this.editing {
+                        if this.can_use_find_bar(cx) {
+                            this.query_bar.update(cx, |bar, cx| bar.close_silent(cx));
                             this.find_bar
                                 .update(cx, |bar, cx| bar.open_find(false, window, cx));
                         }
@@ -1254,6 +1254,10 @@ impl QuarryWindow {
                 }
             }
             if info.live_watch.active {
+                // The window can bring an open Find bar over from another tab.
+                if self.find_bar.read(cx).is_open() {
+                    self.find_bar.update(cx, |bar, cx| bar.close(cx));
+                }
                 let row_key = (info.document_id, info.available_rows);
                 let rows_changed = self.last_live_watch_rows != Some(row_key);
                 let follow_resumed =
@@ -5383,22 +5387,32 @@ impl QuarryWindow {
         }
     }
 
+    fn can_use_find_bar(&self, cx: &App) -> bool {
+        !self.confirming
+            && !self.editing
+            && self
+                .controller
+                .read(cx)
+                .active_document(self.window_id)
+                .is_some_and(|doc| !doc.is_live_watching())
+    }
+
     fn find_action(&mut self, _: &FindText, window: &mut Window, cx: &mut Context<Self>) {
-        if self.snapshot(cx).is_some() && !self.confirming && !self.editing {
+        if self.can_use_find_bar(cx) {
             self.find_bar
                 .update(cx, |bar, cx| bar.open_find(false, window, cx));
         }
     }
 
     fn replace_action(&mut self, _: &ReplaceText, window: &mut Window, cx: &mut Context<Self>) {
-        if self.snapshot(cx).is_some() && !self.confirming && !self.editing {
+        if self.can_use_find_bar(cx) {
             self.find_bar
                 .update(cx, |bar, cx| bar.open_find(true, window, cx));
         }
     }
 
     fn find_next_action(&mut self, _: &FindNext, window: &mut Window, cx: &mut Context<Self>) {
-        if self.snapshot(cx).is_none() || self.confirming || self.editing {
+        if !self.can_use_find_bar(cx) {
             return;
         }
         if !self.find_bar.read(cx).is_open() && !self.find_bar.read(cx).has_query(cx) {
@@ -5415,7 +5429,7 @@ impl QuarryWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.snapshot(cx).is_none() || self.confirming || self.editing {
+        if !self.can_use_find_bar(cx) {
             return;
         }
         if !self.find_bar.read(cx).is_open() && !self.find_bar.read(cx).has_query(cx) {
@@ -7120,7 +7134,7 @@ impl QuarryWindow {
                     .label("Find")
                     .ghost()
                     .small()
-                    .disabled(!loaded)
+                    .disabled(!loaded || live_watch.active)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.find_action(&FindText, window, cx);
                     })),
@@ -8081,10 +8095,6 @@ impl Render for QuarryWindow {
                 },
             )
             .on_action(cx.listener(Self::open_context_menu_action))
-            .on_action(cx.listener(Self::find_action))
-            .on_action(cx.listener(Self::find_next_action))
-            .on_action(cx.listener(Self::find_previous_action))
-            .on_action(cx.listener(Self::replace_action))
             .on_action(cx.listener(Self::open_command_palette_action))
             .on_action(cx.listener(Self::go_to_row_or_column_action))
             .on_action(cx.listener(Self::toggle_vim_motions_action))
@@ -8095,7 +8105,11 @@ impl Render for QuarryWindow {
             // macOS validates native menu items against the active window's
             // actions, even when the in-window menu marks them disabled.
             .when(!info.as_ref().is_some_and(|i| i.live_watch.active), |el| {
-                el.on_action(cx.listener(Self::reload_action))
+                el.on_action(cx.listener(Self::find_action))
+                    .on_action(cx.listener(Self::find_next_action))
+                    .on_action(cx.listener(Self::find_previous_action))
+                    .on_action(cx.listener(Self::replace_action))
+                    .on_action(cx.listener(Self::reload_action))
                     .on_action(cx.listener(Self::save_action))
                     .on_action(cx.listener(Self::save_as_action))
                     .on_action(cx.listener(Self::save_as_utf8_action))

@@ -33,6 +33,7 @@ This guide covers all user-facing features shipped through **v0.2.0-beta.10** (a
   - [Inspect whitespace](#inspect-whitespace)
 - [Searching, filtering, and querying](#searching-filtering-and-querying)
   - [Find and replace text](#find-and-replace-text)
+    - [Find and Replace during Live Watch](#find-and-replace-during-live-watch)
   - [Filter rows](#filter-rows)
   - [Filter expressions (Query Bar & CLI `--where`)](#filter-expressions-query-bar--cli---where)
   - [Bounded regular expressions](#bounded-regular-expressions)
@@ -192,7 +193,7 @@ Whole-file schema operations—header edits, column insert/delete/move/split/com
 Point Quarry at an actively appended CSV or TSV file (such as an ETL export or log stream) and watch new rows appear without losing your scroll position:
 
 - **Start or stop Live Watch:** Click **Watch** in the toolbar (which changes to **Watching**), choose **Data → Live Watch**, run **Toggle Live Watch** from the Command Palette, or press **`Command+Shift+L`** (macOS) / **`Ctrl+Shift+L`** (Linux). Live Watch is opt-in and available on clean, uncompressed whole files once initial indexing finishes (compressed `.gz`/`.zst` files, dirty tabs, and bounded sections cannot enter Live Watch).
-- While watching, the tab is read-only. You can still find and copy data. Quarry disables edits, Undo/Redo, format changes, saving, exporting, reloading, **Split File…** and structural changes such as **Sort**, **Duplicates** and **Clean**. Switch to another tab to work there while the watch continues.
+- While watching, you can select and copy data. Quarry disables [Find and Replace](#find-and-replace-during-live-watch), edits, Undo/Redo, format changes, saving, exporting, reloading, **Split File…** and structural changes such as **Sort**, **Duplicates** and **Clean** on the watched tab.
 - Click **Stop Watch** or press `Command+Shift+L` / `Ctrl+Shift+L` to edit the watched file again. Quarry checks the end of the file and refreshes any enabled sidecar index cache once.
 - **Tail-follow and scroll preservation:** Live Watch starts following the tail automatically. Scroll up at any time to inspect earlier rows—tail-follow pauses automatically while Quarry keeps reading new rows in the background with zero scroll jump. Click **Follow Tail** in the watch banner (or scroll back to the bottom) to resume following live output.
 - **Incremental filters and provisional tail:** Any active filter evaluates only newly appended rows instead of rescanning the file. An unterminated trailing line stays provisional (capped at the 64 MiB record limit) until its newline arrives, safely carrying partial UTF-8 sequences, odd UTF-16 bytes, surrogate pairs, quoted fields, and split `CRLF` endings across writes.
@@ -403,7 +404,11 @@ Find and Replace use literal text, not regular expressions. (For regex filtering
 
 In the current cell, **Replace** changes every non-overlapping occurrence of the matching text and continues the search; it stays unavailable until Find has selected a current match. **Replace All** scans the whole file on a background worker and creates an unsaved working version, changing data cells only and leaving the header and frozen preamble unchanged. Click **Cancel Search** in the Find bar to stop an active search, or click **Cancel** in the progress banner to stop **Replace All**. Click **×** (or press `Escape` while a Find/Replace field has focus) to close the Find bar.
 
-Find actions become available after indexing finishes or while indexing is paused (searching up to the currently indexed prefix), and are disabled while a filter or Live Watch is active. Use the **Filter…** button in the Find bar (or press `/` while the data grid has focus outside text inputs) to switch directly to the inline **Query Bar**, and use the **Find…** button in the Query Bar to switch back to Find.
+Find can search the whole file after indexing finishes or the indexed rows while indexing is paused. Clear any active filter before searching. Click **Filter…** in the Find bar or press `/` in the grid to open the **Query Bar**. Click **Find…** there to return to Find.
+
+#### Find and Replace during Live Watch
+
+Starting Live Watch or switching to a watched tab closes the Find bar. **Find**, **Find Next**, **Find Previous** and **Replace** stay disabled on that tab until you click **Stop Watch**. You can search another tab while the watch continues.
 
 ### Filter rows
 

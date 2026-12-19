@@ -16,7 +16,7 @@ GitHub pull requests.
 - Opening a combined file, joined file or recovery copy now puts the keyboard cursor in the grid, even from the welcome screen. The Command Palette, sorting and tab shortcuts work again after you open a result or jump to a row. (#303)
 - On Linux, you can press Escape as soon as you open a file tool, editor or settings dialog from a menu. Cell and header editors accept typing immediately. (#303)
 - **Inspect File & Recovery** shows whether the scan finished, how many bytes it read and why it stopped. The cause stays visible even when earlier findings fill the report. Selecting a finding brings its source marker into view. (#303)
-- During Live Watch, the toolbar and menus show which editing, saving and export commands are unavailable. You can still use these tools on other tabs. (#303)
+- During Live Watch, Quarry disables Find, Replace, editing, saving and export commands on the watched tab. You can still copy data and use those commands on other tabs. (#303)
 - Quarry now opens normally from the desktop or file manager in Ubuntu virtual machines on Apple silicon. It skips versions of Mesa’s Venus graphics driver that could freeze startup. (#302)
 
 ## [2026-12-17]

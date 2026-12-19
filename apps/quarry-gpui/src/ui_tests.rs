@@ -5301,7 +5301,10 @@ fn live_watch_disables_structural_tools_until_stopped(cx: &mut TestAppContext) {
                 "Redo",
                 "Live Watch",
                 "Copy Selection",
+                "Replace…",
                 "Find…",
+                "Find Next",
+                "Find Previous",
             ] {
                 let (disabled, action) = menus
                     .iter()
@@ -5316,8 +5319,7 @@ fn live_watch_disables_structural_tools_until_stopped(cx: &mut TestAppContext) {
                         _ => None,
                     })
                     .unwrap_or_else(|| panic!("missing menu item {label}"));
-                let available =
-                    !watching || matches!(label, "Live Watch" | "Copy Selection" | "Find…");
+                let available = !watching || matches!(label, "Live Watch" | "Copy Selection");
                 assert_eq!(disabled, !available, "{label} menu flag");
                 assert_eq!(
                     window.is_action_available(action, cx),
@@ -5325,12 +5327,28 @@ fn live_watch_disables_structural_tools_until_stopped(cx: &mut TestAppContext) {
                     "{label} action"
                 );
             }
+            assert_eq!(
+                window.find("toolbar-find").disabled() == Some(true),
+                watching
+            );
+            window.click("toolbar-query", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("query-bar-switch-to-find").disabled() == Some(true),
+                watching
+            );
+            window.click("toolbar-query", cx);
+            window.render_frame(cx);
             let palette = view.read(cx).command_palette.clone();
             view.update(cx, |q, cx| {
                 q.open_command_palette_action(&super::OpenCommandPalette, window, cx)
             });
             palette.update(cx, |p, cx| {
                 for (label, enabled) in [
+                    ("Find and Replace…", !watching),
+                    ("Find…", !watching),
+                    ("Find Next", !watching),
+                    ("Find Previous", !watching),
                     ("Sort Rows…", !watching),
                     ("Split File…", !watching),
                     ("Reload from Disk", !watching),
@@ -5354,11 +5372,23 @@ fn live_watch_disables_structural_tools_until_stopped(cx: &mut TestAppContext) {
                     q.cleanup_columns_action(&super::CleanupColumns, window, cx);
                     q.find_duplicates_action(&super::FindDuplicates, window, cx);
                     assert!(!q.editing);
+                    assert!(!q.find_bar.read(cx).is_open());
+                    q.replace_action(&super::ReplaceText, window, cx);
+                    q.find_action(&super::FindText, window, cx);
+                    q.find_next_action(&super::FindNext, window, cx);
+                    q.find_previous_action(&super::FindPrevious, window, cx);
+                    assert!(!q.find_bar.read(cx).is_open());
                 });
                 assert!(!gpui_kit::component::WindowExt::has_active_dialog(
                     window, cx
                 ));
-            } else if !switch {
+            } else if switch {
+                // Leave Replace open when switching back to the watched tab.
+                view.update(cx, |q, cx| {
+                    q.replace_action(&super::ReplaceText, window, cx);
+                    assert!(q.find_bar.read(cx).is_open());
+                });
+            } else {
                 window.click("toolbar-sort", cx);
                 assert!(gpui_kit::component::WindowExt::has_active_dialog(
                     window, cx
