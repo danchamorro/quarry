@@ -531,8 +531,8 @@ impl QuarryWindow {
                         }
                     }
                     QueryBarEvent::SwitchToFind => {
-                        this.query_bar.update(cx, |bar, cx| bar.close_silent(cx));
-                        if this.snapshot(cx).is_some() && !this.confirming && !this.editing {
+                        if this.can_use_find_bar(cx) {
+                            this.query_bar.update(cx, |bar, cx| bar.close_silent(cx));
                             this.find_bar
                                 .update(cx, |bar, cx| bar.open_find(false, window, cx));
                         }
@@ -917,6 +917,9 @@ impl QuarryWindow {
         };
         MenuCheckState {
             focus_mode: self.focus_mode,
+            live_watch: controller
+                .active_document(self.window_id)
+                .is_some_and(|doc| doc.is_live_watching()),
             semantic_tinting: controller.semantic_tinting_enabled(),
             show_all_whitespace: controller.show_all_whitespace(),
             word_wrap: controller.effective_word_wrap(self.window_id).is_active(),
@@ -1251,6 +1254,10 @@ impl QuarryWindow {
                 }
             }
             if info.live_watch.active {
+                // The window can bring an open Find bar over from another tab.
+                if self.find_bar.read(cx).is_open() {
+                    self.find_bar.update(cx, |bar, cx| bar.close(cx));
+                }
                 let row_key = (info.document_id, info.available_rows);
                 let rows_changed = self.last_live_watch_rows != Some(row_key);
                 let follow_resumed =
@@ -2131,6 +2138,8 @@ impl QuarryWindow {
                 })
         });
         focus_input.update(cx, |input, cx| input.focus(window, cx));
+        #[cfg(target_os = "linux")]
+        operations::retain_dialog_focus(window, cx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2344,6 +2353,8 @@ impl QuarryWindow {
                 })
         });
         focus_input.update(cx, |input, cx| input.focus(window, cx));
+        #[cfg(target_os = "linux")]
+        operations::retain_dialog_focus(window, cx);
     }
 
     fn show_preamble_edit_dialog(
@@ -4076,17 +4087,26 @@ impl QuarryWindow {
         if self.editing || self.confirming {
             return;
         }
-        let table_focus = self
-            .snapshot(cx)
-            .is_some()
-            .then(|| self.table.focus_handle(cx));
-        let root_focus = self.focus_handle.clone();
+        // Closing a workflow can open the first document in this window.
+        // Choose the focus target after the result button has finished.
+        let weak = cx.weak_entity();
         window.defer(cx, move |window, cx| {
-            if let Some(tf) = table_focus {
-                tf.focus(window, cx);
-            } else {
-                root_focus.focus(window, cx);
+            let Some(view) = weak.upgrade() else { return };
+            let view = view.read(cx);
+            if view.editing || view.confirming || view.command_palette.read(cx).is_open() {
+                return;
             }
+            let focus = if view
+                .controller
+                .read(cx)
+                .active_document(view.window_id)
+                .is_some()
+            {
+                view.table.focus_handle(cx)
+            } else {
+                view.focus_handle.clone()
+            };
+            focus.focus(window, cx);
         });
     }
 
@@ -5361,39 +5381,38 @@ impl QuarryWindow {
         move |window, cx| {
             let _ = weak.update(cx, |this, cx| {
                 this.set_editing(false, cx);
-                let table_focus = this
-                    .snapshot(cx)
-                    .is_some()
-                    .then(|| this.table.focus_handle(cx));
-                let root_focus = this.focus_handle.clone();
-                window.defer(cx, move |window, cx| {
-                    if let Some(tf) = table_focus {
-                        tf.focus(window, cx);
-                    } else {
-                        root_focus.focus(window, cx);
-                    }
-                });
+                this.restore_grid_focus(window, cx);
                 cx.notify();
             });
         }
     }
 
+    fn can_use_find_bar(&self, cx: &App) -> bool {
+        !self.confirming
+            && !self.editing
+            && self
+                .controller
+                .read(cx)
+                .active_document(self.window_id)
+                .is_some_and(|doc| !doc.is_live_watching())
+    }
+
     fn find_action(&mut self, _: &FindText, window: &mut Window, cx: &mut Context<Self>) {
-        if self.snapshot(cx).is_some() && !self.confirming && !self.editing {
+        if self.can_use_find_bar(cx) {
             self.find_bar
                 .update(cx, |bar, cx| bar.open_find(false, window, cx));
         }
     }
 
     fn replace_action(&mut self, _: &ReplaceText, window: &mut Window, cx: &mut Context<Self>) {
-        if self.snapshot(cx).is_some() && !self.confirming && !self.editing {
+        if self.can_use_find_bar(cx) {
             self.find_bar
                 .update(cx, |bar, cx| bar.open_find(true, window, cx));
         }
     }
 
     fn find_next_action(&mut self, _: &FindNext, window: &mut Window, cx: &mut Context<Self>) {
-        if self.snapshot(cx).is_none() || self.confirming || self.editing {
+        if !self.can_use_find_bar(cx) {
             return;
         }
         if !self.find_bar.read(cx).is_open() && !self.find_bar.read(cx).has_query(cx) {
@@ -5410,7 +5429,7 @@ impl QuarryWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.snapshot(cx).is_none() || self.confirming || self.editing {
+        if !self.can_use_find_bar(cx) {
             return;
         }
         if !self.find_bar.read(cx).is_open() && !self.find_bar.read(cx).has_query(cx) {
@@ -5439,6 +5458,9 @@ impl QuarryWindow {
     }
 
     fn can_open_schema_dialog(&mut self, info: &DocumentSnapshot, cx: &mut Context<Self>) -> bool {
+        if info.live_watch.active {
+            return false;
+        }
         if info.structural_running {
             self.set_message(
                 AppMessage::warning("Wait for the active file operation to finish."),
@@ -5751,6 +5773,8 @@ impl QuarryWindow {
         );
     }
 
+    // Result buttons dismiss through DialogAnchor first, so the normal close
+    // callback has already released the workflow and restored window commands.
     fn open_output_path_callback(
         &self,
         cx: &mut Context<Self>,
@@ -5758,14 +5782,11 @@ impl QuarryWindow {
         let weak = cx.weak_entity();
         move |path, window, cx| {
             let _ = weak.update(cx, |this, cx| {
-                let was_editing = this.editing;
-                if was_editing {
-                    this.set_editing(false, cx);
-                }
+                debug_assert!(
+                    !this.editing,
+                    "dismiss the workflow before opening its output"
+                );
                 this.open_paths_direct(vec![path], OpenOptions::default(), None, window, cx);
-                if was_editing {
-                    this.set_editing(true, cx);
-                }
             });
         }
     }
@@ -6994,6 +7015,7 @@ impl QuarryWindow {
     ) -> AnyElement {
         let row_input_width =
             row_input_width_px(available_rows, self.row_input.read(cx).text().len_chars());
+        let structural_disabled = !loaded || busy || live_watch.active;
         self.last_row_input_width_px = row_input_width;
         let format = self
             .panels
@@ -7112,7 +7134,7 @@ impl QuarryWindow {
                     .label("Find")
                     .ghost()
                     .small()
-                    .disabled(!loaded)
+                    .disabled(!loaded || live_watch.active)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.find_action(&FindText, window, cx);
                     })),
@@ -7122,7 +7144,7 @@ impl QuarryWindow {
                     .label("Sort")
                     .ghost()
                     .small()
-                    .disabled(!loaded || busy)
+                    .disabled(structural_disabled)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.sort_rows_action(&SortRows, window, cx);
                     })),
@@ -7132,7 +7154,7 @@ impl QuarryWindow {
                     .label("Duplicates")
                     .ghost()
                     .small()
-                    .disabled(!loaded || busy)
+                    .disabled(structural_disabled)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.find_duplicates_action(&FindDuplicates, window, cx);
                     })),
@@ -7142,7 +7164,7 @@ impl QuarryWindow {
                     .label("Clean")
                     .ghost()
                     .small()
-                    .disabled(!loaded || busy)
+                    .disabled(structural_disabled)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.cleanup_columns_action(&CleanupColumns, window, cx);
                     })),
@@ -8058,14 +8080,6 @@ impl Render for QuarryWindow {
             .on_action(cx.listener(Self::move_tab_to_new_window_action))
             .on_action(cx.listener(Self::next_tab_action))
             .on_action(cx.listener(Self::previous_tab_action))
-            .on_action(cx.listener(Self::reload_action))
-            .on_action(cx.listener(Self::save_action))
-            .on_action(cx.listener(Self::save_as_action))
-            .on_action(cx.listener(Self::save_as_utf8_action))
-            .on_action(cx.listener(Self::export_filtered_action))
-            .on_action(cx.listener(Self::discard_action))
-            .on_action(cx.listener(Self::undo_action))
-            .on_action(cx.listener(Self::redo_action))
             .on_action(cx.listener(Self::copy_action))
             .when(
                 self.controller
@@ -8080,13 +8094,7 @@ impl Render for QuarryWindow {
                         .on_action(cx.listener(Self::copy_as_markdown_action))
                 },
             )
-            .on_action(cx.listener(Self::edit_action))
-            .on_action(cx.listener(Self::rename_header_action))
             .on_action(cx.listener(Self::open_context_menu_action))
-            .on_action(cx.listener(Self::find_action))
-            .on_action(cx.listener(Self::find_next_action))
-            .on_action(cx.listener(Self::find_previous_action))
-            .on_action(cx.listener(Self::replace_action))
             .on_action(cx.listener(Self::open_command_palette_action))
             .on_action(cx.listener(Self::go_to_row_or_column_action))
             .on_action(cx.listener(Self::toggle_vim_motions_action))
@@ -8094,16 +8102,34 @@ impl Render for QuarryWindow {
             .on_action(cx.listener(Self::next_bookmark_action))
             .on_action(cx.listener(Self::previous_bookmark_action))
             .on_action(cx.listener(Self::clear_bookmarks_action))
-            .on_action(cx.listener(Self::sort_rows_action))
-            .on_action(cx.listener(Self::find_duplicates_action))
-            .on_action(cx.listener(Self::cleanup_columns_action))
-            .on_action(cx.listener(Self::insert_rows_action))
-            .on_action(cx.listener(Self::insert_columns_action))
-            .on_action(cx.listener(Self::delete_selected_rows_action))
-            .on_action(cx.listener(Self::delete_selected_columns_action))
-            .on_action(cx.listener(Self::move_columns_action))
-            .on_action(cx.listener(Self::split_column_action))
-            .on_action(cx.listener(Self::combine_columns_action))
+            // macOS validates native menu items against the active window's
+            // actions, even when the in-window menu marks them disabled.
+            .when(!info.as_ref().is_some_and(|i| i.live_watch.active), |el| {
+                el.on_action(cx.listener(Self::find_action))
+                    .on_action(cx.listener(Self::find_next_action))
+                    .on_action(cx.listener(Self::find_previous_action))
+                    .on_action(cx.listener(Self::replace_action))
+                    .on_action(cx.listener(Self::reload_action))
+                    .on_action(cx.listener(Self::save_action))
+                    .on_action(cx.listener(Self::save_as_action))
+                    .on_action(cx.listener(Self::save_as_utf8_action))
+                    .on_action(cx.listener(Self::export_filtered_action))
+                    .on_action(cx.listener(Self::discard_action))
+                    .on_action(cx.listener(Self::undo_action))
+                    .on_action(cx.listener(Self::redo_action))
+                    .on_action(cx.listener(Self::edit_action))
+                    .on_action(cx.listener(Self::rename_header_action))
+                    .on_action(cx.listener(Self::sort_rows_action))
+                    .on_action(cx.listener(Self::find_duplicates_action))
+                    .on_action(cx.listener(Self::cleanup_columns_action))
+                    .on_action(cx.listener(Self::insert_rows_action))
+                    .on_action(cx.listener(Self::insert_columns_action))
+                    .on_action(cx.listener(Self::delete_selected_rows_action))
+                    .on_action(cx.listener(Self::delete_selected_columns_action))
+                    .on_action(cx.listener(Self::move_columns_action))
+                    .on_action(cx.listener(Self::split_column_action))
+                    .on_action(cx.listener(Self::combine_columns_action))
+            })
             .on_action(cx.listener(Self::pause_resume_indexing_action))
             .on_action(cx.listener(Self::verify_section_boundary_action))
             .on_action(cx.listener(Self::toggle_live_watch_action))

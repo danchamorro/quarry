@@ -1416,6 +1416,40 @@ fn encode_stored_gzip(data: &[u8]) -> Vec<u8> {
     out
 }
 
+fn finish_workflow_in_grid(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    view: &Entity<QuarryWindow>,
+    button: &'static str,
+    expected_path: &std::path::Path,
+) {
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(button, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!gpui_kit::component::WindowExt::has_active_dialog(
+            window, cx
+        ));
+        let q = view.read(cx);
+        assert_eq!(q.snapshot(cx).unwrap().path, expected_path);
+        assert!(!q.editing, "{button} left the window in edit mode");
+        assert!(
+            q.table.focus_handle(cx).is_focused(window),
+            "{button} left keyboard focus outside the grid"
+        );
+    })
+    .unwrap();
+    cx.simulate_keystrokes(handle.into(), &format!("{PRIMARY_MOD}-k"));
+    cx.run_until_parked();
+    assert!(cx.update(|cx| view.read(cx).command_palette.read(cx).is_open()));
+    cx.simulate_keystrokes(handle.into(), "escape");
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 fn combine_and_four_mode_join_with_open_tab_lease_work_through_gpui_ui(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -1491,11 +1525,9 @@ fn combine_and_four_mode_join_with_open_tab_lease_work_through_gpui_ui(cx: &mut 
         "id,k2,name\n1,a,Alice\n2,b,Bob\n3,c,Cara\n"
     );
 
-    cx.update_window(handle.into(), |_, window, cx| {
-        window.click("combine-close", cx);
-        window.render_frame(cx);
-    })
-    .unwrap();
+    // The Welcome screen has no table to focus until the result opens.
+    assert!(cx.update(|cx| view.read(cx).snapshot(cx).is_none()));
+    finish_workflow_in_grid(cx, handle, &view, "combine-open-result", &combined_out);
 
     // 2. Open part_a in a tab, open Join Files, bind open tab -> verify DocumentLease blocks close.
     cx.update_window(handle.into(), |_, window, cx| {
@@ -1619,7 +1651,11 @@ fn combine_and_four_mode_join_with_open_tab_lease_work_through_gpui_ui(cx: &mut 
     });
     assert!(joined_out.exists());
 
+    finish_workflow_in_grid(cx, handle, &view, "join-open-result", &joined_out);
     cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| q.open_join_dialog_now(window, cx));
+        window.render_frame(cx);
+        assert!(window.find("join-close").visible());
         window.click("join-close", cx);
         window.render_frame(cx);
     })
@@ -1738,6 +1774,225 @@ fn gzip_streaming_lifecycle_preview_decompress_and_save_as_uncompressed(cx: &mut
         std::fs::read_to_string(&uncompressed_copy).unwrap(),
         "id,amount\n1,100\n2,200\n3,300\n"
     );
+}
+
+#[gpui_kit::test]
+fn inspect_jump_releases_the_window(cx: &mut TestAppContext) {
+    check_inspect_exit(cx, false);
+}
+
+#[gpui_kit::test]
+fn inspect_open_recovery_releases_the_window(cx: &mut TestAppContext) {
+    check_inspect_exit(cx, true);
+}
+
+fn check_inspect_exit(cx: &mut TestAppContext, recover: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("short.csv");
+    let output = dir.path().join("recovered.csv");
+    std::fs::write(&path, "name,id\nAlice,1\nbad\nBob,2\n").unwrap();
+    let (controller, handle, view) = setup_window(cx, vec![path.clone()]);
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| s.index_done)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| q.open_inspect_dialog_now(window, cx));
+        window.render_frame(cx);
+        window.click("inspect-run", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        controller.read(cx).inspect().report.is_some()
+    });
+    if recover {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click("inspect-select-all", cx);
+            controller.update(cx, |c, cx| {
+                c.inspect_start_recovery(output.clone(), cx).unwrap();
+            });
+        })
+        .unwrap();
+        wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+            controller.read(cx).inspect().recovery_result.is_some()
+        });
+        finish_workflow_in_grid(cx, handle, &view, "inspect-open-recovered", &output);
+    } else {
+        finish_workflow_in_grid(cx, handle, &view, "inspect-jump", &path);
+    }
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| q.open_inspect_dialog_now(window, cx));
+        window.render_frame(cx);
+        assert!(window.find("inspect-run").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn inspect_does_not_offer_a_jump_to_a_tab_in_another_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("uneven.csv");
+    std::fs::write(&path, "name,id\nAlice,1\nbad\nBob,2\n").unwrap();
+    let (controller, handle, view) = setup_window(cx, vec![path]);
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| s.index_done)
+    });
+    cx.update_window(handle.into(), |_, w, cx| {
+        view.update(cx, |q, cx| q.open_inspect_dialog_now(w, cx));
+        w.render_frame(cx);
+        w.click("inspect-run", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        controller.read(cx).inspect().report.is_some()
+    });
+    cx.update_window(handle.into(), |_, w, cx| {
+        assert!(w.find("inspect-jump").visible());
+        w.click("inspect-close", cx);
+    })
+    .unwrap();
+    let (second, other) = open_test_window(cx, &controller);
+    cx.update_window(second.into(), |_, w, cx| {
+        other.update(cx, |q, cx| q.open_inspect_dialog_now(w, cx));
+        w.render_frame(cx);
+        assert!(w.find("inspect-close").visible());
+        assert!(
+            !snapshots(w)
+                .iter()
+                .any(|e| e.label() == Some("Jump to Row"))
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn inspect_stopped_scan_shows_coverage_and_the_reason(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unclosed.csv");
+    let warnings = 1_001;
+    let last_shown = 999;
+    std::fs::write(
+        &path,
+        format!("a,⟦b⟧\n{}1,\"bad\n2,3\n", "short\n".repeat(warnings)),
+    )
+    .unwrap();
+    let controller = init_test_app(cx);
+    let (handle, view) = open_test_window(cx, &controller);
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| q.open_inspect_dialog_now(window, cx));
+        controller.update(cx, |c, cx| {
+            c.inspect_configure_path(path.clone(), cx);
+            c.inspect_set_options(
+                quarry_workbench::DelimiterMode::Comma,
+                HeaderMode::FirstRow,
+                None,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        window.click("inspect-run", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        controller.read(cx).inspect().report.is_some()
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        let report = controller.read(cx).inspect().report.as_ref().unwrap();
+        assert_eq!(report.status, quarry_core::InspectionStatus::Stopped);
+        assert_eq!(report.total_findings, (warnings + 1) as u64);
+        assert_eq!(report.findings.len(), last_shown + 1);
+        let summary = window.find("inspect-summary");
+        let text = summary.label().unwrap_or_default();
+        assert!(
+            summary.visible() && text.contains("Stopped") && text.contains("bytes"),
+            "{text}"
+        );
+        assert!(text.contains("1,002 findings (1,000 shown)"), "{text}");
+        assert_eq!(controller.read(cx).inspect().focused, last_shown);
+        let list = window.find("inspect-findings-list").bounds();
+        let active = window.find(("inspect-focus", last_shown)).bounds();
+        assert!(
+            list.contains(&active.center()),
+            "selected finding {active:?} is outside the list {list:?}"
+        );
+        let detail = window.find("inspect-finding-detail");
+        assert!(detail.visible());
+        assert!(detail.label().unwrap().contains("closing quote"));
+        assert!(
+            detail.bounds().size.height > px(40.),
+            "multiline finding was clipped"
+        );
+        assert_eq!(window.find("inspect-recover").disabled(), Some(true));
+        assert_eq!(window.find("inspect-select-all").disabled(), Some(true));
+        window.click(("inspect-focus", last_shown - 1), cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        // The marker must be visible, even with literal brackets in the input.
+        // Every line in this fixture is short enough to occupy one display line.
+        let preview = &controller.read(cx).inspect().preview.as_ref().unwrap().text;
+        let marked = preview.lines().position(|s| s.contains("⟦s⟧hort")).unwrap();
+        let viewport = window.find("inspect-source-preview").bounds();
+        let content = window.find("inspect-preview-text").bounds();
+        let height = content.size.height / preview.lines().count() as f32;
+        let y = content.top() + height * marked as f32;
+        assert!(
+            y >= viewport.top() && y + height <= viewport.bottom(),
+            "source marker at {y:?} is outside the preview {viewport:?}"
+        );
+        assert!(
+            window
+                .find("inspect-finding-detail")
+                .label()
+                .unwrap()
+                .contains("Uneven row")
+        );
+        assert!(
+            window
+                .find("inspect-summary")
+                .label()
+                .unwrap()
+                .contains("Stopped")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn inspect_cancelled_scan_keeps_findings_read_only(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("partial.csv");
+    let (handle, view, controller) = json_grid_fixture(cx, &path, "a,b\n1,2\nshort\n3,4\n");
+    cx.update_window(handle.into(), |_, w, cx| {
+        view.update(cx, |q, cx| q.open_inspect_dialog_now(w, cx));
+        w.render_frame(cx);
+        w.click("inspect-run", cx);
+    })
+    .unwrap();
+    wait_for_ui(cx, handle, &controller, &view, |_, _, cx| {
+        controller.read(cx).inspect().report.is_some()
+    });
+    cx.update_window(handle.into(), |_, w, cx| {
+        // Model a cancellation after the uneven record without racing the worker.
+        assert!(w.find(("inspect-omit", 0usize)).visible());
+        controller.update(cx, |c, cx| {
+            let report = c.inspection_report_mut_for_test();
+            report.status = quarry_core::InspectionStatus::Cancelled;
+            report.bytes_scanned = 14;
+            report.records = 3;
+            cx.notify();
+        });
+        w.render_frame(cx);
+        let summary = w.find("inspect-summary");
+        let text = summary.label().unwrap();
+        assert!(
+            text.contains("Cancelled") && text.contains("14 of 18 bytes"),
+            "{text}"
+        );
+        assert!(w.find(("inspect-focus", 0usize)).visible());
+        assert!(w.try_find(("inspect-omit", 0usize)).is_none());
+        assert_eq!(w.find("inspect-select-all").disabled(), Some(true));
+        assert_eq!(w.find("inspect-recover").disabled(), Some(true));
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -4978,6 +5233,170 @@ fn adaptive_word_wrap_resets_frame_budget_on_single_row_and_bounds_wide_csvs(
         wide_used <= quarry_workbench::MAX_WRAP_FRAME_BUDGET_BYTES,
         "wide CSV frame budget must remain <= 128 KiB; got {wide_used}"
     );
+}
+
+#[gpui_kit::test]
+fn live_watch_disables_structural_tools_until_stopped(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("watch.csv");
+    std::fs::write(&path, "id,event\n1,one\n2,two\n").unwrap();
+    let other = dir.path().join("other.csv");
+    std::fs::copy(&path, &other).unwrap();
+    let (controller, handle, view) = setup_window(cx, vec![path, other]);
+    cx.update_window(handle.into(), |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| s.index_done)
+    });
+    let watched = cx.update(|cx| view.read(cx).snapshot(cx).unwrap().document_id);
+    // Start, switch away and back, then stop. Use regular menu synchronization.
+    for (switch, watching) in [(false, true), (true, false), (true, true), (false, false)] {
+        cx.update_window(handle.into(), |_, window, cx| {
+            view.update(cx, |q, cx| {
+                if switch {
+                    q.next_tab_action(&super::NextTab, window, cx);
+                } else {
+                    q.toggle_live_watch_action(&super::ToggleLiveWatch, window, cx);
+                }
+            });
+        })
+        .unwrap();
+        wait_for_ui(cx, handle, &controller, &view, |q, _, cx| {
+            q.snapshot(cx)
+                .is_some_and(|s| s.index_done && s.live_watch.active == watching)
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert_eq!(
+                view.read(cx).snapshot(cx).unwrap().document_id == watched,
+                !switch || watching
+            );
+            for id in ["toolbar-sort", "toolbar-cleanup", "toolbar-duplicates"] {
+                assert_eq!(window.find(id).disabled() == Some(true), watching, "{id}");
+            }
+            // Linux reads the menu flags. macOS validates the window actions.
+            let menus = gpui_kit::base::GlobalState::global(cx).app_menus();
+            for label in [
+                "Sort Rows…",
+                "Find & Remove Duplicates…",
+                "Clean Selected Columns…",
+                "Insert Rows…",
+                "Insert Columns…",
+                "Delete Selected Rows",
+                "Delete Selected Columns",
+                "Move Selected Columns…",
+                "Split Selected Column…",
+                "Combine Selected Columns…",
+                "Split File…",
+                "Save",
+                "Save As…",
+                "Save As UTF-8…",
+                "Export Filtered…",
+                "Export to JSON…",
+                "Reload from Disk",
+                "Discard Changes",
+                "Edit Selected Cell…",
+                "Rename Selected Column Header…",
+                "Undo",
+                "Redo",
+                "Live Watch",
+                "Copy Selection",
+                "Replace…",
+                "Find…",
+                "Find Next",
+                "Find Previous",
+            ] {
+                let (disabled, action) = menus
+                    .iter()
+                    .flat_map(|m| &m.items)
+                    .find_map(|item| match item {
+                        gpui_kit::OwnedMenuItem::Action {
+                            name,
+                            disabled,
+                            action,
+                            ..
+                        } if name == label => Some((*disabled, action.as_ref())),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing menu item {label}"));
+                let available = !watching || matches!(label, "Live Watch" | "Copy Selection");
+                assert_eq!(disabled, !available, "{label} menu flag");
+                assert_eq!(
+                    window.is_action_available(action, cx),
+                    available,
+                    "{label} action"
+                );
+            }
+            assert_eq!(
+                window.find("toolbar-find").disabled() == Some(true),
+                watching
+            );
+            window.click("toolbar-query", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("query-bar-switch-to-find").disabled() == Some(true),
+                watching
+            );
+            window.click("toolbar-query", cx);
+            window.render_frame(cx);
+            let palette = view.read(cx).command_palette.clone();
+            view.update(cx, |q, cx| {
+                q.open_command_palette_action(&super::OpenCommandPalette, window, cx)
+            });
+            palette.update(cx, |p, cx| {
+                for (label, enabled) in [
+                    ("Find and Replace…", !watching),
+                    ("Find…", !watching),
+                    ("Find Next", !watching),
+                    ("Find Previous", !watching),
+                    ("Sort Rows…", !watching),
+                    ("Split File…", !watching),
+                    ("Reload from Disk", !watching),
+                    ("Export to JSON…", !watching),
+                    // Neither ordinary, unmodified CSV needs a Save As copy.
+                    ("Save As…", false),
+                ] {
+                    p.set_query_for_test(label.trim_end_matches('…'), window, cx);
+                    assert!(
+                        p.result_titles_for_test()
+                            .contains(&(label.to_owned(), enabled)),
+                        "{label} in the palette"
+                    );
+                }
+                p.close(cx);
+            });
+            window.render_frame(cx);
+            if watching {
+                view.update(cx, |q, cx| {
+                    q.sort_rows_action(&super::SortRows, window, cx);
+                    q.cleanup_columns_action(&super::CleanupColumns, window, cx);
+                    q.find_duplicates_action(&super::FindDuplicates, window, cx);
+                    assert!(!q.editing);
+                    assert!(!q.find_bar.read(cx).is_open());
+                    q.replace_action(&super::ReplaceText, window, cx);
+                    q.find_action(&super::FindText, window, cx);
+                    q.find_next_action(&super::FindNext, window, cx);
+                    q.find_previous_action(&super::FindPrevious, window, cx);
+                    assert!(!q.find_bar.read(cx).is_open());
+                });
+                assert!(!gpui_kit::component::WindowExt::has_active_dialog(
+                    window, cx
+                ));
+            } else if switch {
+                // Leave Replace open when switching back to the watched tab.
+                view.update(cx, |q, cx| {
+                    q.replace_action(&super::ReplaceText, window, cx);
+                    assert!(q.find_bar.read(cx).is_open());
+                });
+            } else {
+                window.click("toolbar-sort", cx);
+                assert!(gpui_kit::component::WindowExt::has_active_dialog(
+                    window, cx
+                ));
+            }
+        })
+        .unwrap();
+    }
 }
 
 #[gpui_kit::test]
@@ -10175,6 +10594,13 @@ fn combine_v2_folder_align_drift_report_and_accessibility_semantics(cx: &mut Tes
         std::fs::read_to_string(&out_path).unwrap(),
         "a,b,c,_source_file\n2,y,,part2.csv\nx,10,z,part10.csv\n"
     );
+    finish_workflow_in_grid(cx, handle, &view, "combine-open-result", &out_path);
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |q, cx| q.open_combine_dialog_now(window, cx));
+        window.render_frame(cx);
+        assert!(window.find("combine-check").visible());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -11697,9 +12123,85 @@ fn json_missing_selection_keeps_the_window_usable_and_never_widens_scope(cx: &mu
 fn json_file_menu_gives_the_dialog_immediate_keyboard_focus(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (win, _, _) = json_grid_fixture(cx, &dir.path().join("menu.csv"), "id,name\n007,Ada\n");
+    assert_menu_dialog_escape(cx, win, 1, "Export to JSON…", "json-close");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn file_workflow_menu_gives_the_dialog_immediate_keyboard_focus(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, _, _) = json_grid_fixture(cx, &dir.path().join("menu.csv"), "id,name\n007,Ada\n");
+    for (label, button) in [
+        ("Inspect File & Recovery…", "inspect-close"),
+        ("Combine Files…", "combine-close"),
+        ("Join Files…", "join-close"),
+        ("Split File…", "split-close"),
+        ("Temporary Storage…", "storage-close"),
+        ("Open Section…", "section-cancel"),
+    ] {
+        assert_menu_dialog_escape(cx, win, 1, label, button);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn settings_menu_gives_the_dialog_immediate_keyboard_focus(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, _, _) = json_grid_fixture(cx, &dir.path().join("menu.csv"), "id,name\n007,Ada\n");
+    assert_menu_dialog_escape(cx, win, 0, "About Quarry", "about-close");
+    assert_menu_dialog_escape(cx, win, 0, "Update Settings…", "update-settings-close");
+    assert_menu_dialog_escape(cx, win, 4, "Keybindings…", "keybindings-close");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn edit_menu_gives_the_dialog_immediate_keyboard_focus(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, view, _) = json_grid_fixture(cx, &dir.path().join("menu.csv"), "id,name\n007,Ada\n");
+    cx.update_window(win.into(), |_, w, cx| {
+        view.update(cx, |q, cx| q.apply_display_range((0, 0), (0, 0), w, cx));
+    })
+    .unwrap();
+    assert_menu_dialog_escape(cx, win, 2, "Edit Selected Cell…", "cancel-cell-edit");
+    assert_menu_dialog_escape(
+        cx,
+        win,
+        2,
+        "Rename Selected Column Header…",
+        "cancel-header-rename",
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn data_menu_gives_the_dialog_immediate_keyboard_focus(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, _, _) = json_grid_fixture(cx, &dir.path().join("menu.csv"), "id,name\n007,Ada\n");
+    for (label, button) in [
+        ("Sort Rows…", "cancel-sort"),
+        ("Find & Remove Duplicates…", "cancel-duplicates"),
+        ("Clean Selected Columns…", "cancel-cleanup"),
+        ("Insert Rows…", "cancel-insert"),
+        ("Insert Columns…", "cancel-insert"),
+        ("Move Selected Columns…", "cancel-move"),
+        ("Split Selected Column…", "cancel-split"),
+        ("Combine Selected Columns…", "cancel-combine"),
+    ] {
+        assert_menu_dialog_escape(cx, win, 3, label, button);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn assert_menu_dialog_escape(
+    cx: &mut TestAppContext,
+    win: WindowHandle<Root>,
+    menu: usize,
+    label: &str,
+    button: &'static str,
+) {
     cx.update_window(win.into(), |_, w, cx| {
         w.render_frame(cx);
-        w.within("app-menu-bar").within(1usize).click("menu", cx);
+        w.within("app-menu-bar").within(menu).click("menu", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -11707,8 +12209,12 @@ fn json_file_menu_gives_the_dialog_immediate_keyboard_focus(cx: &mut TestAppCont
         w.render_frame(cx);
         let item = snapshots(w)
             .into_iter()
-            .find(|e| e.label() == Some("Export to JSON…"))
-            .unwrap();
+            .find(|e| e.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing menu item {label}"));
+        if !item.visible() {
+            w.scroll("popup-menu", ScrollDelta::Lines(point(0., -18.)), cx);
+            w.render_frame(cx);
+        }
         w.within("popup-menu")
             .click(item.path().last().unwrap().clone(), cx);
     })
@@ -11716,12 +12222,16 @@ fn json_file_menu_gives_the_dialog_immediate_keyboard_focus(cx: &mut TestAppCont
     cx.run_until_parked();
     cx.update_window(win.into(), |_, w, cx| {
         w.render_frame(cx);
-        assert!(w.find("json-close").visible());
+        assert!(w.find(button).visible(), "{label} did not open");
         w.press("escape", cx);
         w.render_frame(cx);
-        assert!(!gpui_kit::component::WindowExt::has_active_dialog(w, cx));
+        assert!(
+            !gpui_kit::component::WindowExt::has_active_dialog(w, cx),
+            "Escape did not close {label}"
+        );
     })
     .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]

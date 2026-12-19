@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{
-    ActiveTheme, Disableable, IndexPath, Sizable, WindowExt,
+    ActiveTheme, Disableable, IndexPath, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     input::{Input, InputState},
@@ -11,7 +11,7 @@ use gpui_kit::{prelude::*, *};
 use quarry_core::SplitFileHeaders;
 use quarry_workbench::split_file::SplitBy;
 
-use crate::operations::{DialogAnchor, DialogTarget};
+use crate::operations::{DialogAnchor, DialogTarget, open_menu_dialog};
 use crate::workbench::DocumentSnapshot;
 
 const HEADER_CHOICES: [(&str, SplitFileHeaders); 3] = [
@@ -93,7 +93,7 @@ pub fn open(
         }
     });
     let closed = std::rc::Rc::new(closed);
-    window.open_dialog(cx, move |dialog, _, _| {
+    open_menu_dialog(window, cx, move |dialog, _, _| {
         let view = body.clone();
         let closed = closed.clone();
         dialog

@@ -379,7 +379,6 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
     }
 
     let files = FileCommands::new(document, ctx.write_slot_available);
-    let filter_active = document.is_some_and(Document::filter_active);
     let insertion =
         |rows| document.is_some_and(|document| document.insertion_disabled_reason(rows).is_none());
     let structural_ready = document.is_some_and(|doc| {
@@ -469,7 +468,7 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
             doc.session.dialect.has_header && !doc.source_changed && !doc.is_live_watching()
         }),
         CommandId::Find | CommandId::FindNext | CommandId::FindPrevious | CommandId::Replace => {
-            open && !filter_active
+            document.is_some_and(|doc| !doc.filter_active() && !doc.is_live_watching())
         }
         CommandId::ToggleBookmark => document.is_some_and(Document::can_toggle_bookmark),
         CommandId::NextBookmark | CommandId::PreviousBookmark | CommandId::ClearBookmarks => {
@@ -529,10 +528,12 @@ pub fn command_disabled_reason(
         };
     };
     Some(match command {
-        CommandId::Find | CommandId::FindNext | CommandId::FindPrevious | CommandId::Replace
-            if doc.filter_active() =>
-        {
-            "Clear the active filter first"
+        CommandId::Find | CommandId::FindNext | CommandId::FindPrevious | CommandId::Replace => {
+            if doc.is_live_watching() {
+                "Stop Live Watch to find or replace text"
+            } else {
+                "Clear the active filter first"
+            }
         }
         CommandId::ExportJson => doc
             .json_export_disabled_reason()

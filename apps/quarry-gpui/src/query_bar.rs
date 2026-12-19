@@ -741,6 +741,7 @@ impl Render for QueryBar {
                             .ghost()
                             .small()
                             .accessibility_label("Switch to Find bar")
+                            .disabled(info.live_watch.active)
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(QueryBarEvent::SwitchToFind);
                             })),

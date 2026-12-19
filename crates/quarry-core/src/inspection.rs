@@ -109,35 +109,46 @@ impl Diagnostic {
             record:None, data_row:None, column:None, physical_line:None, byte_offset:None,
             record_range:None, edited:false, blocking:true }
     }
-    /// Formats known locations and recovery advice for display or clipboard export.
-    pub fn details(&self) -> String {
-        let mut s = format!("{}\n{}\n", self.kind.label(), self.message);
+    /// Describes the location without inventing a position for an unsaved value.
+    pub fn location_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
         if let Some(v) = self.record {
-            s += &format!("Record: {v}\n");
+            lines.push(format!("Record: {v}"));
         }
         if let Some(v) = self.data_row {
-            s += &format!("Data row: {v}\n");
+            lines.push(format!("Data row: {v}"));
         }
         if let Some(v) = self.column {
-            s += &format!("Column: {v}\n");
+            lines.push(format!("Column: {v}"));
         }
         if let Some(v) = self.physical_line {
-            s += &format!("Physical line: {v}\n");
+            lines.push(format!("Physical line: {v}"));
         }
         if let Some(v) = self.byte_offset {
-            s += &format!("Source byte offset (zero-based): {v}\n");
+            lines.push(format!("Source byte offset (zero-based): {v}"));
         }
         if self.edited {
-            s += "Location refers to an unsaved value; there is no original byte position.\n";
+            lines.push(
+                "Location refers to an unsaved value; there is no original byte position.".into(),
+            );
         }
         if self.record.is_none() && self.data_row.is_none() && self.column.is_none() {
-            s += "Record and column: unavailable for this operation.\n";
+            lines.push("Record and column: unavailable for this operation.".into());
         }
         if self.byte_offset.is_none() {
-            s += "Original-file byte position: unavailable.\n";
+            lines.push("Original-file byte position: unavailable.".into());
         }
-        s += &self.advice;
-        s
+        lines
+    }
+    /// Formats known locations and recovery advice for display or clipboard export.
+    pub fn details(&self) -> String {
+        format!(
+            "{}\n{}\n{}\n{}",
+            self.kind.label(),
+            self.message,
+            self.location_lines().join("\n"),
+            self.advice
+        )
     }
 }
 
@@ -221,6 +232,9 @@ pub struct SourcePreview {
     pub start: u64,
     pub end: u64,
     pub text: String,
+    /// Byte range of the highlighted token within the escaped preview text.
+    /// A prefix or unsaved value has no original location to highlight.
+    pub marker: Option<Range<usize>>,
 }
 
 impl SourcePreview {
@@ -239,7 +253,8 @@ impl SourcePreview {
         Ok(Self {
             start: 0,
             end: n as u64,
-            text: escape_bytes(&bytes, encoding, None),
+            text: escape_bytes(&bytes, encoding, None).0,
+            marker: None,
         })
     }
 }
@@ -335,7 +350,9 @@ impl InspectionReport {
                         Encoding::Utf8,
                         None
                     )
+                    .0
                 ),
+                marker: None,
             });
         }
         let offset = d
@@ -353,14 +370,16 @@ impl InspectionReport {
         if !source_matches_stamp(&file, &self.path, &self.stamp)? {
             return Err(QuarryError::SourceChanged);
         }
+        let (text, marker) = escape_bytes(
+            &bytes,
+            self.encoding,
+            Some(offset.saturating_sub(start) as usize),
+        );
         Ok(SourcePreview {
             start,
             end: start + n as u64,
-            text: escape_bytes(
-                &bytes,
-                self.encoding,
-                Some(offset.saturating_sub(start) as usize),
-            ),
+            text,
+            marker,
         })
     }
     /// Counts every finding while retaining only the bounded detail set.
@@ -370,6 +389,16 @@ impl InspectionReport {
         if self.findings.len() < FINDING_LIMIT {
             self.findings.push(diagnostic);
         }
+    }
+
+    fn stop(&mut self, diagnostic: Diagnostic) {
+        // Even a full report must explain why inspection stopped. Keep the
+        // counts for all findings, including the one displaced from the list.
+        if self.findings.len() == FINDING_LIMIT {
+            self.findings.pop();
+        }
+        self.add(diagnostic);
+        self.status = InspectionStatus::Stopped;
     }
 }
 
@@ -485,8 +514,7 @@ fn scan(
     let encoding = match Encoding::detect(file, options.encoding) {
         Ok(e) => e,
         Err(e) => {
-            report.add(error_diagnostic(&e, None, None, 0, 1, None));
-            report.status = InspectionStatus::Stopped;
+            report.stop(error_diagnostic(&e, None, None, 0, 1, None));
             return Ok(report);
         }
     };
@@ -533,7 +561,7 @@ fn scan(
                 valid
             }
             Err(e) => {
-                report.add(error_diagnostic(
+                report.stop(error_diagnostic(
                     &e,
                     Some(report.records + 1),
                     None,
@@ -541,7 +569,6 @@ fn scan(
                     line,
                     None,
                 ));
-                report.status = InspectionStatus::Stopped;
                 break;
             }
         };
@@ -620,7 +647,7 @@ fn scan(
                 None
             };
             let error_line = line + record_lfs;
-            report.add(error_diagnostic(
+            report.stop(error_diagnostic(
                 &e,
                 Some(report.records + 1),
                 column,
@@ -628,7 +655,6 @@ fn scan(
                 error_line,
                 None,
             ));
-            report.status = InspectionStatus::Stopped;
             break;
         }
         if count == 0 {
@@ -1156,8 +1182,13 @@ fn serialize(
     Ok(out)
 }
 /// Escapes invalid or invisible data in bounded previews and marks one source location.
-fn escape_bytes(bytes: &[u8], encoding: Encoding, highlight: Option<usize>) -> String {
+fn escape_bytes(
+    bytes: &[u8],
+    encoding: Encoding,
+    highlight: Option<usize>,
+) -> (String, Option<Range<usize>>) {
     let mut out = String::new();
+    let mut marker = None;
     let mut i = 0;
     while i < bytes.len() {
         let mut token = String::new();
@@ -1201,18 +1232,22 @@ fn escape_bytes(bytes: &[u8], encoding: Encoding, highlight: Option<usize>) -> S
         }
         let marked = highlight.is_some_and(|h| h >= i && h < i + n);
         if marked {
+            let start = out.len();
             out.push('⟦');
-        }
-        out += &token;
-        if marked {
+            out += &token;
             out.push('⟧');
+            marker = Some(start..out.len());
+        } else {
+            out += &token;
         }
         i += n;
     }
     if highlight == Some(bytes.len()) {
+        let start = out.len();
         out.push_str("⟦EOF⟧");
+        marker = Some(start..out.len());
     }
-    out
+    (out, marker)
 }
 
 /// Makes control characters visible without changing the underlying data.
@@ -1622,6 +1657,21 @@ mod tests {
         assert_eq!(r.status, InspectionStatus::Complete);
         assert_eq!(r.bytes_scanned, raw.len() as u64);
     }
+
+    #[test]
+    fn stopped_inspection_retains_the_reason_after_the_detail_limit() {
+        let mut raw = b"a,b\n".to_vec();
+        for _ in 0..FINDING_LIMIT + 1 {
+            raw.extend_from_slice(b"x\n");
+        }
+        raw.extend_from_slice(b"1,\"unclosed\n");
+        let (_dir, r) = inspect(&raw, options(), InspectionEdits::default());
+        assert_eq!(r.status, InspectionStatus::Stopped);
+        assert_eq!(r.total_findings, FINDING_LIMIT as u64 + 2);
+        assert_eq!(r.findings.len(), FINDING_LIMIT);
+        assert!(r.findings.last().unwrap().message.contains("closing quote"));
+        assert!(!r.can_omit(0));
+    }
     #[test]
     /// Verifies that oversized records are bounded and keep later line locations.
     fn oversized_records_are_bounded_and_keep_later_line_locations() {
@@ -1815,6 +1865,18 @@ mod tests {
         assert_eq!(scan.wait().unwrap().status, InspectionStatus::Cancelled);
     }
     #[test]
+    fn preview_marker_tracks_escaped_text_after_literal_brackets() {
+        let bytes = "⟦EOF⟧\t⟦x⟧\né".as_bytes();
+        let (text, range) = escape_bytes(bytes, Encoding::Utf8, Some(bytes.len() - 1));
+        assert_eq!(&text[range.unwrap()], "⟦é⟧");
+        let (text, range) = escape_bytes(bytes, Encoding::Utf8, Some(bytes.len()));
+        let range = range.unwrap();
+        assert_eq!(range.end, text.len());
+        assert_eq!(&text[range], "⟦EOF⟧");
+        assert!(escape_bytes(bytes, Encoding::Utf8, None).1.is_none());
+    }
+
+    #[test]
     /// Verifies that preview is bounded escaped and highlights only once.
     fn preview_is_bounded_escaped_and_highlights_only_once() {
         let (dir, r) = inspect(b"a,b\n1,\xff\n", options(), InspectionEdits::default());
@@ -1822,7 +1884,7 @@ mod tests {
         assert!(preview.end - preview.start <= 8192);
         assert_eq!(preview.text.matches('⟦').count(), 1);
         assert_eq!(preview.text.matches('⟧').count(), 1);
-        assert!(preview.text.contains("\\xFF"));
+        assert_eq!(&preview.text[preview.marker.unwrap()], "⟦\\xFF⟧");
         drop(dir);
     }
 }
