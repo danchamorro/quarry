@@ -5,9 +5,9 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use crate::operations::DialogAnchor;
+use crate::operations::{DialogAnchor, open_menu_dialog};
 use gpui_kit::component::{
-    ActiveTheme, Disableable, IndexPath, Sizable, WindowExt,
+    ActiveTheme, Disableable, IndexPath, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
@@ -760,7 +760,7 @@ pub fn open_section_dialog(
     });
 
     let on_closed = Rc::new(on_closed);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    open_menu_dialog(window, cx, move |dialog, _, cx| {
         let on_closed_cb = on_closed.clone();
         let state_body = state.clone();
         let state_ok = state.clone();

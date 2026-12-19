@@ -15,6 +15,7 @@ This guide covers all user-facing features shipped through **v0.2.0-beta.10** (a
   - [4. Make a safe first edit](#4-make-a-safe-first-edit)
 - [Opening, slicing, and watching files](#opening-slicing-and-watching-files)
   - [Work with tabs and multiple windows](#work-with-tabs-and-multiple-windows)
+    - [Use the keyboard in dialogs and results](#use-the-keyboard-in-dialogs-and-results)
   - [Pause indexing and read the Live Resource HUD](#pause-indexing-and-read-the-live-resource-hud)
   - [Open a section of a huge file](#open-a-section-of-a-huge-file)
   - [Watch a growing file with Live Watch Mode](#watch-a-growing-file-with-live-watch-mode)
@@ -68,6 +69,8 @@ This guide covers all user-facing features shipped through **v0.2.0-beta.10** (a
   - [Save, Save As, and discard](#save-save-as-and-discard)
   - [Temporary storage, index cache, and free space](#temporary-storage-index-cache-and-free-space)
   - [Inspecting file issues and creating recovery copies](#inspecting-file-issues-and-creating-recovery-copies)
+    - [Reading scan results](#reading-scan-results)
+    - [Creating a recovery copy](#creating-a-recovery-copy)
   - [In-app updates (opt-in, zero telemetry)](#in-app-updates-opt-in-zero-telemetry)
   - [Version and feedback](#version-and-feedback)
 - [Use the CLI](#use-the-cli)
@@ -154,6 +157,12 @@ Click a tab’s **×**, choose **File → Close Tab**, or press `Command+W` / `C
 
 Quarry runs in a single process and is verified with **200 open tabs** across multiple windows while keeping at most **two simultaneous file-writing operations** running at once. Clean idle tabs automatically transition to a dormant state so open file descriptors stay strictly below 128 and RAM stays bounded; clicking a dormant tab rehydrates it automatically. **Save As…** and export cannot overwrite a file currently open or being written in another tab.
 
+#### Use the keyboard in dialogs and results
+
+Press `Escape` to dismiss a file tool or settings dialog as soon as it opens from a menu. If you choose **Edit → Edit Selected Cell…** or **Rename Selected Column Header…**, you can type immediately. Press `Escape` to cancel the edit.
+
+When you click **Open Combined File**, **Open Joined File** or **Open Recovery Copy**, you can use the arrow keys in the new grid right away, even if you started on the welcome screen. Press `Enter` to edit the selected cell.
+
 ### Pause indexing and read the Live Resource HUD
 
 When you open a multi-gigabyte file, Quarry shows the first rows immediately and indexes the rest in the background:
@@ -183,7 +192,8 @@ Whole-file schema operations—header edits, column insert/delete/move/split/com
 Point Quarry at an actively appended CSV or TSV file (such as an ETL export or log stream) and watch new rows appear without losing your scroll position:
 
 - **Start or stop Live Watch:** Click **Watch** in the toolbar (which changes to **Watching**), choose **Data → Live Watch**, run **Toggle Live Watch** from the Command Palette, or press **`Command+Shift+L`** (macOS) / **`Ctrl+Shift+L`** (Linux). Live Watch is opt-in and available on clean, uncompressed whole files once initial indexing finishes (compressed `.gz`/`.zst` files, dirty tabs, and bounded sections cannot enter Live Watch).
-- **Read-only while watching:** Editing, Undo/Redo, format changes, Save, Save As, **Split File…**, and structural transforms stay disabled until you click **Stop Watch** (or press `Command+Shift+L` / `Ctrl+Shift+L`). Stopping Live Watch cleanly returns the tab to normal editable mode, reconciles the final EOF state, and refreshes any enabled sidecar index cache once.
+- While watching, the tab is read-only. You can still find and copy data. Quarry disables edits, Undo/Redo, format changes, saving, exporting, reloading, **Split File…** and structural changes such as **Sort**, **Duplicates** and **Clean**. Switch to another tab to work there while the watch continues.
+- Click **Stop Watch** or press `Command+Shift+L` / `Ctrl+Shift+L` to edit the watched file again. Quarry checks the end of the file and refreshes any enabled sidecar index cache once.
 - **Tail-follow and scroll preservation:** Live Watch starts following the tail automatically. Scroll up at any time to inspect earlier rows—tail-follow pauses automatically while Quarry keeps reading new rows in the background with zero scroll jump. Click **Follow Tail** in the watch banner (or scroll back to the bottom) to resume following live output.
 - **Incremental filters and provisional tail:** Any active filter evaluates only newly appended rows instead of rescanning the file. An unterminated trailing line stays provisional (capped at the 64 MiB record limit) until its newline arrives, safely carrying partial UTF-8 sequences, odd UTF-16 bytes, surrogate pairs, quoted fields, and split `CRLF` endings across writes.
 - **Rotation, truncation, and rewrite detection:** Quarry uses native OS notifications (`kqueue` on macOS, `inotify` on Linux) and bounded polling on network volumes, checking the file size, path identity, and committed tail seam (`4 KiB`) on every growth event. Rename rotation drains remaining bytes from the old file handle, stops Live Watch, and offers **Open New File**; truncation or `copytruncate` / seam overwrites stop Live Watch and offer **Reload from Disk**. *(Note: an append-only tail watcher cannot detect a silent in-place overwrite strictly earlier than the 4 KiB tail seam that keeps total file size unchanged; stop Live Watch and reload if you need full-file re-verification.)*
@@ -212,7 +222,7 @@ quarry convert-utf8 sales.csv.zst --output sales.csv --max-decompressed-bytes 20
 
 ### Split a file into parts
 
-Open a document (or a `Verified` section) and choose **File → Split File…** (or run **Split File…** from the Command Palette):
+Open a document or a `Verified` section and choose **File → Split File…**. You can also run **Split File…** from the Command Palette. Press `Escape` to dismiss the dialog before starting a split.
 
 1. **Choose how to split:**
    - **Rows per part** (default: `1000`): enter a positive number of data rows per output file (quoted multiline fields count as one row).
@@ -244,7 +254,7 @@ Use **File → Combine Files…** (also available with no file open on the welco
 4. Optionally check **Add source column** (default `_source_file`, customizable) to append the originating file label to every row. Enabling the source column re-serializes output records (including in Strict mode) so the extra field can be appended safely. Labels default to filenames and automatically switch to `/`-separated relative paths if two inputs share a basename. If the chosen column name collides with an input header, Quarry stops and asks you to rename or disable it.
 5. Choose the delimiter (**Auto** detects each input independently) and encoding, then click **Check Files**. Quarry scans all records in the background and displays the file/column/row/size summary plus the **Folder expansion exclusions** and **Schema drift report** (bounded to 200 per-file items). Click **Cancel Job** to stop early.
 6. Click **Choose Output…**, select a new file name (outside a matching folder-expansion glob), review output size and available space, then click **Combine**.
-7. When complete, click **Open Combined File** to inspect or edit the result.
+7. Click **Open Combined File** to close the dialog and work with the result in a new tab. Your original tabs stay open.
 
 **Folder expansion safety rules:** Folder expansion runs once under the chosen root, examining at most 100,000 entries and selecting at most 10,000 files. Dotfiles (including `.DS_Store`), AppleDouble (`._*`) metadata files, symlinked directories (including symlink loops), non-regular files, and compressed files (`.gz`, `.zst`, or compressed magic bytes, flagged as `excluded: compressed`) are skipped and surfaced in the exclusion report. Symlinked regular files are resolved, duplicate canonical paths or hardlink `(dev, ino)` identities are rejected, and destinations that alias an input or match the active folder glob are rejected.
 
@@ -263,7 +273,7 @@ Use **File → Join Files…** to match records from two different files and bri
 3. Under **Match rows where**, open the searchable **Main** and **Additional** dropdowns and choose a column from each file (type to filter by name or number). Use **+ Add matching condition** to add composite key pairs (all conditions must match, up to 16). Check **Require unique keys** if repeated nonempty keys should stop the join.
 4. In **Output columns**, check the fields to write and use **↑** / **↓** to set their order. Before running full analysis, an **Early preview** displays your selected output column headers and sample values from the first rows only (without provisional match rates).
 5. Click **Preview** to run full analysis and review the grouped **Main** and **Additional** match summaries, exact per-side match rates (`<0.1%` and `>99.9%` are shown instead of rounded `0%` / `100%` unless exact, and `—` / `No input rows` for empty inputs), and the horizontally scrollable sample output table with column headers (joins wider than 64 columns also provide **‹ Prev cols** / **Next cols ›** controls to inspect every selected column). When analysis confirms zero matches, Quarry highlights the result and explains what the selected join mode will write (kept rows with empty opposite columns for **Left** / **Right**, all unmatched rows from both inputs for **Full Outer**, or an empty output for **Inner**). Two Main rows and three Additional rows with the same key produce six matching pairs. Check the acknowledgement box if many-to-many keys expand the output or if the full scan discovers extra columns beyond the initial headers.
-6. Click **Choose Output…**, select a new filename, and click **Create Joined File**. When it finishes, click **Open Joined File** to inspect the result.
+6. Click **Choose Output…**, select a new filename, and click **Create Joined File**. When it finishes, click **Open Joined File** to close the dialog and work with the result in a new tab.
 
 Keys match complete text values. Comparison is case-sensitive by default; check **Ignore ASCII case** to ignore English-letter case in keys. Leading zeros, whitespace, non-ASCII case, and Unicode normalization differences remain significant, and matching never modifies saved values. A missing or zero-length key component never matches another row (including another empty key). In the default mode, `001` and `1` are different keys.
 
@@ -662,6 +672,7 @@ Column operations begin from the numbered ruler above the header names:
 - `Shift+Click` another number to select a visible range.
 - `Command+Click` on macOS, or `Ctrl+Click` on Linux, to add or remove separate columns.
 - Invoke operations from the **Data** menu (**Sort Rows…**, **Find & Remove Duplicates…**, **Clean Selected Columns…**, **Insert Columns…**, **Delete Selected Columns**, **Move Selected Columns…**, **Split Selected Column…**, **Combine Selected Columns…**), the toolbar (**Sort**, **Duplicates**, **Clean**), or the column header right-click menu.
+- To dismiss a row or column dialog without applying changes, press `Escape` as soon as it opens or click **Cancel**.
 
 Selected columns are highlighted in the ruler and down the grid.
 
@@ -893,7 +904,7 @@ If you close a modified tab or window, Quarry prompts with **Keep Editing**, **D
 
 ### Temporary storage, index cache, and free space
 
-Choose **File → Temporary Storage…** (or run **Temporary Storage…** from the Command Palette) to open **Temporary Storage & Index Cache**:
+Choose **File → Temporary Storage…** or run **Temporary Storage…** from the Command Palette. Press `Escape` or click **Done** to close **Temporary Storage & Index Cache**.
 
 - **Temporary folder:** View the current scratch folder, free disk space, and retained working file size. Click **Choose Folder…** to pick a persisted writable directory on a drive with enough free space, or **Reset to Default** to restore the platform default. *(On Linux, when `TMPDIR` is unset and `/tmp` is mounted on RAM-backed `tmpfs` or `ramfs`, Quarry defaults to private disk-backed `$XDG_CACHE_HOME/quarry/tmp` / `~/.cache/quarry/tmp`.)*
 - **Out-of-core memory budgets:** Background Sort and Duplicate scans use an adaptive `300 MB` engine memory budget (scaled down on lower-RAM machines) before spilling to temporary disk; **Join Files…** uses its own `512 MiB` default join budget (with separate run/group spill budgets). These are per-engine work budgets rather than a hard total process-RAM cap.
@@ -911,17 +922,27 @@ In the CLI, `--temp-dir DIRECTORY` sets the scratch folder for `sort-save-as`, `
 
 Choose **File → Inspect File & Recovery…** (or click **Inspect…** from an error banner). Inspect the current document—including unsaved cell and header edits—or click **Choose File…** to examine a saved file (including `.gz` and `.zst` files). Click **Inspect** to start the scan (or **Cancel Job** to stop early).
 
-The report distinguishes record structure, text encoding, uneven row lengths, and resource limits. Uneven rows are supported and informational; valid quoted multiline values and empty fields are not errors. Each finding shows known record, data-row, column, and physical-line information; source byte offsets are zero-based and include an encoding BOM when present. Locations for unsaved values do not invent positions in the original file.
+#### Reading scan results
 
-**Complete** means the configured inspection reached the end. **Stopped** and **Cancelled** are partial: the remaining data was not checked. Inspection stops if quoting or an incomplete encoded code unit makes subsequent record boundaries uncertain. Invalid UTF-16 characters with intact two-byte alignment are reported within their complete records while later records continue to be inspected. At most **1,000** detailed findings and **8 KiB** of source context per preview are retained, while total counts and coverage remain visible. Inspection enforces the 64 MiB record and 65,536-field structural limits.
+Check the status next to the byte count before creating a recovery copy. For `.gz` and `.zst` files, the count and source offsets refer to the decompressed data.
 
-Select a finding and click **Jump to Row** when the inspector can locate it in an open document. Use the delimiter, header, and encoding controls to inspect a saved file with different format settings, then click **Inspect** again.
+- **Complete** means the scan finished. Only complete scans can offer records for omission.
+- **Stopped** means Quarry encountered a problem it could not scan past. It selects the cause first, even if the report already has 1,000 findings. A missing closing quote can stop a scan at the very last byte.
+- **Cancelled** means the scan ended early at your request. Run **Inspect** again to check the whole file.
 
-To create a recovery copy:
+Select a finding to see its location, explanation and advice. When the source location is available, the preview scrolls to the highlighted text between **⟦** and **⟧**. **⟦EOF⟧** marks the end of the file. You can scroll through the surrounding text without changing the selection.
+
+**Jump to Row** closes the dialog and takes you to the affected row when Quarry can locate it in a document in this window. To try different settings on a saved file, choose the delimiter, header and encoding, then click **Inspect** again.
+
+Uneven rows are informational. Valid quoted multiline values and empty fields are allowed. An incomplete encoded code unit can make later boundaries uncertain, while invalid UTF-16 characters with intact two-byte alignment allow inspection to continue. Source byte offsets start at zero and include any encoding BOM. Unsaved values have no original byte position.
+
+The report keeps up to **1,000** detailed findings and **8 KiB** of source context per preview. The totals include all findings. Inspection enforces the 64 MiB record and 65,536-field limits.
+
+#### Creating a recovery copy
 
 1. Check the eligible findings you want to omit (or click **Select All Eligible**). Multiple findings on one record represent a single record removal.
 2. Click **Create Recovery Copy…** and choose a new destination path.
-3. After validation succeeds, click **Open Recovery Copy** to inspect the result.
+3. After validation succeeds, click **Open Recovery Copy** to open the result in a new tab. The original stays unchanged.
 
 The original document and its unsaved changes remain intact. Retained records keep their values, encoding, BOM, and line endings. Headers and records with uncertain boundaries cannot be omitted. A recovery copy is never published if retained data still has a blocking problem, the source changes, validation fails, or you cancel; an existing destination is never overwritten. Quarry never guesses quote repairs, replaces invalid bytes, or normalizes uneven rows automatically.
 

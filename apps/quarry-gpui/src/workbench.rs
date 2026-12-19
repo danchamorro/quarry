@@ -5907,6 +5907,11 @@ impl WorkbenchController {
         &self.inspect
     }
 
+    #[cfg(test)]
+    pub(crate) fn inspection_report_mut_for_test(&mut self) -> &mut quarry_core::InspectionReport {
+        self.inspect.report.as_mut().expect("inspection finished")
+    }
+
     pub fn inspect_configure_for_active(&mut self, window: WindowId, cx: &mut Context<Self>) {
         if let Some(doc_id) = self.scheduler.active_document(window)
             && let Some(doc) = self

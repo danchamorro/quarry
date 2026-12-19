@@ -8,7 +8,7 @@ use gpui_kit::component::{
     ActiveTheme, Disableable, IndexPath, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
-    dialog::{Cancel as DialogCancel, Confirm as DialogConfirm},
+    dialog::{Cancel as DialogCancel, Confirm as DialogConfirm, Dialog},
     input::{Input, InputState},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
@@ -69,6 +69,33 @@ impl DialogAnchor {
 
     pub(crate) fn cancel(&self, window: &mut Window, cx: &mut App) {
         self.dispatch(&DialogCancel, window, cx);
+    }
+}
+
+pub(crate) fn open_menu_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
+) {
+    window.open_dialog(cx, build);
+    #[cfg(target_os = "linux")]
+    retain_dialog_focus(window, cx);
+}
+
+/// On Linux the menu bar can restore grid focus after opening a dialog.
+/// Keep the initial target (the dialog or its editor) after the menu closes.
+#[cfg(target_os = "linux")]
+pub(crate) fn retain_dialog_focus(window: &mut Window, cx: &mut App) {
+    if let Some(dialog) = window.focused(cx) {
+        let dialog = dialog.downgrade();
+        window.defer(cx, move |window, cx| {
+            if let Some(dialog) = dialog.upgrade()
+                && !dialog.contains_focused(window, cx)
+                && window.has_active_dialog(cx)
+            {
+                dialog.focus(window, cx);
+            }
+        });
     }
 }
 
@@ -354,7 +381,7 @@ pub fn open_sort_dialog(
     let on_closed = std::rc::Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
     controller.update(cx, |c, cx| c.set_window_editing(window_id, true, cx));
-    window.open_dialog(cx, move |dialog, _, _cx| {
+    open_menu_dialog(window, cx, move |dialog, _, _cx| {
         let st_view = state.clone();
         let st_ok = state.clone();
         let ctrl_ok = controller.clone();
@@ -721,7 +748,7 @@ pub fn open_duplicates_dialog(
     let on_closed = std::rc::Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
     controller.update(cx, |c, cx| c.set_window_editing(window_id, true, cx));
-    window.open_dialog(cx, move |dialog, _, _cx| {
+    open_menu_dialog(window, cx, move |dialog, _, _cx| {
         let st_view = state.clone();
         let st_ok = state.clone();
         let ctrl_ok = controller.clone();
@@ -933,7 +960,7 @@ pub fn open_cleanup_dialog(
     let on_closed = std::rc::Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
     controller.update(cx, |c, cx| c.set_window_editing(window_id, true, cx));
-    window.open_dialog(cx, move |dialog, _, _cx| {
+    open_menu_dialog(window, cx, move |dialog, _, _cx| {
         let st_view = state.clone();
         let st_ok = state.clone();
         let ctrl_ok = controller.clone();
@@ -1106,7 +1133,7 @@ pub fn open_insert_dialog(
     let on_closed = std::rc::Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
     controller.update(cx, |c, cx| c.set_window_editing(window_id, true, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    open_menu_dialog(window, cx, move |dialog, _, cx| {
         let count_v = count_input.clone();
         let pos_v = pos_input.clone();
         let count_ok = count_input.clone();
@@ -1267,7 +1294,7 @@ pub fn open_move_columns_dialog(
     let on_closed = std::rc::Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
     controller.update(cx, |c, cx| c.set_window_editing(window_id, true, cx));
-    window.open_dialog(cx, move |dialog, _, _cx| {
+    open_menu_dialog(window, cx, move |dialog, _, _cx| {
         let st_view = state.clone();
         let st_ok = state.clone();
         let ctrl_ok = controller.clone();
@@ -1442,7 +1469,7 @@ pub fn open_split_column_dialog(
     let on_closed = std::rc::Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
     controller.update(cx, |c, cx| c.set_window_editing(window_id, true, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    open_menu_dialog(window, cx, move |dialog, _, cx| {
         let col_v = col_select.clone();
         let sep_v = sep_input.clone();
         let col_ok = col_select.clone();
@@ -1582,7 +1609,7 @@ pub fn open_combine_columns_dialog(
     let on_closed = std::rc::Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
     controller.update(cx, |c, cx| c.set_window_editing(window_id, true, cx));
-    window.open_dialog(cx, move |dialog, _, _cx| {
+    open_menu_dialog(window, cx, move |dialog, _, _cx| {
         let st_view = state.clone();
         let st_ok = state.clone();
         let ctrl_ok = controller.clone();

@@ -2221,10 +2221,13 @@ impl InspectWorkflow {
             return;
         }
         self.focused = index;
-        match report.preview(index) {
-            Ok(preview) => self.preview = Some(preview),
-            Err(error) => self.message = Some(error.to_string()),
-        }
+        self.preview = match report.preview(index) {
+            Ok(preview) => Some(preview),
+            Err(error) => {
+                self.message = Some(error.to_string());
+                None
+            }
+        };
     }
 
     pub fn toggle_finding(&mut self, index: usize) {
@@ -2379,13 +2382,14 @@ impl InspectWorkflow {
             changed = true;
             match self.job.take().unwrap().wait() {
                 Ok(report) => {
-                    let preview = if !report.findings.is_empty() {
-                        report.preview(0).ok()
+                    // The last finding explains a stopped scan, even when
+                    // earlier warnings have filled the report.
+                    self.focused = if report.status == InspectionStatus::Stopped {
+                        report.findings.len().saturating_sub(1)
                     } else {
-                        None
+                        0
                     };
-                    self.preview = preview;
-                    self.focused = 0;
+                    self.preview = report.preview(self.focused).ok();
                     self.selected.clear();
                     if report.status == InspectionStatus::Cancelled {
                         self.message = Some("Inspection cancelled.".into());
@@ -2657,6 +2661,30 @@ mod tests {
             2,
             "headerless join must retain record 0 from both inputs"
         );
+    }
+
+    #[test]
+    fn inspect_failed_preview_does_not_show_the_previous_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("changed.csv");
+        std::fs::write(&path, "a,b\n1,2\nshort\nextra,3,4\n").unwrap();
+        let mut wf = InspectWorkflow::new(
+            dir.path().to_path_buf(),
+            true,
+            WorkingCopyCleanup::default(),
+            DecompressionSlots::default(),
+        );
+        wf.configure_for_path(path.clone());
+        wf.delimiter = DelimiterMode::Comma;
+        wf.header_mode = HeaderMode::FirstRow;
+        wf.start_inspect(true);
+        wait_inspect(&mut wf);
+        assert!(wf.preview.is_some());
+        std::fs::remove_file(path).unwrap();
+        wf.focus_finding(1);
+        assert_eq!(wf.focused, 1);
+        assert!(wf.message.is_some());
+        assert!(wf.preview.is_none(), "previous source preview is stale");
     }
 
     #[test]

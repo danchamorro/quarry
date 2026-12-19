@@ -9,16 +9,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
-use crate::operations::DialogAnchor;
+use crate::operations::{DialogAnchor, open_menu_dialog};
 use gpui_kit::component::{
-    ActiveTheme, Disableable, IndexPath, Sizable, WindowExt,
+    ActiveTheme, Disableable, IndexPath, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
 use gpui_kit::{prelude::*, *};
-use quarry_core::{CombineSchemaMode, Encoding, HeaderMatchMode, HeaderMode, JoinMode, JoinSource};
+use quarry_core::{
+    CombineSchemaMode, Diagnostic, Encoding, HeaderMatchMode, HeaderMode, InspectionReport,
+    InspectionStatus, JoinMode, JoinSource,
+};
 use quarry_workbench::{
     ADAPTIVE_MEMORY_BUDGET_BYTES, DelimiterMode, JoinAnalysisPreview, JoinEarlyPreview,
     JoinPreviewCell, JoinSideSource, MAX_CONFIGURABLE_AUTO_DISABLE_MB, ThemeAppearance,
@@ -364,7 +367,7 @@ pub fn open_combine_dialog(
     let on_closed = std::rc::Rc::new(on_closed);
     let dialog_open = Arc::new(AtomicBool::new(true));
     let anchor = DialogAnchor::new(cx);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    open_menu_dialog(window, cx, move |dialog, _, cx| {
         let on_closed = on_closed.clone();
         let dialog_open_body = dialog_open.clone();
         let dialog_open_dest = dialog_open.clone();
@@ -374,6 +377,7 @@ pub fn open_combine_dialog(
         let open_output = open_output_cb.clone();
         let anchor_el = anchor.clone();
         let anchor_close = anchor.clone();
+        let anchor_result = anchor.clone();
         let wf = controller.read(cx).combine();
         let busy = wf.busy();
         let has_files = wf.paths.len() >= 2;
@@ -1346,7 +1350,7 @@ pub fn open_combine_dialog(
                                 .primary()
                                 .small()
                                 .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
+                                    anchor_result.cancel(window, cx);
                                     open_output(out_path.clone(), window, cx);
                                 }),
                         )
@@ -1464,7 +1468,7 @@ impl JoinDialogState {
 
 const JOIN_PREVIEW_COL_PAGE_SIZE: usize = 64;
 
-fn format_join_ui_count(n: u64) -> String {
+fn format_ui_count(n: u64) -> String {
     let digits = n.to_string();
     let len = digits.len();
     if len <= 3 {
@@ -1719,14 +1723,14 @@ fn render_join_analysis_preview(
 
     let mut headline = format!(
         "Output: {} rows (~{}) · {} matched pairs",
-        format_join_ui_count(preview.output_rows),
+        format_ui_count(preview.output_rows),
         format_bytes(preview.output_bytes),
-        format_join_ui_count(preview.matching_pairs),
+        format_ui_count(preview.matching_pairs),
     );
     if preview.many_to_many_groups > 0 {
         headline.push_str(&format!(
             " · {} many-to-many groups",
-            format_join_ui_count(preview.many_to_many_groups)
+            format_ui_count(preview.many_to_many_groups)
         ));
     }
     let sample_caption = if preview.sample_rows.is_empty() {
@@ -1738,7 +1742,7 @@ fn render_join_analysis_preview(
         format!(
             "Sample output (showing {} of {} rows · {} columns)",
             preview.sample_rows.len(),
-            format_join_ui_count(preview.output_rows),
+            format_ui_count(preview.output_rows),
             preview.output_headers.len()
         )
     };
@@ -1825,19 +1829,19 @@ fn render_join_analysis_preview(
                             if side.input_rows > 0 {
                                 extra.push(format!(
                                     "{} unmatched",
-                                    format_join_ui_count(side.unmatched_rows)
+                                    format_ui_count(side.unmatched_rows)
                                 ));
                             }
                             if side.empty_key_rows > 0 {
                                 extra.push(format!(
                                     "{} empty keys",
-                                    format_join_ui_count(side.empty_key_rows)
+                                    format_ui_count(side.empty_key_rows)
                                 ));
                             }
                             if side.duplicate_groups > 0 {
                                 extra.push(format!(
                                     "{} dup groups",
-                                    format_join_ui_count(side.duplicate_groups)
+                                    format_ui_count(side.duplicate_groups)
                                 ));
                             }
                             let extra_line = extra.join(" · ");
@@ -2015,7 +2019,7 @@ pub fn open_join_dialog(
     let dialog_open = Arc::new(AtomicBool::new(true));
     let anchor = DialogAnchor::new(cx);
 
-    window.open_dialog(cx, move |dialog, _, cx| {
+    open_menu_dialog(window, cx, move |dialog, _, cx| {
         let on_closed = on_closed.clone();
         let dialog_open_body = dialog_open.clone();
         let dialog_open_dest = dialog_open.clone();
@@ -2027,6 +2031,7 @@ pub fn open_join_dialog(
         let open_output = open_output_cb.clone();
         let anchor_el = anchor.clone();
         let anchor_close = anchor.clone();
+        let anchor_result = anchor.clone();
 
         let (busy, ready_to_analyze, has_plan, can_write, finished_path) = {
             let wf = controller.read(cx).join();
@@ -2648,7 +2653,7 @@ pub fn open_join_dialog(
                                 .primary()
                                 .small()
                                 .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
+                                    anchor_result.cancel(window, cx);
                                     open_output(out_path.clone(), window, cx);
                                 }),
                         )
@@ -2672,7 +2677,111 @@ struct InspectDialogState {
     delimiter: Entity<ChoiceState>,
     header_mode: Entity<ChoiceState>,
     encoding: Entity<ChoiceState>,
+    last_finding: std::cell::Cell<Option<usize>>,
+    findings_scroll: ScrollHandle,
+    preview_scroll: ScrollHandle,
     _subs: Vec<Subscription>,
+}
+
+fn inspection_summary(report: &InspectionReport) -> String {
+    let status = match report.status {
+        InspectionStatus::Complete => "Complete",
+        InspectionStatus::Stopped => "Stopped",
+        InspectionStatus::Cancelled => "Cancelled",
+    };
+    let mut summary = format!(
+        "{status} · {} of {} bytes scanned · {} record{} · {} finding{}",
+        format_ui_count(report.bytes_scanned),
+        format_ui_count(report.total_bytes),
+        format_ui_count(report.records),
+        if report.records == 1 { "" } else { "s" },
+        format_ui_count(report.total_findings),
+        if report.total_findings == 1 { "" } else { "s" },
+    );
+    if report.total_findings > report.findings.len() as u64 {
+        summary.push_str(&format!(
+            " ({} shown)",
+            format_ui_count(report.findings.len() as u64)
+        ));
+    }
+    summary
+}
+
+/// Use the actual layout, including wrapped lines. File offsets and line
+/// counts do not identify a position in escaped, proportional text.
+fn inspection_preview(
+    preview: &quarry_core::SourcePreview,
+    scroll: &ScrollHandle,
+    reveal: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let mut text = StyledText::new(preview.text.clone());
+    if let Some(range) = preview.marker.clone() {
+        text = text.with_highlights([(
+            range,
+            HighlightStyle {
+                background_color: Some(cx.theme().primary),
+                color: Some(cx.theme().primary_foreground),
+                ..Default::default()
+            },
+        )]);
+    }
+    let layout = text.layout().clone();
+    let marker = preview.marker.as_ref().map(|range| range.start);
+    div()
+        .when(reveal, |el| {
+            el.on_children_prepainted({
+                let scroll = scroll.clone();
+                move |_, window, _| {
+                    let mut offset = point(px(0.), px(0.));
+                    if let Some(pos) = marker.and_then(|start| layout.position_for_index(start)) {
+                        offset.y = (scroll.offset().y + scroll.bounds().center().y - pos.y)
+                            .clamp(-scroll.max_offset().y, px(0.));
+                    }
+                    if offset != scroll.offset() {
+                        scroll.set_offset(offset);
+                        window.request_animation_frame();
+                    }
+                }
+            })
+        })
+        .id("inspect-source-preview")
+        .test_support()
+        .track_scroll(scroll)
+        .flex_shrink_0()
+        .max_h(px(120.))
+        .overflow_y_scroll()
+        .p_2()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+        .text_size(px(11.))
+        .child(div().id("inspect-preview-text").test_support().child(text))
+}
+
+fn inspection_detail(d: &Diagnostic, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id("inspect-finding-detail")
+        .role(Role::Region)
+        .aria_label(d.details())
+        .test_support()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .gap_1()
+        .text_size(px(12.))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(d.message.clone()),
+        )
+        .child(
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child(d.location_lines().join(" · ")),
+        )
+        .child(d.advice.clone())
 }
 
 pub fn open_inspect_dialog(
@@ -2753,6 +2862,9 @@ pub fn open_inspect_dialog(
             delimiter: delimiter.clone(),
             header_mode: header_mode.clone(),
             encoding: encoding.clone(),
+            last_finding: std::cell::Cell::new(None),
+            findings_scroll: ScrollHandle::new(),
+            preview_scroll: ScrollHandle::new(),
             _subs: subs,
         }
     });
@@ -2760,13 +2872,15 @@ pub fn open_inspect_dialog(
     let open_recovered_cb = std::rc::Rc::new(on_open_recovered);
     let on_closed = std::rc::Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    open_menu_dialog(window, cx, move |dialog, _, cx| {
         let on_closed = on_closed.clone();
         let state_body = state.clone();
         let c_footer = controller.clone();
         let open_recovered = open_recovered_cb.clone();
         let anchor_el = anchor.clone();
         let anchor_close = anchor.clone();
+        let anchor_result = anchor.clone();
+        let anchor_jump = anchor.clone();
 
         let (
             busy,
@@ -2793,6 +2907,7 @@ pub fn open_inspect_dialog(
             )
         };
         let c_inspect = c_footer.clone();
+        let state_inspect = state.clone();
         let c_recover = c_footer.clone();
         let c_cancel = c_footer.clone();
 
@@ -2820,23 +2935,34 @@ pub fn open_inspect_dialog(
                             .iter()
                             .enumerate()
                             .map(|(ix, d)| {
-                                (ix, d.details(), r.can_omit(ix), wf.selected.contains(&ix))
+                                let mut label = format!("{} · {}", ix + 1, d.kind.label());
+                                if let Some(record) = d.record {
+                                    label.push_str(&format!(" · Record {record}"));
+                                }
+                                (ix, label, r.can_omit(ix), wf.selected.contains(&ix))
                             })
                             .collect()
                     })
                     .unwrap_or_default();
-                let report_summary = wf.report.as_ref().map(|r| {
-                    format!(
-                        "Scanned {} records · {} finding{} ({} selected for omission)",
-                        r.records,
-                        r.total_findings,
-                        if r.total_findings == 1 { "" } else { "s" },
-                        wf.selected.len()
-                    )
-                });
-                let preview_text = wf.preview.as_ref().map(|p| p.text.clone());
-                let can_jump =
-                    wf.target_doc_id.is_some() && wf.finding_jump_target(wf.focused).is_some();
+                let can_omit_any = findings.iter().any(|row| row.2);
+                let selected_count = wf.selected.len();
+                let report = wf.report.as_ref();
+                let focused = report.and_then(|r| r.findings.get(wf.focused));
+                // Reveal a newly selected finding once. Subsequent repaints
+                // must leave a user's scroll position alone.
+                let selection = focused.map(|_| wf.focused);
+                let reveal = st.last_finding.replace(selection) != selection;
+                if reveal && let Some(report) = report {
+                    if wf.focused + 1 == report.findings.len() {
+                        st.findings_scroll.scroll_to_bottom();
+                    } else {
+                        st.findings_scroll.scroll_to_item(wf.focused);
+                    }
+                }
+                let can_jump = wf
+                    .target_doc_id
+                    .is_some_and(|doc| ctrl.read(cx).scheduler().window_of(doc) == Some(window_id))
+                    && wf.finding_jump_target(wf.focused).is_some();
                 let focused_ix = wf.focused;
                 let progress_text = wf.progress().map(|p| {
                     format!(
@@ -2858,6 +2984,7 @@ pub fn open_inspect_dialog(
                 let c_browse = ctrl.clone();
                 let c_all = ctrl.clone();
                 let c_jump = ctrl.clone();
+                let jump_close = anchor_jump.clone();
                 let delim_ent = st.delimiter.clone();
                 let hdr_ent = st.header_mode.clone();
                 let enc_ent = st.encoding.clone();
@@ -2964,19 +3091,35 @@ pub fn open_inspect_dialog(
                                 .child(text),
                         )
                     })
-                    .when_some(report_summary, |el, summary| {
+                    .when_some(report, |el, report| {
+                        let summary = inspection_summary(report);
+                        el.child(
+                            div()
+                                .id("inspect-summary")
+                                .role(Role::Status)
+                                .aria_label(summary.clone())
+                                .test_support()
+                                .flex_shrink_0()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .when(report.status == InspectionStatus::Stopped, |el| {
+                                    el.text_color(cx.theme().danger)
+                                })
+                                .child(summary),
+                        )
+                    })
+                    .when(!findings.is_empty(), |el| {
                         el.child(
                             div()
                                 .flex()
+                                .flex_shrink_0()
                                 .items_center()
                                 .justify_between()
-                                .child(
-                                    div()
-                                        .id("inspect-summary")
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(summary),
-                                )
+                                .child(div().text_size(px(12.)).child(if can_omit_any {
+                                    format!("{selected_count} selected for omission")
+                                } else {
+                                    "No records eligible for omission".to_owned()
+                                }))
                                 .child(
                                     div()
                                         .flex()
@@ -2987,13 +3130,15 @@ pub fn open_inspect_dialog(
                                                     .label("Jump to Row")
                                                     .ghost()
                                                     .xsmall()
+                                                    .disabled(busy)
                                                     .on_click(move |_, window, cx| {
-                                                        c_jump.update(cx, |c, cx| {
+                                                        if c_jump.update(cx, |c, cx| {
                                                             c.inspect_jump_to_finding(
                                                                 window_id, focused_ix, cx,
-                                                            );
-                                                        });
-                                                        window.close_dialog(cx);
+                                                            )
+                                                        }) {
+                                                            jump_close.cancel(window, cx);
+                                                        }
                                                     }),
                                             )
                                         })
@@ -3002,7 +3147,7 @@ pub fn open_inspect_dialog(
                                                 .label("Select All Eligible")
                                                 .ghost()
                                                 .xsmall()
-                                                .disabled(busy || findings.is_empty())
+                                                .disabled(busy || !can_omit_any)
                                                 .on_click(move |_, _, cx| {
                                                     c_all.update(cx, |c, cx| {
                                                         c.inspect_select_all_eligible(cx);
@@ -3011,26 +3156,28 @@ pub fn open_inspect_dialog(
                                         ),
                                 ),
                         )
-                    })
-                    .when(!findings.is_empty(), |el| {
-                        el.child(
+                        .child(
                             div()
                                 .id("inspect-findings-list")
+                                .track_scroll(&st.findings_scroll)
+                                .test_support()
                                 .flex()
                                 .flex_col()
+                                .flex_shrink_0()
                                 .gap_1()
-                                .max_h(px(150.))
+                                .max_h(px(96.))
                                 .overflow_y_scroll()
                                 .border_1()
                                 .border_color(cx.theme().border)
                                 .rounded(px(4.))
                                 .p_1p5()
                                 .children(findings.into_iter().map(
-                                    |(ix, detail, can_omit, checked)| {
+                                    |(ix, label, can_omit, checked)| {
                                         let c_tog = ctrl.clone();
                                         let c_foc = ctrl.clone();
                                         div()
                                             .flex()
+                                            .flex_shrink_0()
                                             .items_center()
                                             .gap_1()
                                             .when(can_omit, |row| {
@@ -3047,8 +3194,9 @@ pub fn open_inspect_dialog(
                                             })
                                             .child(
                                                 Button::new(("inspect-focus", ix))
-                                                    .label(detail)
+                                                    .label(label)
                                                     .ghost()
+                                                    .when(focused_ix == ix, |b| b.primary())
                                                     .xsmall()
                                                     .on_click(move |_, _, cx| {
                                                         c_foc.update(cx, |c, cx| {
@@ -3060,18 +3208,9 @@ pub fn open_inspect_dialog(
                                 )),
                         )
                     })
-                    .when_some(preview_text, |el, text| {
-                        el.child(
-                            div()
-                                .id("inspect-source-preview")
-                                .p_2()
-                                .rounded(px(4.))
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .bg(cx.theme().secondary)
-                                .text_size(px(11.))
-                                .child(text),
-                        )
+                    .when_some(focused, |el, d| el.child(inspection_detail(d, cx)))
+                    .when_some(wf.preview.as_ref(), |el, preview| {
+                        el.child(inspection_preview(preview, &st.preview_scroll, reveal, cx))
                     })
                     .when_some(recovery_text, |el, text| {
                         el.child(
@@ -3127,6 +3266,8 @@ pub fn open_inspect_dialog(
                             .small()
                             .disabled(busy || !has_path || header_offset_unsupported)
                             .on_click(move |_, _, cx| {
+                                // Even a rescan that completes between frames is a new selection.
+                                state_inspect.read(cx).last_finding.set(None);
                                 c_inspect.update(cx, |c, cx| c.inspect_start(cx));
                             }),
                     )
@@ -3159,7 +3300,7 @@ pub fn open_inspect_dialog(
                                 .primary()
                                 .small()
                                 .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
+                                    anchor_result.cancel(window, cx);
                                     open_recovered(out_path.clone(), window, cx);
                                 }),
                         )
@@ -3195,7 +3336,7 @@ pub fn open_temporary_storage_dialog(
     let on_closed = std::rc::Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
 
-    window.open_dialog(cx, move |dialog, _, cx| {
+    open_menu_dialog(window, cx, move |dialog, _, cx| {
         let on_closed = on_closed.clone();
         let _obs = observer.read(cx);
         let c_body = controller.clone();
@@ -3708,7 +3849,7 @@ pub fn open_about_dialog(
     let on_closed = std::rc::Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
 
-    window.open_dialog(cx, move |dialog, _, cx| {
+    open_menu_dialog(window, cx, move |dialog, _, cx| {
         let on_closed = on_closed.clone();
         let details_copy = details.clone();
         let version_copy = version.clone();
@@ -3814,7 +3955,7 @@ pub fn open_custom_themes_dialog(
     let on_closed = std::rc::Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
 
-    window.open_dialog(cx, move |dialog, _, cx| {
+    open_menu_dialog(window, cx, move |dialog, _, cx| {
         let on_closed = on_closed.clone();
         let ctrl = controller.clone();
         let anchor_el = anchor.clone();
@@ -4196,7 +4337,7 @@ pub fn open_keybindings_dialog(
     let on_closed = std::rc::Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
 
-    window.open_dialog(cx, move |dialog, _, cx| {
+    open_menu_dialog(window, cx, move |dialog, _, cx| {
         let on_keymap_applied = on_keymap_applied.clone();
         let on_closed = on_closed.clone();
         let ctrl = controller.clone();

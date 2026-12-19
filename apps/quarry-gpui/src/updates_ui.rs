@@ -16,7 +16,7 @@ use quarry_workbench::{
     current_unix_timestamp, fetch_and_verify_manifest, validate_release_url,
 };
 
-use crate::operations::DialogAnchor;
+use crate::operations::{DialogAnchor, open_menu_dialog};
 use crate::workbench::WorkbenchController;
 
 #[cfg(target_os = "macos")]
@@ -433,7 +433,7 @@ pub fn open_update_settings_dialog(
     let on_closed = Rc::new(on_closed);
     let anchor = DialogAnchor::new(cx);
 
-    window.open_dialog(cx, move |dialog, _, cx| {
+    open_menu_dialog(window, cx, move |dialog, _, cx| {
         let on_closed = Rc::clone(&on_closed);
         let anchor_el = anchor.clone();
         let anchor_close = anchor.clone();
