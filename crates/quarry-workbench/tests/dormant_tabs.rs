@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+#[cfg(debug_assertions)]
 use quarry_core::compressed_test_pause::{Checkpoint, Pause};
 use quarry_core::{
     CaseSensitivity, ColumnTransformation, DuplicateTarget, Encoding, FilterOperator, FilterQuery,
@@ -2927,11 +2928,13 @@ fn duplicate_preview_and_removal_notices_group_large_counts_and_pluralize() {
     );
 }
 
+#[cfg(debug_assertions)]
 fn bookmarked_rows(scheduler: &WorkbenchScheduler, id: DocumentId) -> Vec<u64> {
     let doc = scheduler.tab(id).unwrap().document.as_ref().unwrap();
     doc.bookmarks.iter().map(|b| b.local_row).collect()
 }
 
+#[cfg(debug_assertions)]
 fn toggle_bookmark(
     scheduler: &mut WorkbenchScheduler,
     id: DocumentId,
@@ -2941,12 +2944,14 @@ fn toggle_bookmark(
     doc.toggle_bookmark_row(row)
 }
 
+#[cfg(debug_assertions)]
 fn reload(scheduler: &mut WorkbenchScheduler, id: DocumentId, options: OpenOptions) {
     scheduler
         .reopen_tab(WindowId::PRIMARY, id, options, None)
         .unwrap();
 }
 
+#[cfg(debug_assertions)]
 /// Opens a gzip file with `rows` data rows, of which the first 100 show at once.
 fn open_gzip_rows(
     dir: &Path,
@@ -2966,6 +2971,7 @@ fn open_gzip_rows(
     (scheduler, id, path)
 }
 
+#[cfg(debug_assertions)]
 fn headerless() -> OpenOptions {
     OpenOptions {
         header_mode: HeaderMode::NoHeader,
@@ -2973,6 +2979,7 @@ fn headerless() -> OpenOptions {
     }
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn reloading_an_unchanged_gzip_file_keeps_its_bookmarks() {
     let (dir, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -3017,6 +3024,7 @@ fn reloading_an_unchanged_gzip_file_keeps_its_bookmarks() {
     assert!(bookmarked_rows(&scheduler, id).is_empty());
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn gzip_bookmarks_do_not_survive_a_changed_file_or_format() {
     let (dir, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -3034,6 +3042,9 @@ fn gzip_bookmarks_do_not_survive_a_changed_file_or_format() {
     assert_eq!(bookmarked_rows(&scheduler, id), [5]);
 
     // Row 0 can be bookmarked without a header, but not once it is the header again.
+    reload(&mut scheduler, id, open_options());
+    finish_active_indexing(&mut scheduler, id);
+    assert!(toggle_bookmark(&mut scheduler, id, 450).unwrap());
     let pause = Pause::new(&path, Checkpoint::BeforeSourceCheck);
     reload(&mut scheduler, id, headerless());
     assert!(toggle_bookmark(&mut scheduler, id, 0).unwrap());
@@ -3050,6 +3061,32 @@ fn gzip_bookmarks_do_not_survive_a_changed_file_or_format() {
     assert!(bookmarked_rows(&scheduler, id).is_empty());
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn a_gzip_bookmark_removed_while_the_file_is_read_stays_removed() {
+    let (dir, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut scheduler, id, path) = open_gzip_rows(dir.path(), scratch.path(), 600);
+    assert!(toggle_bookmark(&mut scheduler, id, 5).unwrap());
+    assert!(toggle_bookmark(&mut scheduler, id, 450).unwrap());
+
+    // Row 450 is unpacked before the pass has finished, so its bookmark shows by then.
+    let pause = Pause::new(&path, Checkpoint::BeforeSourceCheck);
+    reload(&mut scheduler, id, open_options());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while bookmarked_rows(&scheduler, id) != [5, 450] {
+        assert!(Instant::now() < deadline, "row 450 was never shown");
+        assert!(scheduler.poll_all().is_empty());
+        std::thread::yield_now();
+    }
+    let doc = scheduler.tab(id).unwrap().document.as_ref().unwrap();
+    assert!(doc.decompressing());
+    assert!(!toggle_bookmark(&mut scheduler, id, 450).unwrap());
+    drop(pause);
+    finish_active_indexing(&mut scheduler, id);
+    assert_eq!(bookmarked_rows(&scheduler, id), [5]);
+}
+
+#[cfg(debug_assertions)]
 #[test]
 fn waiting_gzip_bookmarks_count_towards_the_limit() {
     let (dir, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

@@ -312,20 +312,36 @@ impl Document {
     }
 
     /// Shows the carried bookmarks of the first rows and keeps the others waiting.
-    pub(crate) fn restore_bookmarks_while_reading(&mut self, mut carried: ReloadBookmarks) {
-        if carried.matches(self) {
-            let waiting = carried.bookmarks.split_off(self.available_rows());
-            self.bookmarks = std::mem::replace(&mut carried.bookmarks, waiting);
-        }
+    pub(crate) fn restore_bookmarks_while_reading(&mut self, carried: ReloadBookmarks) {
         if let Some(compressed) = self.compressed.as_mut() {
             compressed.waiting_bookmarks = Some(carried);
         }
+        self.sort_waiting_bookmarks();
     }
 
-    /// Bookmarks that will return to this layout, so new ones have to leave room for them.
+    /// Shows waiting bookmarks whose rows can be read now, and lets visible ones wait whose
+    /// rows are gone after a cancelled read. Each bookmark is in one of the two places only.
+    fn sort_waiting_bookmarks(&mut self) {
+        let end_row = self.available_rows();
+        let Some(mut waiting) = self
+            .compressed
+            .as_mut()
+            .and_then(|compressed| compressed.waiting_bookmarks.take())
+        else {
+            return;
+        };
+        if waiting.matches(self) {
+            self.bookmarks.merge_missing(&waiting.bookmarks);
+            waiting.bookmarks = self.bookmarks.split_off(end_row);
+        }
+        if let Some(compressed) = self.compressed.as_mut() {
+            compressed.waiting_bookmarks = Some(waiting);
+        }
+    }
+
+    /// Bookmarks that may still return, so new ones have to leave room for them.
     pub(crate) fn waiting_bookmark_count(&self) -> usize {
         self.waiting_bookmarks()
-            .filter(|waiting| waiting.matches(self))
             .map_or(0, |waiting| waiting.bookmarks.len())
     }
 
@@ -536,6 +552,7 @@ impl Document {
         self.progress.bytes_scanned = current.decompressed_bytes_written;
         self.progress.columns_found = current.columns_found;
         self.progress.elapsed = current.elapsed;
+        self.sort_waiting_bookmarks();
         self.apply_indexed_width(current.columns_found);
         self.load_buffer(self.viewport_start)?;
         Ok(true)
@@ -746,6 +763,7 @@ impl Document {
         self.progress.bytes_scanned = 0;
         self.progress.done = true;
         self.progress.cancelled = true;
+        self.sort_waiting_bookmarks();
         self.selection = None;
         self.cursor.clear();
         self.clear_row_selection();
