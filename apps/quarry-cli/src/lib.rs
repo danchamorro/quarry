@@ -315,6 +315,7 @@ fn print_help() {
            --format-profile NAME  Settings saved with quarry format-profile or in the desktop app.\n\
          An option takes priority over the profile. Settings missing from both are detected automatically.\n\
          combine and inspect cannot skip preamble rows, so they reject a header offset above 0.\n\
+         combine has no automatic header mode; use --header first-row or none.\n\
          Parallel engine commands accept --threads N (default: available_parallelism - 1).\n\
          --memory-budget accepts byte counts or size suffixes (for example 512MB, 512MiB, 1GB).\n\
          Indexing commands (open, viewport, search) accept --no-index-cache and --index-cache-dir DIRECTORY.\n\
@@ -1890,6 +1891,7 @@ fn duplicates_command(args: Vec<String>) -> CliResult<()> {
         "Source indexing time: {:.3} s (before duplicates)",
         source_index_started.elapsed().as_secs_f64()
     );
+    check_header_band(&session, &source_index)?;
 
     // Analysis needs a private candidate, which is removed on both success and error.
     let analysis_directory = if destination.is_none() {
@@ -2374,6 +2376,7 @@ fn sort_save_as_command(args: Vec<String>) -> CliResult<()> {
         "Source indexing time: {:.3} s (before sort)",
         source_index_started.elapsed().as_secs_f64()
     );
+    check_header_band(&session, &source_index)?;
     let spec = SortSpec {
         column: column - 1,
         direction,
@@ -2927,14 +2930,24 @@ fn compare_raw_headers(
     Ok(Some(source_end))
 }
 
+/// Fails before any output is written when the file ends inside its preamble or header.
+fn check_header_band(session: &Session, index: &StructuralIndex) -> CliResult<()> {
+    let (rows, needed) = (index.indexed_rows(), session.data_start_row());
+    if rows < needed {
+        return Err(format!(
+            "the file ends after row {rows}, inside its {needed} preamble and header rows"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 fn raw_header_end(session: &Session, index: &StructuralIndex) -> CliResult<Option<u64>> {
     let data_start = session.data_start_row();
     if data_start == 0 {
         return Ok(None);
     }
-    if index.indexed_rows() < data_start {
-        return Err("source ends before its header and preamble rows".into());
-    }
+    check_header_band(session, index)?;
     if index.indexed_rows() == data_start {
         return Ok(Some(session.file_size));
     }
@@ -3104,9 +3117,11 @@ fn transform_save_as_command(args: Vec<String>) -> CliResult<()> {
     {
         let source_column = *source_column;
         let separator = separator.clone();
+        // Preamble rows are copied as they are, so their width does not limit the split.
         let source_width = session
             .first_rows
             .iter()
+            .skip(session.header_offset_rows())
             .map(|row| row.fields.len())
             .max()
             .unwrap_or_default()
@@ -4922,11 +4937,13 @@ fn open_input_for_filter(
         compressed.max_decompressed_bytes,
         compressed.require_checksum,
     )?;
+    // Report a bad expression before decompressing, unless a long preamble hides the header.
     let query = match (prebuilt_query, where_expr) {
-        (Some(query), None) => query,
-        (None, Some(expr)) => {
-            parse_filter_expr(expr, &bootstrap.filter_column_schema(), case_sensitivity)?
-        }
+        (Some(query), None) => Some(query),
+        (None, Some(expr)) => bootstrap
+            .filter_column_schema()
+            .map(|schema| parse_filter_expr(expr, &schema, case_sensitivity))
+            .transpose()?,
         _ => unreachable!(),
     };
     let (session, index, progress) =
@@ -4938,6 +4955,13 @@ fn open_input_for_filter(
             }
             Ok(())
         })?;
+    let query = match (query, where_expr) {
+        (Some(query), _) => query,
+        (None, Some(expr)) => {
+            parse_filter_expr(expr, &session.filter_column_schema(), case_sensitivity)?
+        }
+        (None, None) => unreachable!(),
+    };
     let summary = CompressedSummary {
         format,
         checksum_coverage: session

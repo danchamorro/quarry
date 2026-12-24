@@ -128,7 +128,7 @@ quarry convert-utf8 legacy.csv --encoding windows-1252 --output unicode.csv
 When files from the same source need the same corrections every time, save them once:
 
 1. Open **Format**, set the delimiter, header, header offset, and encoding, then click **Save as Profile…**.
-2. Type a name and click **Save**. Names use up to 64 letters, digits, spaces, hyphens, or underscores. For a name that is already taken, the button reads **Replace**.
+2. Type a name and click **Save**. Names use up to 64 letters, digits, spaces, hyphens, or underscores. `Automatic` and `Custom settings` are reserved. For a name that is already taken, the button reads **Replace**.
 3. For the next file, open **Format**, choose the name under **Profile**, and click **Reopen**.
 
 Choosing a profile only fills in the settings, so you can check or change them before you click **Reopen**. **Custom settings** means that the settings match no saved profile, and **Automatic** sets them all back to **Auto**. **Delete…** removes the selected profile and leaves your open files as they are. Quarry never picks a profile by itself, even when a file has the same name.
@@ -163,7 +163,7 @@ quarry open bank-may.csv --format-profile "Bank export"
 quarry convert bank-may.csv --format-profile "Bank export" --encoding utf8 --to ndjson --output -
 ```
 
-An option on the command line takes priority over the profile, one setting at a time. An explicit `auto` turns that setting of the profile off. `--profile` in `quarry convert` is unrelated: it holds JSON mapping rules.
+An option on the command line takes priority over the profile, one setting at a time. An explicit `auto` turns that setting of the profile off, except in `combine`, which has no automatic header mode and asks for `--header first-row` or `none`. `--profile` in `quarry convert` is unrelated: it holds JSON mapping rules.
 
 ### 3. Understand the grid
 
@@ -219,7 +219,7 @@ When you open a multi-gigabyte file, Quarry shows the first rows immediately and
 
 For multi-gigabyte to multi-terabyte files where you only need a slice of the file right away, choose **File → Open Section…** (`Command+Shift+O` on macOS, `Ctrl+Shift+O` on Linux):
 
-1. Click **Browse…** to pick the file (if a document is already active, the modal pre-populates its path and format settings), and adjust **Encoding**, **Delimiter**, and **Header** if needed.
+1. Click **Browse…** to pick the file (if a document is already active, the modal pre-populates its path and format settings, including preamble rows), and adjust **Encoding**, **Delimiter**, and **Header** if needed.
 2. Enter a **From** offset and **Size** (or **To** offset) in `Bytes`, `KiB`, `MiB`, `GiB`, or `TiB`, or use the **Coarse position** controls (`-1%`, `+1%`, `0%`, `25%`, `50%`, `75%`). The typed **From**, **To**, and **Size** fields use exact checked 64-bit integer arithmetic (safe above 2^53 and verified on a 20 TiB sparse file), while the coarse percentage controls compute approximate floating-point fractions—enter exact byte boundaries directly in **From** or **To** when precision matters.
 3. Leave **No quoted fields (quote = None)** unchecked for normal CSVs with quoting. Only check it if you know the file contains no quoted fields and want Quarry to snap boundaries outward on encoding-aligned line endings immediately as **`Verified`** (global row numbers remain unknown until you run **Verify Boundary**).
 4. Click **Open Section**. With quoting enabled, Quarry snaps boundaries outward to newline boundaries so ordinary rows align cleanly. However, complete logical record boundaries are guaranteed only for **`Verified`** sections: if an interior offset lands inside a quoted multiline field, `Speculative` alignment can treat an embedded newline as a row start. Verify boundaries before relying on boundary rows or exporting them via **Save As…**.
@@ -945,7 +945,7 @@ On macOS and Linux, newly created CSV copies, exports, and recovery files are re
 - **Save (`Command+S` / `Ctrl+S`):** safely replaces the current file (or splices back into the parent file for a `Verified` section) after the complete write succeeds. Click **Cancel** in the status bar while a save is running to abort before replacement.
 - **Save As… (`Command+Shift+S` / `Ctrl+Shift+S`):** writes to a new unused path, preserves the previous source, and opens the saved copy after success. It applies the column order set in **Columns…**, includes hidden columns and all rows (even when a filter is active), and includes any cell, header, or structural edits. Reordering columns alone is enough to enable it. Use **Export Filtered…** to save only matching rows instead.
 - **Save As UTF-8…:** creates a Unicode copy of a non-UTF-8 file, including current changes, without changing the source.
-- **Reload from Disk (`Command+R` / `Ctrl+R`):** rereads the current path with the applied format. Use **Format → Reopen** when changing delimiter, header, header offset, or encoding.
+- **Reload from Disk (`Command+R` / `Ctrl+R`):** rereads the current path with the applied format. Settings on **Auto** are detected again. Use **Format → Reopen** when changing delimiter, header, header offset, or encoding.
 - **Discard Changes:** restores the last opened or saved file and removes all unsaved cell, header, Replace All, Split, Combine, Move, Delete, Duplicate removal, and Sort changes.
 
 If you close a modified tab or window, Quarry prompts with **Keep Editing**, **Discard**, and **Save** (or **Save As…** for a speculative section). Quarry refuses to overwrite an existing Save As destination and detects when the source file changes outside Quarry, prompting you to review and reload rather than silently overwriting the external update.

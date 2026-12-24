@@ -355,3 +355,136 @@ fn compressed_files_use_profiles_too() {
     );
     assert!(found.contains("Match: data row 2, column 2"), "{found}");
 }
+
+#[test]
+fn compressed_filters_read_column_names_below_the_preamble() {
+    let p = Profiles::with_bank();
+    // The preamble names the same columns the other way round.
+    let rows = "City,Name\nName,City\nParis,London\nAlice,Paris\n";
+    for (name, bytes) in [
+        ("swap.csv", rows.as_bytes().to_vec()),
+        ("swap.csv.gz", gzip(rows.as_bytes())),
+        ("swap.csv.zst", zstd_bytes(rows.as_bytes(), true)),
+    ] {
+        let source = p.output(name);
+        std::fs::write(&source, bytes).unwrap();
+        let format = ["--header", "first-row", "--header-offset", "1"];
+        let filter = ["--where", "City == \"Paris\""];
+        let output = p.output(&format!("{name}.out.csv"));
+        let args = [
+            &["export", source.as_str(), "--output", output.as_str()][..],
+            &format[..],
+            &filter[..],
+        ]
+        .concat();
+        success(&p.run(&args));
+        let exported = std::fs::read_to_string(&output).unwrap();
+        assert!(
+            exported.ends_with("Name,City\nAlice,Paris\n"),
+            "{name}: {exported}"
+        );
+        assert!(!exported.contains("London"), "{name}: {exported}");
+
+        let args = [
+            &[
+                "convert",
+                source.as_str(),
+                "--to",
+                "ndjson",
+                "--output",
+                "-",
+            ][..],
+            &format[..],
+            &filter[..],
+        ]
+        .concat();
+        assert_eq!(
+            success(&p.run(&args)).trim(),
+            r#"{"Name":"Alice","City":"Paris"}"#,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_file_shorter_than_its_preamble_fails_without_an_output() {
+    let p = Profiles::new();
+    let source = p.output("short.csv");
+    std::fs::write(&source, "Report metadata\n").unwrap();
+    let output = p.output("out.csv");
+    let format = [
+        "--delimiter",
+        ",",
+        "--header",
+        "none",
+        "--header-offset",
+        "2",
+    ];
+    for command in [
+        &["sort-save-as", &source, &output, "--mode", "reverse"][..],
+        &["duplicates", &source, "--all-fields", "--output", &output][..],
+    ] {
+        let error = failure(&p.run(&[command, &format[..]].concat()));
+        assert!(
+            error.contains("the file ends after row 1, inside its 2 preamble and header rows"),
+            "{error}"
+        );
+        assert!(!p.fixture.path("out.csv").exists(), "{command:?}");
+    }
+}
+
+#[test]
+fn a_missing_profile_fails_before_standard_input_is_read() {
+    let p = Profiles::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
+        .args(["convert", "-", "--to", "ndjson", "--output", "-"])
+        .args(["--format-profile", "Missing"])
+        .env("HOME", p.fixture.path("home"))
+        .env("XDG_CONFIG_HOME", p.fixture.path("config"))
+        .env("APPDATA", p.fixture.path("config"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Keep the pipe open. The command has to end without waiting for its end.
+    let stdin = child.stdin.take();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("quarry waited for standard input");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(stdin);
+    let error = failure(&child.wait_with_output().unwrap());
+    assert!(error.contains("No format profile named"), "{error}");
+}
+
+#[test]
+fn a_wide_preamble_does_not_limit_an_automatic_split() {
+    let p = Profiles::new();
+    let source = p.output("wide.csv");
+    let wide = ",".repeat(65_535);
+    std::fs::write(&source, format!("{wide}\nkey,n\na|b,1\n")).unwrap();
+    let output = p.output("split.csv");
+    success(&p.run(&[
+        "transform-save-as",
+        &source,
+        "--output",
+        &output,
+        "--split-auto",
+        "1",
+        "|",
+        "--delimiter",
+        ",",
+        "--header",
+        "first-row",
+        "--header-offset",
+        "1",
+    ]));
+    let written = std::fs::read_to_string(&output).unwrap();
+    assert!(written.starts_with(&wide));
+    assert!(written.ends_with("\na,b,1\n"));
+}

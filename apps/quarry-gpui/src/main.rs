@@ -5085,6 +5085,7 @@ impl QuarryWindow {
                 path: snap.path,
                 delimiter: snap.applied_delimiter,
                 header_mode: snap.applied_header_mode,
+                header_offset_rows: snap.applied_header_offset_rows,
                 encoding: snap.applied_encoding,
             });
         let weak = cx.weak_entity();

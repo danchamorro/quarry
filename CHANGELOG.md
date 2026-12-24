@@ -20,7 +20,8 @@ GitHub pull requests.
 
 ### Fixed
 
-- **Inspect File & Recovery** and **Open Section** now start with the open tab's own delimiter when it is not one of the four listed ones.
+- **Inspect File & Recovery** and **Open Section** now start with the open tab's own delimiter when it is not one of the four listed ones. **Open Section** also keeps the tab's preamble rows.
+- **Reload from Disk** keeps settings on **Auto** and detects them again, instead of fixing them to what was detected the first time.
 - Filtering a file whose preamble is longer than about 2 MiB no longer returns preamble or header rows as matches.
 
 ## [2026-12-18]

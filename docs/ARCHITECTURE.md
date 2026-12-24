@@ -111,7 +111,8 @@ files in `quarry/formats/` under the XDG configuration folder.
 - **Files:** Names are plain ASCII without separators, so they cannot leave the
   folder and work on case-insensitive disks. Reads are bounded to 64 KiB and
   refuse symbolic links below the user's own configuration root. Saves go through
-  `ContainedDir` and are atomic. Replacing an existing name is a separate request.
+  `ContainedDir` and are atomic. Replacing an existing name is a separate request
+  and needs one regular file with that name.
 - **Precedence:** An explicit option comes first, then the profile, then automatic
   detection, for each setting separately. Every CLI command parses these options
   through `FormatArgs`, which keeps an explicit `auto` apart from a missing

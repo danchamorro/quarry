@@ -13319,6 +13319,66 @@ fn format_profiles_are_saved_replaced_and_deleted_from_the_popover(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn a_partial_profile_keeps_its_automatic_settings_after_a_reload(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let encoding = "version = 1\nencoding = \"windows1252\"\n";
+    let (win, controller, view, _) = open_bank_export(cx, dir.path(), &[("Legacy", encoding)]);
+    open_format_popover(cx, win);
+    pick_below(cx, win, "format-profile", 1);
+    click(cx, win, "format-reopen");
+    let ready = |q: &QuarryWindow, cx: &App| {
+        q.snapshot(cx).is_some_and(|s| {
+            s.index_done && s.applied_encoding == Some(quarry_core::Encoding::Windows1252)
+        })
+    };
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| ready(q, cx));
+
+    for _ in 0..2 {
+        cx.update(|cx| {
+            let id = view.read(cx).window_id;
+            controller.update(cx, |c, cx| c.reload_active_tab(id, cx).unwrap());
+        });
+        wait_for_ui(cx, win, &controller, &view, |q, _, cx| ready(q, cx));
+        cx.update(|cx| {
+            let snap = view.read(cx).snapshot(cx).unwrap();
+            assert_eq!(snap.applied_delimiter, None);
+            assert_eq!(snap.applied_header_mode, HeaderMode::Auto);
+        });
+    }
+    open_format_popover(cx, win);
+    assert!(shown(cx, win, "format-profile-delete"));
+}
+
+#[gpui_kit::test]
+fn a_section_keeps_the_preamble_of_the_open_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, controller, view, _) = open_bank_export(cx, dir.path(), &[("Bank", BANK_PROFILE)]);
+    open_format_popover(cx, win);
+    pick_below(cx, win, "format-profile", 1);
+    click(cx, win, "format-reopen");
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.header_offset_rows == 2)
+    });
+
+    step(cx, win, |window, cx| {
+        view.update(cx, |q, cx| q.open_section_dialog_now(window, cx));
+    });
+    click(cx, win, "section-open-confirm");
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.section.is_some() && s.index_done)
+    });
+    cx.update(|cx| {
+        let snap = view.read(cx).snapshot(cx).unwrap();
+        assert_eq!(snap.delimiter, b'^');
+        assert_eq!(snap.header_offset_rows, 2);
+        assert_eq!(snap.headers, ["Name", "City"]);
+        assert_eq!(snap.available_rows, 2);
+    });
+}
+
+#[gpui_kit::test]
 fn a_broken_format_profile_is_explained_and_cannot_be_chosen(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let typo = "version = 1\ndelimeter = \"^\"\n";

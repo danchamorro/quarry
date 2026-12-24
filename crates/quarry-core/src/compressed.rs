@@ -1772,16 +1772,16 @@ impl CompressedBootstrap {
 
     /// Returns the column schema derived from the bootstrapped header row so callers can
     /// validate `--where` filter expressions before starting full decompression.
-    pub fn filter_column_schema(&self) -> FilterColumnSchema<'_> {
-        let headers = if self.dialect.has_header {
-            self.first_rows
-                .first()
-                .map(|row| row.fields.as_slice())
-                .unwrap_or(&[])
+    ///
+    /// Returns `None` when a long preamble kept the header row out of the bootstrap. The
+    /// completed session has it.
+    pub fn filter_column_schema(&self) -> Option<FilterColumnSchema<'_>> {
+        let headers: &[Vec<u8>] = if self.dialect.has_header {
+            &self.first_rows.get(self.dialect.header_offset_rows)?.fields
         } else {
             &[]
         };
-        FilterColumnSchema::with_headers(headers, None)
+        Some(FilterColumnSchema::with_headers(headers, None))
     }
 
     /// A session over the bootstrap rows alone, for showing them before (or instead

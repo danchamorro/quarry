@@ -7,6 +7,7 @@
 //! Files live in `quarry/formats/<name>.toml` beside `keymap.toml` and `themes/`. Unknown
 //! settings are errors, so a misspelled key cannot quietly open a file the wrong way.
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::io::{self, Read};
@@ -168,9 +169,11 @@ impl FormatProfile {
             };
             result.map_err(|error| format!("{} (`{key}`): {error}", at(*line)))?;
         }
-        profile
-            .validate()
-            .map_err(|error| format!("{file_name}: {error}"))?;
+        profile.validate().map_err(|error| {
+            // Each value was checked on its own above, so only the offset can still be wrong.
+            let line = settings.iter().find(|s| s.key == "header_offset");
+            format!("{}: {error}", at(line.map_or(1, |setting| setting.line)))
+        })?;
         Ok(profile)
     }
 
@@ -273,6 +276,7 @@ enum Value {
 fn read_settings(file_name: &str, content: &str) -> Result<Vec<Setting>, String> {
     let mut cursor = TomlCursor::new(content);
     let mut settings: Vec<Setting> = Vec::new();
+    let mut seen = HashSet::new();
     loop {
         cursor.skip_ws_comments_and_newlines();
         let Some(first) = cursor.peek_byte() else {
@@ -322,7 +326,7 @@ fn read_settings(file_name: &str, content: &str) -> Result<Vec<Setting>, String>
         cursor
             .expect_end_of_line_or_eof()
             .map_err(|_| error(&format!("`{key}`: unexpected text after the value.")))?;
-        if settings.iter().any(|setting| setting.key == key) {
+        if !seen.insert(key.clone()) {
             return Err(error(&format!("`{key}` is set twice.")));
         }
         settings.push(Setting { key, line, value });
@@ -337,11 +341,19 @@ fn take_while<'a>(cursor: &mut TomlCursor<'a>, accept: impl Fn(u8) -> bool) -> &
     &cursor.src[start..cursor.pos]
 }
 
+/// Names the desktop app shows for something other than a saved profile.
+const RESERVED_NAMES: [&str; 2] = ["Automatic", "Custom settings"];
+
 /// Checks a profile name, which is also its file name without `.toml`.
 ///
 /// Names stay plain ASCII so the same file works on case-sensitive and case-insensitive
 /// disks and cannot name a path.
 pub fn validate_profile_name(name: &str) -> Result<(), FormatProfileError> {
+    if RESERVED_NAMES.iter().any(|r| r.eq_ignore_ascii_case(name)) {
+        return Err(FormatProfileError::Invalid(format!(
+            "\"{name}\" is reserved. Choose another profile name."
+        )));
+    }
     let bytes = name.as_bytes();
     let ends_are_alphanumeric = bytes.first().is_some_and(u8::is_ascii_alphanumeric)
         && bytes.last().is_some_and(u8::is_ascii_alphanumeric);
@@ -419,7 +431,9 @@ impl FormatProfileStore {
         let entries = names
             .into_iter()
             .map(|name| FormatProfileEntry {
-                profile: read_profile(&dir, &name),
+                profile: validate_profile_name(&name)
+                    .map_err(|error| FormatProfileError::Invalid(format!("{name}.toml: {error}")))
+                    .and_then(|()| read_profile(&dir, &name)),
                 name,
             })
             .collect();
@@ -437,16 +451,15 @@ impl FormatProfileStore {
         validate_profile_name(name)?;
         profile.validate().map_err(FormatProfileError::Invalid)?;
         let dir = self.create()?;
-        let existing = self
-            .names(&dir)?
-            .0
-            .into_iter()
-            .find(|saved| saved.eq_ignore_ascii_case(name));
         let content = profile.to_toml();
-        let written = match existing {
+        let written = match self.existing_name(&dir, name)? {
             Some(saved) if !replace => return Err(FormatProfileError::AlreadyExists(saved)),
             Some(saved) => {
-                dir.replace_regular_file_atomically(&file_name(&saved), content.as_bytes())
+                let file_name = file_name(&saved);
+                // Renaming over the entry would also replace a symbolic link or a folder.
+                dir.open_regular_file(Path::new(&file_name)).and_then(|_| {
+                    dir.replace_regular_file_atomically(&file_name, content.as_bytes())
+                })
             }
             None => dir.write_new_regular_file_atomically(&file_name(name), content.as_bytes()),
         };
@@ -454,6 +467,33 @@ impl FormatProfileStore {
             io::ErrorKind::AlreadyExists => FormatProfileError::AlreadyExists(name.to_owned()),
             _ => self.io_error("save the profile in", &error),
         })
+    }
+
+    /// The saved spelling of `name`: the same one if it exists, else the only one that
+    /// differs in capitalization.
+    fn existing_name(
+        &self,
+        dir: &ContainedDir,
+        name: &str,
+    ) -> Result<Option<String>, FormatProfileError> {
+        let (names, incomplete) = self.names(dir)?;
+        let mut variants = names
+            .iter()
+            .filter(|saved| saved.eq_ignore_ascii_case(name));
+        if names.iter().any(|saved| saved == name) {
+            return Ok(Some(name.to_owned()));
+        }
+        match (variants.next(), variants.next()) {
+            (None, _) if incomplete => Err(FormatProfileError::Invalid(format!(
+                "{} holds too many files to tell whether \"{name}\" is taken.",
+                self.directory().display()
+            ))),
+            (None, _) => Ok(None),
+            (Some(only), None) => Ok(Some(only.clone())),
+            (Some(first), Some(second)) => Err(FormatProfileError::Invalid(format!(
+                "\"{first}\" and \"{second}\" differ only in capitalization. Use one of these names."
+            ))),
+        }
     }
 
     pub fn delete(&self, name: &str) -> Result<(), FormatProfileError> {
@@ -487,7 +527,8 @@ impl FormatProfileStore {
         opened.map_err(|error| self.io_error("create", &error))
     }
 
-    /// Valid profile names in `dir`, sorted, and whether the scan stopped early.
+    /// Names of the visible TOML files in `dir`, sorted, and whether the scan stopped early.
+    /// Files that break the naming rules are included, so a list can explain them.
     fn names(&self, dir: &ContainedDir) -> Result<(Vec<String>, bool), FormatProfileError> {
         let entries = std::fs::read_dir(dir.path()).map_err(|e| self.io_error("read", &e))?;
         let mut names = Vec::new();
@@ -502,7 +543,7 @@ impl FormatProfileStore {
                 .file_name()
                 .to_str()
                 .and_then(|name| name.strip_suffix(".toml"))
-                .filter(|name| validate_profile_name(name).is_ok())
+                .filter(|name| !name.starts_with('.') && !name.chars().any(char::is_control))
             {
                 names.push(name.to_owned());
             }
@@ -649,11 +690,11 @@ mod tests {
             ),
             (
                 "version = 1\nheader_offset = 17",
-                "`header_offset` can be at most 16",
+                "line 2: `header_offset` can be at most 16",
             ),
             (
                 "version = 1\nheader = \"first-row\"\nheader_offset = 16",
-                "at most 15 with a header row",
+                "line 3: `header_offset` can be at most 15 with a header row",
             ),
             (
                 "version = 1\nheader_offset = 99999999999999999999",
@@ -702,6 +743,8 @@ mod tests {
             "a\0b",
             "Größe",
             &"n".repeat(65),
+            "automatic",
+            "Custom Settings",
         ] {
             assert!(validate_profile_name(name).is_err(), "{name:?}");
         }
@@ -776,6 +819,7 @@ mod tests {
         std::fs::write(dir.join("typo.toml"), "version = 1\nheeder = \"none\"\n").unwrap();
         std::fs::write(dir.join("huge.toml"), vec![b'#'; 64 * 1024 + 1]).unwrap();
         std::fs::write(dir.join("binary.toml"), b"version = 1\n# \xff\n").unwrap();
+        std::fs::write(dir.join("Größe.toml"), "version = 1\n").unwrap();
         std::fs::write(dir.join("notes.txt"), "not a profile").unwrap();
         std::fs::write(dir.join(".hidden.toml"), "version = 1\n").unwrap();
         std::fs::create_dir(dir.join("folder.toml")).unwrap();
@@ -787,8 +831,8 @@ mod tests {
             .filter(|entry| entry.profile.is_err())
             .map(|entry| entry.name.as_str())
             .collect();
-        assert_eq!(broken, ["binary", "folder", "huge", "typo"]);
-        assert_eq!(list.entries.len(), 5);
+        assert_eq!(broken, ["binary", "folder", "Größe", "huge", "typo"]);
+        assert_eq!(list.entries.len(), 6);
         assert!(!list.truncated);
     }
 
@@ -808,6 +852,61 @@ mod tests {
         assert!(list.truncated);
         assert_eq!(list.entries.len(), MAX_FORMAT_PROFILES);
         assert_eq!(list.entries[0].name, "000");
+    }
+
+    #[test]
+    fn a_full_folder_does_not_hide_a_taken_name() {
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        store.save("Bank", &BANK, false).unwrap();
+        for index in 0..=MAX_SCAN_ENTRIES {
+            std::fs::write(store.directory().join(format!("{index}.txt")), "").unwrap();
+        }
+        // Whether the scan saw "Bank" depends on the disk, but it never writes a second one.
+        assert!(store.save("bank", &BANK, false).is_err());
+        assert!(store.save("Other", &BANK, false).is_err());
+        assert_eq!(store.load("Bank"), Ok(BANK));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_needs_one_regular_file_with_that_name() {
+        use std::os::unix::fs::symlink;
+
+        let home = tempfile::tempdir().unwrap();
+        let store = store(home.path());
+        store.save("Bank", &BANK, false).unwrap();
+        let dir = store.directory();
+        let outside = home.path().join("outside.toml");
+        std::fs::write(&outside, "version = 1\n").unwrap();
+        symlink(&outside, dir.join("live.toml")).unwrap();
+        symlink(home.path().join("gone"), dir.join("dangling.toml")).unwrap();
+        std::fs::create_dir(dir.join("folder.toml")).unwrap();
+        for name in ["live", "dangling", "folder"] {
+            assert!(store.save(name, &BANK, true).is_err(), "{name}");
+        }
+        for name in ["live", "dangling"] {
+            let entry = std::fs::symlink_metadata(dir.join(format!("{name}.toml"))).unwrap();
+            assert!(entry.is_symlink(), "{name}");
+        }
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "version = 1\n");
+
+        // Two spellings can only exist side by side on a case-sensitive disk.
+        if dir.join("bank.toml").exists() {
+            return;
+        }
+        std::fs::write(dir.join("bank.toml"), "version = 1\n").unwrap();
+        let tab = FormatProfile {
+            delimiter: Some(b'\t'),
+            ..FormatProfile::default()
+        };
+        store.save("bank", &tab, true).unwrap();
+        assert_eq!(store.load("bank"), Ok(tab));
+        assert_eq!(store.load("Bank"), Ok(BANK));
+        assert!(matches!(
+            store.save("BANK", &tab, true),
+            Err(FormatProfileError::Invalid(_))
+        ));
     }
 
     #[cfg(unix)]

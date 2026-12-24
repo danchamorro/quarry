@@ -2980,10 +2980,8 @@ impl WorkbenchController {
                 .scheduler
                 .tab(id)
                 .ok_or_else(|| "Open a file first.".to_string())?;
-            let options = tab
-                .document
-                .as_ref()
-                .map_or_else(|| tab.open_options(), Document::current_open_options);
+            // The chosen format, not the detected one, so Auto stays Auto after a reload.
+            let options = tab.open_options();
             let compressed = tab.document.as_ref().is_some_and(Document::is_compressed)
                 || self
                     .scheduler

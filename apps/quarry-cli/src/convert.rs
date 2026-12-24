@@ -5,6 +5,7 @@ use super::{
     CliResult, CompressedArgs, Diagnostics, FormatArgs, interrupt, open_input,
     open_input_for_filter, parse_threads, value, wait_for_filter,
 };
+use quarry_core::format_profile::FormatProfile;
 use quarry_core::json_export::{
     Control, Empty, Example, Format, KeyStyle, Kind, Mapping, Missing, Shape, Source,
     headers_for_session, resolve_column,
@@ -473,8 +474,10 @@ impl Options {
     }
 }
 
-fn open(options: &Options) -> CliResult<(Source, Vec<Option<String>>, super::CleanupReport)> {
-    let format = options.format.resolve()?;
+fn open(
+    options: &Options,
+    format: FormatProfile,
+) -> CliResult<(Source, Vec<Option<String>>, super::CleanupReport)> {
     let (input, query) = if let Some(expr) = options.where_expr.as_deref() {
         let case = if options.ignore_case {
             CaseSensitivity::Insensitive
@@ -596,8 +599,10 @@ pub(super) fn run(args: Vec<String>, log: Diagnostics) -> CliResult<()> {
     };
     interrupt::install();
     options.compressed.diagnostics = log.clone();
+    // A missing profile must fail before standard input is read.
+    let format = options.format.resolve()?;
     if options.path != Path::new("-") {
-        return from_path(options);
+        return from_path(options, format);
     }
     if options.progress {
         log.line("Reading standard input into private temporary storage…".into());
@@ -610,7 +615,7 @@ pub(super) fn run(args: Vec<String>, log: Diagnostics) -> CliResult<()> {
     let stream =
         quarry_core::json_export::StreamInput::capture(stdio::input()?, &dir, options.max_input)?;
     options.path = stream.path().to_owned();
-    let result = from_path(options);
+    let result = from_path(options, format);
     if let Err(error) = stream.cleanup() {
         if result.is_ok() {
             return Err(error.into());
@@ -620,10 +625,10 @@ pub(super) fn run(args: Vec<String>, log: Diagnostics) -> CliResult<()> {
     result
 }
 
-fn from_path(options: Options) -> CliResult<()> {
+fn from_path(options: Options, format: FormatProfile) -> CliResult<()> {
     // Keep the tuple intact so its source drops before the cleanup reporter.
     // Separate local bindings would drop in reverse order and lose warnings.
-    let input = open(&options)?;
+    let input = open(&options, format)?;
     let (source, headers, _) = &input;
     let log = &options.compressed.diagnostics;
     let progress = options.progress.then_some(log);
