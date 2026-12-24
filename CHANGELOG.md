@@ -13,16 +13,16 @@ GitHub pull requests.
 
 ### Added
 
-- Save delimiter, header, preamble and encoding settings as a named profile in **Format**, and use them for the next file from the same source. Choosing a profile fills in the settings, and nothing changes until you click **Reopen**.
-- The CLI reads the same profiles with `--format-profile NAME`. `quarry format-profile` lists, shows, saves and deletes them. Options on the command line take priority over the profile.
-- **Format → Delimiter → Other…** opens files separated by any other single ASCII character, such as `^` or `~`.
-- Every CLI command that reads a delimited file now accepts `--delimiter`, `--header` and `--header-offset`. Sorting, editing, duplicate removal, search and exports keep or skip preamble rows as the desktop app does.
+- Save delimiter, header, preamble and encoding settings as a named profile in **Format**, and use them for the next file from the same source. Choosing a profile fills in the settings, and nothing changes until you click **Reopen**. (#304)
+- The CLI reads the same profiles with `--format-profile NAME`. `quarry format-profile` lists, shows, saves and deletes them. Options on the command line take priority over the profile. (#304)
+- **Format → Delimiter → Other…** opens files separated by any other single ASCII character, such as `^` or `~`. (#304)
+- Every CLI command that reads a delimited file now accepts `--delimiter`, `--header` and `--header-offset`. Sorting, editing, duplicate removal, search and exports keep or skip preamble rows as the desktop app does. (#304)
 
 ### Fixed
 
-- **Inspect File & Recovery** and **Open Section** now start with the open tab's own delimiter when it is not one of the four listed ones. **Open Section** also keeps the tab's preamble rows.
-- **Reload from Disk** keeps settings on **Auto** and detects them again, instead of fixing them to what was detected the first time.
-- Filtering a file whose preamble is longer than about 2 MiB no longer returns preamble or header rows as matches.
+- **Inspect File & Recovery** and **Open Section** now start with the open tab's own delimiter when it is not one of the four listed ones. **Open Section** also keeps the tab's preamble rows. (#304)
+- **Reload from Disk** keeps settings on **Auto** and detects them again, instead of fixing them to what was detected the first time. (#304)
+- Filtering a file whose preamble is longer than about 2 MiB no longer returns preamble or header rows as matches. (#304)
 
 ## [2026-12-18]
 
