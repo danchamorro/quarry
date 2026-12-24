@@ -2925,3 +2925,112 @@ fn duplicate_preview_and_removal_notices_group_large_counts_and_pluralize() {
         "Removed 1 extra duplicate row. Save to keep the change, or discard changes."
     );
 }
+
+fn bookmarked_rows(scheduler: &WorkbenchScheduler, id: DocumentId) -> Vec<u64> {
+    let doc = scheduler.tab(id).unwrap().document.as_ref().unwrap();
+    doc.bookmarks.iter().map(|b| b.local_row).collect()
+}
+
+#[test]
+fn reloading_an_unchanged_gzip_file_keeps_its_bookmarks() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    // The bookmarks lie before and after the 100 rows that are shown first.
+    let path = write_gzip_csv(dir.path(), "rows.csv.gz", 600);
+    let mut scheduler = WorkbenchScheduler::new(WorkbenchSchedulerConfig {
+        working_directory: scratch.path().to_path_buf(),
+        index_cache_enabled: false,
+        ..Default::default()
+    });
+    let window = WindowId::PRIMARY;
+    let id = scheduler
+        .open_many_lazy(window, [path.clone()], open_options(), None)
+        .unwrap()[0];
+    finish_active_indexing(&mut scheduler, id);
+    let doc = scheduler.tab_mut(id).unwrap().document.as_mut().unwrap();
+    assert!(doc.toggle_bookmark_row(5).unwrap());
+    assert!(doc.toggle_bookmark_row(450).unwrap());
+    let offset = doc.bookmarks.get(450).unwrap().key.record_start_offset;
+
+    scheduler
+        .reopen_tab(window, id, open_options(), None)
+        .unwrap();
+    finish_active_indexing(&mut scheduler, id);
+    assert_eq!(bookmarked_rows(&scheduler, id), [5, 450]);
+    let doc = scheduler.tab(id).unwrap().document.as_ref().unwrap();
+    assert_eq!(
+        doc.bookmarks.get(450).unwrap().key.record_start_offset,
+        offset
+    );
+
+    // A second reload before the first one has finished does not lose them either.
+    scheduler
+        .reopen_tab(window, id, open_options(), None)
+        .unwrap();
+    scheduler
+        .reopen_tab(window, id, open_options(), None)
+        .unwrap();
+    finish_active_indexing(&mut scheduler, id);
+    assert_eq!(bookmarked_rows(&scheduler, id), [5, 450]);
+
+    // Bookmarks in the first rows show at once. The others outlast a cancelled reload, and
+    // one that is removed meanwhile does not return.
+    scheduler
+        .reopen_tab(window, id, open_options(), None)
+        .unwrap();
+    assert_eq!(bookmarked_rows(&scheduler, id), [5]);
+    let doc = scheduler.tab_mut(id).unwrap().document.as_mut().unwrap();
+    assert!(!doc.toggle_bookmark_row(5).unwrap());
+    doc.cancel_decompression();
+    finish_active_indexing(&mut scheduler, id);
+    scheduler
+        .reopen_tab(window, id, open_options(), None)
+        .unwrap();
+    finish_active_indexing(&mut scheduler, id);
+    assert_eq!(bookmarked_rows(&scheduler, id), [450]);
+
+    // Clearing them while the file is read again is final.
+    scheduler
+        .reopen_tab(window, id, open_options(), None)
+        .unwrap();
+    let doc = scheduler.tab_mut(id).unwrap().document.as_mut().unwrap();
+    doc.clear_bookmarks();
+    finish_active_indexing(&mut scheduler, id);
+    assert!(bookmarked_rows(&scheduler, id).is_empty());
+}
+
+#[test]
+fn gzip_bookmarks_do_not_survive_a_changed_file_or_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let path = write_gzip_csv(dir.path(), "rows.csv.gz", 600);
+    let mut scheduler = WorkbenchScheduler::new(WorkbenchSchedulerConfig {
+        working_directory: scratch.path().to_path_buf(),
+        index_cache_enabled: false,
+        ..Default::default()
+    });
+    let window = WindowId::PRIMARY;
+    let id = scheduler
+        .open_many_lazy(window, [path.clone()], open_options(), None)
+        .unwrap()[0];
+    let bookmark = |scheduler: &mut WorkbenchScheduler| {
+        finish_active_indexing(scheduler, id);
+        let doc = scheduler.tab_mut(id).unwrap().document.as_mut().unwrap();
+        assert!(doc.toggle_bookmark_row(450).unwrap());
+    };
+    bookmark(&mut scheduler);
+    let headerless = OpenOptions {
+        header_mode: HeaderMode::NoHeader,
+        ..open_options()
+    };
+    scheduler.reopen_tab(window, id, headerless, None).unwrap();
+    finish_active_indexing(&mut scheduler, id);
+    assert!(bookmarked_rows(&scheduler, id).is_empty());
+
+    bookmark(&mut scheduler);
+    fs::remove_file(&path).unwrap();
+    write_gzip_csv(dir.path(), "rows.csv.gz", 700);
+    scheduler.reopen_tab(window, id, headerless, None).unwrap();
+    finish_active_indexing(&mut scheduler, id);
+    assert!(bookmarked_rows(&scheduler, id).is_empty());
+}

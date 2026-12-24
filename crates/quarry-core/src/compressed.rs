@@ -2067,6 +2067,10 @@ impl CompressedBacking {
         open_unchanged_source(&self.source_path, &self.source_stamp).map(drop)
     }
 
+    pub(crate) fn opened_stamp(&self) -> &SourceStamp {
+        &self.source_stamp
+    }
+
     pub(crate) fn source_guard(&self) -> CompressedSourceGuard {
         CompressedSourceGuard {
             path: self.source_path.clone(),

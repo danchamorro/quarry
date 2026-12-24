@@ -8,13 +8,13 @@
 //! uncompressed copy, which then opens as an ordinary, editable document.
 
 use crate::{
-    AppMessage, BOOTSTRAP_ROWS, Document, OVERSCAN_ROWS, POLL_INTERVAL, format_bytes,
+    AppMessage, BOOTSTRAP_ROWS, Document, OVERSCAN_ROWS, POLL_INTERVAL, RowBookmarks, format_bytes,
     format_unavailable_scratch_notice, group_digits, max_viewport_start, progress_fraction,
 };
 use quarry_core::{
     CompressedBootstrap, CompressedDecompressJob, CompressedOpenConfig, CompressedOpenOutcome,
-    CompressedProgress, CompressionFormat, Encoding, IndexProgress, OpenOptions, QuarryError, Row,
-    Session, StructuralIndex,
+    CompressedProgress, CompressionFormat, Dialect, Encoding, IndexProgress, OpenOptions,
+    QuarryError, Row, Session, StructuralIndex,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -106,6 +106,24 @@ pub struct CompressedDocument {
     /// The background pass stopped at text it could not read, so only a raw copy
     /// of the whole file can show where.
     unreadable_text: bool,
+    /// Bookmarks from before a reload. Those in the first rows show at once. The others
+    /// return when the whole file is read again and its rows are known to mean the same.
+    retained_bookmarks: Option<ReloadBookmarks>,
+}
+
+/// Bookmarks of a document that is about to be reloaded, with the layout they belong to.
+#[derive(Clone)]
+pub(crate) struct ReloadBookmarks {
+    pub dialect: Dialect,
+    pub data_start: u64,
+    pub bookmarks: RowBookmarks,
+}
+
+impl ReloadBookmarks {
+    /// Row numbers of `document` still mean the same records.
+    pub fn matches(&self, document: &Document) -> bool {
+        self.dialect == document.session.dialect && self.data_start == document.data_start
+    }
 }
 
 enum Phase {
@@ -263,8 +281,56 @@ impl Document {
             compressed_size: bootstrap.compressed_size(),
             phase: Phase::Pending(Box::new(bootstrap)),
             unreadable_text: false,
+            retained_bookmarks: None,
         });
         Ok(document)
+    }
+
+    /// The bookmarks to carry through a reload, also when an earlier reload is unfinished.
+    pub(crate) fn bookmarks_for_reload(&self) -> Option<ReloadBookmarks> {
+        let retained = self
+            .compressed
+            .as_ref()
+            .and_then(|compressed| compressed.retained_bookmarks.clone());
+        let carried = match retained {
+            Some(mut retained) => {
+                retained.bookmarks.merge_missing(&self.bookmarks, u64::MAX);
+                retained
+            }
+            None => ReloadBookmarks {
+                dialect: self.session.dialect,
+                data_start: self.data_start,
+                bookmarks: self.bookmarks.clone(),
+            },
+        };
+        (!self.source_changed && !carried.bookmarks.is_empty()).then_some(carried)
+    }
+
+    pub(crate) fn retain_bookmarks(&mut self, carried: ReloadBookmarks) {
+        if carried.matches(self) {
+            let end_row = self.available_rows();
+            self.bookmarks.merge_missing(&carried.bookmarks, end_row);
+        }
+        if let Some(compressed) = self.compressed.as_mut() {
+            compressed.retained_bookmarks = Some(carried);
+        }
+    }
+
+    pub(crate) fn forget_retained_bookmarks(&mut self) {
+        if let Some(compressed) = self.compressed.as_mut() {
+            compressed.retained_bookmarks = None;
+        }
+    }
+
+    /// A bookmark the person removes meanwhile must not return.
+    pub(crate) fn forget_retained_bookmark(&mut self, row: u64) {
+        if let Some(retained) = self
+            .compressed
+            .as_mut()
+            .and_then(|compressed| compressed.retained_bookmarks.as_mut())
+        {
+            retained.bookmarks.remove_row(row);
+        }
     }
 
     pub fn is_compressed(&self) -> bool {
@@ -550,6 +616,7 @@ impl Document {
             compressed_size: compressed.compressed_size,
             phase: Phase::Complete,
             unreadable_text: false,
+            retained_bookmarks: None,
         });
         Some(document)
     }
@@ -655,6 +722,20 @@ impl Document {
             self.buffer_start = self.viewport_start;
             self.whitespace.invalidate_rows();
             self.bump_view_revision();
+        }
+        let retained = self
+            .compressed
+            .as_mut()
+            .and_then(|compressed| compressed.retained_bookmarks.take());
+        if let Some(retained) = retained {
+            if retained.matches(self) {
+                let end_row = self.progress.rows_scanned;
+                self.bookmarks.merge_missing(&retained.bookmarks, end_row);
+            } else {
+                for bookmark in retained.bookmarks.iter() {
+                    self.bookmarks.remove_row(bookmark.local_row);
+                }
+            }
         }
         self.apply_indexed_width(width);
         self.refresh_column_headers();

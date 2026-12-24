@@ -254,6 +254,17 @@ impl RowBookmarks {
         }
     }
 
+    /// Adds the bookmarks of `other` below `end_row` whose rows have none yet, up to
+    /// [`MAX_ROW_BOOKMARKS`].
+    pub fn merge_missing(&mut self, other: &Self, end_row: u64) {
+        for (&row, bookmark) in other.by_row.range(..end_row) {
+            if self.by_row.len() >= MAX_ROW_BOOKMARKS {
+                break;
+            }
+            self.by_row.entry(row).or_insert(*bookmark);
+        }
+    }
+
     /// Records the resolved `record_start_offset` for `local_row` if it belongs to `source_generation`.
     pub fn set_record_offset(
         &mut self,

@@ -4276,8 +4276,13 @@ impl Document {
         }
         let offset = self.resolve_record_offset_for_row(local_row)?;
         let global_ordinal = self.bookmark_global_ordinal(local_row);
-        self.bookmarks
-            .toggle(local_row, self.source_generation, offset, global_ordinal)
+        let added =
+            self.bookmarks
+                .toggle(local_row, self.source_generation, offset, global_ordinal)?;
+        if !added {
+            self.forget_retained_bookmark(local_row);
+        }
+        Ok(added)
     }
 
     /// Toggles a bookmark on the currently selected/active data row.
@@ -4290,10 +4295,12 @@ impl Document {
     }
 
     pub fn remove_bookmark_row(&mut self, local_row: u64) -> bool {
+        self.forget_retained_bookmark(local_row);
         self.bookmarks.remove_row(local_row)
     }
 
     pub fn clear_bookmarks(&mut self) -> usize {
+        self.forget_retained_bookmarks();
         self.bookmarks.clear()
     }
 
