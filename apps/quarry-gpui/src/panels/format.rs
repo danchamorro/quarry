@@ -117,7 +117,22 @@ impl FormatControls {
                 }
             }),
         ];
-        for control in [&delimiter, &header, &header_offset, &encoding] {
+        subscriptions.push(cx.subscribe_in(
+            &delimiter,
+            window,
+            |this, _, _: &SelectEvent<SearchableVec<Choice>>, window, cx| {
+                this.match_profile(window, cx);
+                if this.format.needs_character(cx) {
+                    // The closing menu returns focus to its button first.
+                    cx.defer_in(window, |this, window, cx| {
+                        this.format
+                            .other_delimiter
+                            .update(cx, |state, cx| state.focus(window, cx));
+                    });
+                }
+            },
+        ));
+        for control in [&header, &header_offset, &encoding] {
             subscriptions.push(cx.subscribe_in(
                 control,
                 window,
@@ -144,6 +159,12 @@ impl FormatControls {
             detected: String::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// **Other…** is chosen and its field is still empty.
+    fn needs_character(&self, cx: &App) -> bool {
+        self.delimiter.read(cx).selected_value() == Some(&OTHER_DELIMITER)
+            && self.other_delimiter.read(cx).value().is_empty()
     }
 
     /// The settings the controls show, or why they cannot be used.
@@ -432,7 +453,6 @@ impl Panels {
                     Input::new(&self.format.other_delimiter)
                         .id("format-other-delimiter")
                         .small()
-                        .h(px(30.))
                         .aria_label("Delimiter character"),
                 ))
             })
@@ -465,7 +485,11 @@ impl Panels {
                     .accessibility_label("Text encoding"),
             ))
             .when_some(selected.as_ref().err().cloned(), |this, error| {
-                this.child(note(error.into(), cx).text_color(cx.theme().danger))
+                // An empty field is a hint, not a mistake yet.
+                let mistake = !self.format.needs_character(cx);
+                this.child(
+                    note(error.into(), cx).when(mistake, |this| this.text_color(cx.theme().danger)),
+                )
             })
             .when_some(self.format.problem.clone(), |this, problem| {
                 this.child(
@@ -641,9 +665,11 @@ fn control_row(label: &'static str, control: impl IntoElement) -> Div {
             div()
                 .w(px(216.))
                 .h(px(30.))
+                .flex()
+                .items_center()
                 .flex_shrink_0()
                 .min_w_0()
-                .child(control),
+                .child(div().w_full().min_w_0().child(control)),
         )
 }
 

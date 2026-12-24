@@ -13278,8 +13278,10 @@ fn format_profiles_are_saved_replaced_and_deleted_from_the_popover(cx: &mut Test
     pick_below(cx, win, "format-delimiter", 5);
     assert!(disabled(cx, win, "format-profile-save-as"));
     assert!(disabled(cx, win, "format-reopen"));
-    click(cx, win, "format-other-delimiter");
-    step(cx, win, |window, cx| window.input("^", cx));
+    // The field already has the keyboard. More than one character is refused.
+    step(cx, win, |window, cx| window.input("^^", cx));
+    assert!(disabled(cx, win, "format-reopen"));
+    step(cx, win, |window, cx| window.press("backspace", cx));
     assert!(!disabled(cx, win, "format-reopen"));
 
     click(cx, win, "format-profile-save-as");
