@@ -434,11 +434,34 @@ fn a_file_shorter_than_its_preamble_fails_without_an_output() {
 }
 
 #[test]
-fn a_missing_profile_fails_before_standard_input_is_read() {
+fn wrong_format_settings_fail_before_standard_input_is_read() {
     let p = Profiles::new();
+    success(&p.run(&[
+        "format-profile",
+        "save",
+        "Sixteen",
+        "--header",
+        "none",
+        "--header-offset",
+        "16",
+    ]));
+    fails_with_open_input(
+        &p,
+        &["--format-profile", "Missing"],
+        "No format profile named",
+    );
+    // Each setting is valid alone, but a header row leaves room for 15 preamble rows.
+    fails_with_open_input(
+        &p,
+        &["--format-profile", "Sixteen", "--header", "first-row"],
+        "at most 15 with a header row",
+    );
+}
+
+fn fails_with_open_input(p: &Profiles, options: &[&str], expected: &str) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_quarry"))
         .args(["convert", "-", "--to", "ndjson", "--output", "-"])
-        .args(["--format-profile", "Missing"])
+        .args(options)
         .env("HOME", p.fixture.path("home"))
         .env("XDG_CONFIG_HOME", p.fixture.path("config"))
         .env("APPDATA", p.fixture.path("config"))
@@ -459,7 +482,7 @@ fn a_missing_profile_fails_before_standard_input_is_read() {
     }
     drop(stdin);
     let error = failure(&child.wait_with_output().unwrap());
-    assert!(error.contains("No format profile named"), "{error}");
+    assert!(error.contains(expected), "{error}");
 }
 
 #[test]

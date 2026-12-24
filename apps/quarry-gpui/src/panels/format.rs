@@ -366,10 +366,11 @@ impl Panels {
     fn replaced_profile(&self, cx: &App) -> Option<&String> {
         let name = self.format.name.read(cx).value();
         let name = name.trim();
-        self.format
-            .names
+        let names = &self.format.names;
+        names
             .iter()
-            .find(|saved| saved.eq_ignore_ascii_case(name))
+            .find(|saved| saved.as_str() == name)
+            .or_else(|| names.iter().find(|saved| saved.eq_ignore_ascii_case(name)))
     }
 
     fn save_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -377,12 +378,10 @@ impl Panels {
         else {
             return;
         };
-        let replaced = self.replaced_profile(cx).cloned();
-        let name = replaced
-            .clone()
-            .unwrap_or_else(|| self.format.name.read(cx).value().trim().to_owned());
-        match store.save(&name, &profile, replaced.is_some()) {
-            Ok(()) => {
+        // The store decides which file the typed name means, as it does for the CLI.
+        let name = self.format.name.read(cx).value().trim().to_owned();
+        match store.save(&name, &profile, self.replaced_profile(cx).is_some()) {
+            Ok(name) => {
                 self.format.form = None;
                 self.reload_profiles(window, cx);
                 self.format.chosen = Some(name.into());

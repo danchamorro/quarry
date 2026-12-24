@@ -2583,9 +2583,13 @@ impl FilterMergeState {
         max_column: usize,
         edits: &FilterEdits,
         max_record_bytes: usize,
-        stop_flag: &AtomicBool,
         shared: &SharedState,
     ) -> Result<(), QuarryError> {
+        // This runs on the coordinator, which cannot forward a cancellation meanwhile.
+        let cancel = &shared.cancel_requested;
+        if cancel.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let mut publish_buf = Vec::new();
         let mut field_ranges = Vec::with_capacity((max_column + 1).min(64));
 
@@ -2629,7 +2633,7 @@ impl FilterMergeState {
                         max_column,
                         edits,
                         max_record_bytes,
-                        stop_flag,
+                        cancel,
                     ) else {
                         return Ok(());
                     };
@@ -2732,7 +2736,7 @@ impl FilterMergeState {
                                 max_column,
                                 edits,
                                 max_record_bytes,
-                                stop_flag,
+                                cancel,
                             ) else {
                                 return Ok(());
                             };
@@ -3031,7 +3035,6 @@ fn run_parallel_filter(
                     max_column,
                     &edits,
                     max_record_bytes,
-                    &stop_flag,
                     shared,
                 ) {
                     stop_flag.store(true, Ordering::Release);
@@ -3069,7 +3072,6 @@ fn run_parallel_filter(
                             max_column,
                             &edits,
                             max_record_bytes,
-                            &stop_flag,
                             shared,
                         ) {
                             stop_flag.store(true, Ordering::Release);
@@ -3138,7 +3140,6 @@ fn run_parallel_filter(
                                         max_column,
                                         &edits,
                                         max_record_bytes,
-                                        &stop_flag,
                                         shared,
                                     ) {
                                         stop_flag.store(true, Ordering::Release);
@@ -3274,7 +3275,6 @@ fn run_parallel_filter(
                         max_column,
                         &edits,
                         max_record_bytes,
-                        &stop_flag,
                         shared,
                     ) {
                         stop_flag.store(true, Ordering::Release);
@@ -3290,6 +3290,13 @@ fn run_parallel_filter(
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
+        }
+
+        // The last merge can stop early without another turn of the loop above.
+        if shared.cancel_requested.load(Ordering::Acquire) {
+            stop_flag.store(true, Ordering::Release);
+            shared.cancelled.store(true, Ordering::Release);
+            return Ok(());
         }
 
         if !shared.bounded_scan

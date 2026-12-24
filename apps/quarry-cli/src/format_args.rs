@@ -55,12 +55,15 @@ impl FormatArgs {
     }
 
     /// Settles each setting: explicit option, then the profile, then automatic detection.
+    /// Settings that are valid alone can still conflict, so the result is checked too.
     pub(super) fn resolve(&self) -> CliResult<FormatProfile> {
         let profile = match &self.profile {
             Some(name) => store()?.load(name)?,
             None => FormatProfile::default(),
         };
-        Ok(self.over(profile))
+        let format = self.over(profile);
+        format.validate()?;
+        Ok(format)
     }
 
     /// Like [`Self::resolve`], for commands that cannot leave out preamble rows.
@@ -207,7 +210,7 @@ fn save(store: &FormatProfileStore, args: &[String]) -> CliResult<()> {
     if profile == FormatProfile::default() {
         return Err("choose at least one setting other than auto".into());
     }
-    store.save(&name, &profile, replace).map_err(|error| {
+    let saved = store.save(&name, &profile, replace).map_err(|error| {
         let hint = match error {
             quarry_core::format_profile::FormatProfileError::AlreadyExists(_) => {
                 " Add --replace to overwrite it."
@@ -216,7 +219,7 @@ fn save(store: &FormatProfileStore, args: &[String]) -> CliResult<()> {
         };
         format!("{error}{hint}")
     })?;
-    print_profile(&name, &profile);
+    print_profile(&saved, &profile);
     Ok(())
 }
 

@@ -13319,6 +13319,28 @@ fn format_profiles_are_saved_replaced_and_deleted_from_the_popover(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn replacing_a_profile_from_the_popover_uses_the_typed_spelling(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (win, _, _, store) = open_bank_export(cx, dir.path(), &[("Bank", BANK_PROFILE)]);
+    let lower = store.directory().join("bank.toml");
+    let case_sensitive = !lower.exists();
+    if case_sensitive {
+        std::fs::write(&lower, "version = 1\nheader = \"none\"\n").unwrap();
+    }
+    let before = store.load("Bank").unwrap();
+
+    open_format_popover(cx, win);
+    pick_below(cx, win, "format-delimiter", 3);
+    click(cx, win, "format-profile-save-as");
+    step(cx, win, |window, cx| window.input("bank", cx));
+    click(cx, win, "format-profile-save");
+    assert_eq!(store.load("bank").unwrap().delimiter, Some(b'|'));
+    if case_sensitive {
+        assert_eq!(store.load("Bank").unwrap(), before);
+    }
+}
+
+#[gpui_kit::test]
 fn a_partial_profile_keeps_its_automatic_settings_after_a_reload(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let encoding = "version = 1\nencoding = \"windows1252\"\n";

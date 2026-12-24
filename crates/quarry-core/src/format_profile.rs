@@ -441,21 +441,25 @@ impl FormatProfileStore {
     }
 
     /// Saves a profile atomically. Without `replace`, an existing name is an error, also
-    /// when only its capitalization differs.
+    /// when only its capitalization differs. Returns the name it was saved under, which
+    /// keeps the capitalization of a replaced profile.
     pub fn save(
         &self,
         name: &str,
         profile: &FormatProfile,
         replace: bool,
-    ) -> Result<(), FormatProfileError> {
+    ) -> Result<String, FormatProfileError> {
         validate_profile_name(name)?;
         profile.validate().map_err(FormatProfileError::Invalid)?;
         let dir = self.create()?;
         let content = profile.to_toml();
-        let written = match self.existing_name(&dir, name)? {
-            Some(saved) if !replace => return Err(FormatProfileError::AlreadyExists(saved)),
+        let existing = self.existing_name(&dir, name)?;
+        let written = match &existing {
+            Some(saved) if !replace => {
+                return Err(FormatProfileError::AlreadyExists(saved.clone()));
+            }
             Some(saved) => {
-                let file_name = file_name(&saved);
+                let file_name = file_name(saved);
                 // Renaming over the entry would also replace a symbolic link or a folder.
                 dir.open_regular_file(Path::new(&file_name)).and_then(|_| {
                     dir.replace_regular_file_atomically(&file_name, content.as_bytes())
@@ -466,7 +470,8 @@ impl FormatProfileStore {
         written.map_err(|error| match error.kind() {
             io::ErrorKind::AlreadyExists => FormatProfileError::AlreadyExists(name.to_owned()),
             _ => self.io_error("save the profile in", &error),
-        })
+        })?;
+        Ok(existing.unwrap_or_else(|| name.to_owned()))
     }
 
     /// The saved spelling of `name`: the same one if it exists, else the only one that
@@ -483,11 +488,14 @@ impl FormatProfileStore {
         if names.iter().any(|saved| saved == name) {
             return Ok(Some(name.to_owned()));
         }
-        match (variants.next(), variants.next()) {
-            (None, _) if incomplete => Err(FormatProfileError::Invalid(format!(
+        // Files beyond the scan could have this name or another spelling of it.
+        if incomplete {
+            return Err(FormatProfileError::Invalid(format!(
                 "{} holds too many files to tell whether \"{name}\" is taken.",
                 self.directory().display()
-            ))),
+            )));
+        }
+        match (variants.next(), variants.next()) {
             (None, _) => Ok(None),
             (Some(only), None) => Ok(Some(only.clone())),
             (Some(first), Some(second)) => Err(FormatProfileError::Invalid(format!(
@@ -753,7 +761,7 @@ mod tests {
         for result in [
             store.load("../a").map(drop),
             store.delete("../a"),
-            store.save("../a", &BANK, true),
+            store.save("../a", &BANK, true).map(drop),
         ] {
             assert!(matches!(result, Err(FormatProfileError::Invalid(_))));
         }
@@ -783,7 +791,7 @@ mod tests {
             );
         }
         assert_eq!(store.load("Bank"), Ok(BANK));
-        store.save("bank", &tab, true).unwrap();
+        assert_eq!(store.save("bank", &tab, true), Ok("Bank".into()));
         store.save("Archive", &BANK, false).unwrap();
         let list = store.list().unwrap();
         assert_eq!(
@@ -864,6 +872,7 @@ mod tests {
         }
         // Whether the scan saw "Bank" depends on the disk, but it never writes a second one.
         assert!(store.save("bank", &BANK, false).is_err());
+        assert!(store.save("bank", &FormatProfile::default(), true).is_err());
         assert!(store.save("Other", &BANK, false).is_err());
         assert_eq!(store.load("Bank"), Ok(BANK));
     }
