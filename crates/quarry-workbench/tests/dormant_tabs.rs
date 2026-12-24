@@ -3014,11 +3014,25 @@ fn reloading_an_unchanged_gzip_file_keeps_its_bookmarks() {
     finish_active_indexing(&mut scheduler, id);
     assert_eq!(bookmarked_rows(&scheduler, id), [7, 450]);
 
-    // Clearing them while the file is read again is final.
+    // Clearing them while the file is read again is final, also when none of them shows.
+    assert!(!toggle_bookmark(&mut scheduler, id, 7).unwrap());
     let pause = Pause::new(&path, Checkpoint::BeforeSourceCheck);
     reload(&mut scheduler, id, open_options());
+    assert!(bookmarked_rows(&scheduler, id).is_empty());
+    let context = quarry_workbench::CommandContext {
+        window: WindowId::PRIMARY,
+        active_tab: scheduler.tab(id).unwrap(),
+        open_document_count: 1,
+        write_slot_available: true,
+        external_modal_blocked: false,
+        text_field_focused: false,
+        show_all_whitespace: false,
+    };
+    let enabled = |command| quarry_workbench::evaluate_command(command, &context).enabled;
+    assert!(enabled(quarry_workbench::CommandId::ClearBookmarks));
+    assert!(!enabled(quarry_workbench::CommandId::NextBookmark));
     let doc = scheduler.tab_mut(id).unwrap().document.as_mut().unwrap();
-    doc.clear_bookmarks();
+    assert_eq!(doc.clear_bookmarks(), 1);
     drop(pause);
     finish_active_indexing(&mut scheduler, id);
     assert!(bookmarked_rows(&scheduler, id).is_empty());

@@ -110,6 +110,8 @@ pub struct DocumentSnapshot {
     pub section: Option<Box<SectionSnapshot>>,
     pub live_watch: LiveWatchUiSnapshot,
     pub bookmark_count: usize,
+    /// Bookmarks of a compressed file whose rows have not been read again yet.
+    pub waiting_bookmark_count: usize,
     pub bookmarks: Vec<BookmarkListEntry>,
     pub split_at_bookmarks_disabled_reason: Option<String>,
     pub delimiter: u8,
@@ -2461,6 +2463,7 @@ impl WorkbenchController {
             section,
             live_watch,
             bookmark_count,
+            waiting_bookmark_count: doc.waiting_bookmark_count(),
             bookmarks,
             split_at_bookmarks_disabled_reason,
             delimiter: doc.session.dialect.delimiter,

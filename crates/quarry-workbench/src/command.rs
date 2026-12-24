@@ -471,9 +471,12 @@ pub fn evaluate_command(command: CommandId, ctx: &CommandContext<'_>) -> Command
             document.is_some_and(|doc| !doc.filter_active() && !doc.is_live_watching())
         }
         CommandId::ToggleBookmark => document.is_some_and(Document::can_toggle_bookmark),
-        CommandId::NextBookmark | CommandId::PreviousBookmark | CommandId::ClearBookmarks => {
+        CommandId::NextBookmark | CommandId::PreviousBookmark => {
             document.is_some_and(|doc| !doc.source_changed && !doc.bookmarks.is_empty())
         }
+        CommandId::ClearBookmarks => document.is_some_and(|doc| {
+            !doc.source_changed && (!doc.bookmarks.is_empty() || doc.waiting_bookmark_count() > 0)
+        }),
         CommandId::ToggleBookmarksPanel => open,
         CommandId::SortRows | CommandId::FindDuplicates => structural_ready,
         CommandId::CleanupColumns | CommandId::MoveColumns | CommandId::DeleteSelectedColumns => {

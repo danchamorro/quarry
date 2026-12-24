@@ -340,15 +340,18 @@ impl Document {
     }
 
     /// Bookmarks that may still return, so new ones have to leave room for them.
-    pub(crate) fn waiting_bookmark_count(&self) -> usize {
+    pub fn waiting_bookmark_count(&self) -> usize {
         self.waiting_bookmarks()
             .map_or(0, |waiting| waiting.bookmarks.len())
     }
 
-    pub(crate) fn forget_waiting_bookmarks(&mut self) {
+    /// Drops the waiting bookmarks and returns how many there were.
+    pub(crate) fn forget_waiting_bookmarks(&mut self) -> usize {
+        let count = self.waiting_bookmark_count();
         if let Some(compressed) = self.compressed.as_mut() {
             compressed.waiting_bookmarks = None;
         }
+        count
     }
 
     pub fn is_compressed(&self) -> bool {

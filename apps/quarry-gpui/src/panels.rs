@@ -119,6 +119,7 @@ pub struct Panels {
     filter_status: Option<String>,
     export_status: Option<String>,
     bookmark_count: usize,
+    waiting_bookmark_count: usize,
     bookmarks: Vec<BookmarkListEntry>,
     speculative_section: bool,
     _subscriptions: Vec<Subscription>,
@@ -198,6 +199,7 @@ impl Panels {
             filter_status: None,
             export_status: None,
             bookmark_count: 0,
+            waiting_bookmark_count: 0,
             bookmarks: Vec::new(),
             speculative_section: false,
             _subscriptions: subscriptions,
@@ -247,6 +249,7 @@ impl Panels {
             self.live_watching = false;
             self.source_changed = false;
             self.bookmark_count = 0;
+            self.waiting_bookmark_count = 0;
             self.bookmarks.clear();
             self.speculative_section = false;
             self.format.detected.clear();
@@ -271,6 +274,7 @@ impl Panels {
         self.filter_status = info.filter_status.clone();
         self.export_status = info.export_status.clone();
         self.bookmark_count = info.bookmark_count;
+        self.waiting_bookmark_count = info.waiting_bookmark_count;
         self.bookmarks = info.bookmarks.clone();
         self.pinned = info.pinned_columns.clone();
         self.speculative_section = info
@@ -671,6 +675,7 @@ impl Panels {
         let height = (f32::from(window.viewport_size().height) - 270.).clamp(84., 300.);
         let count = self.bookmark_count;
         let has_bookmarks = count > 0;
+        let waiting = self.waiting_bookmark_count;
         let disabled = self.source_changed;
         let mut content = div()
             .flex()
@@ -683,7 +688,13 @@ impl Panels {
                 div().flex().items_center().justify_between().gap_2().child(
                     div()
                         .text_color(cx.theme().muted_foreground)
-                        .child(if has_bookmarks {
+                        .child(if waiting > 0 {
+                            format!(
+                                "{} shown · {} waiting for the full file",
+                                quarry_workbench::group_digits(count as u64),
+                                quarry_workbench::group_digits(waiting as u64)
+                            )
+                        } else if has_bookmarks {
                             format!(
                                 "{count} bookmark{} · session-only (max {})",
                                 if count == 1 { "" } else { "s" },
@@ -735,7 +746,7 @@ impl Panels {
                             .label("Clear All")
                             .ghost()
                             .small()
-                            .disabled(disabled || !has_bookmarks)
+                            .disabled(disabled || (!has_bookmarks && waiting == 0))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(PanelEvent::ClearBookmarks);
                             })),

@@ -4301,8 +4301,7 @@ impl Document {
     }
 
     pub fn clear_bookmarks(&mut self) -> usize {
-        self.forget_waiting_bookmarks();
-        self.bookmarks.clear()
+        self.forget_waiting_bookmarks() + self.bookmarks.clear()
     }
 
     /// Returns the next bookmarked row after `from_row` (wrapping around).
