@@ -106,9 +106,9 @@ pub struct CompressedDocument {
     /// The background pass stopped at text it could not read, so only a raw copy
     /// of the whole file can show where.
     unreadable_text: bool,
-    /// Bookmarks from before a reload. Those in the first rows show at once. The others
-    /// return when the whole file is read again and its rows are known to mean the same.
-    retained_bookmarks: Option<ReloadBookmarks>,
+    /// Bookmarks from before a reload that are not in the first rows. They return when the
+    /// whole file is read again and its rows are known to mean the same.
+    waiting_bookmarks: Option<ReloadBookmarks>,
 }
 
 /// Bookmarks of a document that is about to be reloaded, with the layout they belong to.
@@ -281,55 +281,57 @@ impl Document {
             compressed_size: bootstrap.compressed_size(),
             phase: Phase::Pending(Box::new(bootstrap)),
             unreadable_text: false,
-            retained_bookmarks: None,
+            waiting_bookmarks: None,
         });
         Ok(document)
     }
 
+    fn waiting_bookmarks(&self) -> Option<&ReloadBookmarks> {
+        self.compressed.as_ref()?.waiting_bookmarks.as_ref()
+    }
+
     /// The bookmarks to carry through a reload, also when an earlier reload is unfinished.
     pub(crate) fn bookmarks_for_reload(&self) -> Option<ReloadBookmarks> {
-        let retained = self
-            .compressed
-            .as_ref()
-            .and_then(|compressed| compressed.retained_bookmarks.clone());
-        let carried = match retained {
-            Some(mut retained) => {
-                retained.bookmarks.merge_missing(&self.bookmarks, u64::MAX);
-                retained
-            }
-            None => ReloadBookmarks {
-                dialect: self.session.dialect,
-                data_start: self.data_start,
-                bookmarks: self.bookmarks.clone(),
-            },
+        if self.source_changed {
+            return None;
+        }
+        let mut carried = ReloadBookmarks {
+            dialect: self.session.dialect,
+            data_start: self.data_start,
+            bookmarks: self.bookmarks.clone(),
         };
-        (!self.source_changed && !carried.bookmarks.is_empty()).then_some(carried)
+        if let Some(waiting) = self.waiting_bookmarks() {
+            // Row numbers of two layouts mean different records, so they are never mixed.
+            if waiting.matches(self) {
+                carried.bookmarks.merge_missing(&waiting.bookmarks);
+            } else if carried.bookmarks.is_empty() {
+                carried = waiting.clone();
+            }
+        }
+        (!carried.bookmarks.is_empty()).then_some(carried)
     }
 
-    pub(crate) fn retain_bookmarks(&mut self, carried: ReloadBookmarks) {
+    /// Shows the carried bookmarks of the first rows and keeps the others waiting.
+    pub(crate) fn restore_bookmarks_while_reading(&mut self, mut carried: ReloadBookmarks) {
         if carried.matches(self) {
-            let end_row = self.available_rows();
-            self.bookmarks.merge_missing(&carried.bookmarks, end_row);
+            let waiting = carried.bookmarks.split_off(self.available_rows());
+            self.bookmarks = std::mem::replace(&mut carried.bookmarks, waiting);
         }
         if let Some(compressed) = self.compressed.as_mut() {
-            compressed.retained_bookmarks = Some(carried);
+            compressed.waiting_bookmarks = Some(carried);
         }
     }
 
-    pub(crate) fn forget_retained_bookmarks(&mut self) {
-        if let Some(compressed) = self.compressed.as_mut() {
-            compressed.retained_bookmarks = None;
-        }
+    /// Bookmarks that will return to this layout, so new ones have to leave room for them.
+    pub(crate) fn waiting_bookmark_count(&self) -> usize {
+        self.waiting_bookmarks()
+            .filter(|waiting| waiting.matches(self))
+            .map_or(0, |waiting| waiting.bookmarks.len())
     }
 
-    /// A bookmark the person removes meanwhile must not return.
-    pub(crate) fn forget_retained_bookmark(&mut self, row: u64) {
-        if let Some(retained) = self
-            .compressed
-            .as_mut()
-            .and_then(|compressed| compressed.retained_bookmarks.as_mut())
-        {
-            retained.bookmarks.remove_row(row);
+    pub(crate) fn forget_waiting_bookmarks(&mut self) {
+        if let Some(compressed) = self.compressed.as_mut() {
+            compressed.waiting_bookmarks = None;
         }
     }
 
@@ -616,7 +618,7 @@ impl Document {
             compressed_size: compressed.compressed_size,
             phase: Phase::Complete,
             unreadable_text: false,
-            retained_bookmarks: None,
+            waiting_bookmarks: None,
         });
         Some(document)
     }
@@ -723,19 +725,12 @@ impl Document {
             self.whitespace.invalidate_rows();
             self.bump_view_revision();
         }
-        let retained = self
+        let waiting = self
             .compressed
             .as_mut()
-            .and_then(|compressed| compressed.retained_bookmarks.take());
-        if let Some(retained) = retained {
-            if retained.matches(self) {
-                let end_row = self.progress.rows_scanned;
-                self.bookmarks.merge_missing(&retained.bookmarks, end_row);
-            } else {
-                for bookmark in retained.bookmarks.iter() {
-                    self.bookmarks.remove_row(bookmark.local_row);
-                }
-            }
+            .and_then(|compressed| compressed.waiting_bookmarks.take());
+        if let Some(waiting) = waiting.filter(|waiting| waiting.matches(self)) {
+            self.bookmarks.merge_missing(&waiting.bookmarks);
         }
         self.apply_indexed_width(width);
         self.refresh_column_headers();

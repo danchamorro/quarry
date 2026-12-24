@@ -1,6 +1,8 @@
 //! Frontend-neutral `Document` model, background job coordination, and working-copy lifecycle.
 
-use crate::bookmarks::{BookmarkSplitTarget, BookmarkTransform, RowBookmark, RowBookmarks};
+use crate::bookmarks::{
+    BookmarkSplitTarget, BookmarkTransform, MAX_ROW_BOOKMARKS, RowBookmark, RowBookmarks,
+};
 use crate::command::DocumentId;
 use crate::compressed;
 use crate::history::{
@@ -4276,13 +4278,13 @@ impl Document {
         }
         let offset = self.resolve_record_offset_for_row(local_row)?;
         let global_ordinal = self.bookmark_global_ordinal(local_row);
-        let added =
-            self.bookmarks
-                .toggle(local_row, self.source_generation, offset, global_ordinal)?;
-        if !added {
-            self.forget_retained_bookmark(local_row);
+        if !self.bookmarks.contains_row(local_row)
+            && self.bookmarks.len() + self.waiting_bookmark_count() >= MAX_ROW_BOOKMARKS
+        {
+            return Err(crate::bookmarks::limit_message());
         }
-        Ok(added)
+        self.bookmarks
+            .toggle(local_row, self.source_generation, offset, global_ordinal)
     }
 
     /// Toggles a bookmark on the currently selected/active data row.
@@ -4295,12 +4297,11 @@ impl Document {
     }
 
     pub fn remove_bookmark_row(&mut self, local_row: u64) -> bool {
-        self.forget_retained_bookmark(local_row);
         self.bookmarks.remove_row(local_row)
     }
 
     pub fn clear_bookmarks(&mut self) -> usize {
-        self.forget_retained_bookmarks();
+        self.forget_waiting_bookmarks();
         self.bookmarks.clear()
     }
 

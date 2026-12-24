@@ -2496,7 +2496,7 @@ impl WorkbenchScheduler {
             if replacement.decompressing() {
                 // Later rows are not known until the file is decompressed again.
                 replacement.source_generation = prev_generation;
-                replacement.retain_bookmarks(carried);
+                replacement.restore_bookmarks_while_reading(carried);
             } else if replacement.session.dialect == carried.dialect
                 && replacement.data_start == carried.data_start
             {
