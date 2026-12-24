@@ -28,9 +28,12 @@ use quarry_core::{
 
 mod convert;
 mod diagnostics;
+mod format_args;
 
 use diagnostics::Diagnostics;
 pub use diagnostics::report_error;
+use format_args::{FormatArgs, format_profile_command, reopen_options};
+use quarry_core::format_profile::parse_delimiter;
 
 type CliResult<T> = Result<T, Box<dyn Error>>;
 type SearchRun = (
@@ -72,6 +75,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> CliResult<()> {
         Some("suggest-date-format") => suggest_date_format_command(args.collect()),
         Some("duplicates") => duplicates_command(args.collect()),
         Some("combine") => combine_command(args.collect()),
+        Some("format-profile") => format_profile_command(args.collect()),
         Some("clear-index-cache") => clear_index_cache_command(args.collect()),
         Some("generate") => generate_command(args.collect()),
         Some("version" | "--version" | "-V") => {
@@ -91,7 +95,7 @@ fn inspect_command(args: Vec<String>) -> CliResult<()> {
     use quarry_core::{
         InspectionEdits, InspectionJob, InspectionOptions, InspectionStatus, RecoveryJob,
     };
-    let mut options = InspectionOptions::default();
+    let mut format = FormatArgs::default();
     let mut path = None;
     let mut details = false;
     let mut omitted = BTreeSet::new();
@@ -104,10 +108,8 @@ fn inspect_command(args: Vec<String>) -> CliResult<()> {
         match arg.as_str() {
             "--details" => details = true,
             "--require-checksum" => compressed.require_checksum = true,
-            "--delimiter"
-            | "--header"
-            | "--encoding"
-            | "--omit-findings"
+            option if FormatArgs::accepts(option) => format.parse(&args, &mut cursor)?,
+            "--omit-findings"
             | "--output"
             | "--temp-dir"
             | "--max-decompressed-bytes"
@@ -115,9 +117,6 @@ fn inspect_command(args: Vec<String>) -> CliResult<()> {
                 cursor += 1;
                 let value = args.get(cursor).ok_or("missing option value")?;
                 match arg.as_str() {
-                    "--delimiter" => options.delimiter = Some(parse_delimiter(value)?),
-                    "--header" => options.header_mode = parse_header_mode(value)?,
-                    "--encoding" => options.encoding = parse_encoding(value)?,
                     "--output" => output = Some(PathBuf::from(value)),
                     "--omit-findings" => {
                         for item in value.split(',') {
@@ -145,6 +144,13 @@ fn inspect_command(args: Vec<String>) -> CliResult<()> {
         return Err("recovery needs both --omit-findings and --output".into());
     }
     let path = path.ok_or("inspect requires a file")?;
+    let format = format.resolve_without_preamble("inspect")?;
+    let options = InspectionOptions {
+        delimiter: format.delimiter,
+        header_mode: format.header_mode,
+        encoding: format.encoding,
+        ..InspectionOptions::default()
+    };
     if let Some(output) = &output {
         reject_compressed_output(output)?;
     }
@@ -243,10 +249,10 @@ fn print_help() {
     println!(
         "Quarry\n\n\
          Usage:\n  \
-           quarry inspect <FILE> [--delimiter ,] [--header auto|first-row|none] [--details] \
+           quarry inspect <FILE> [FORMAT] [--details] \
          [--omit-findings 1,2 --output FILE] [--cancel-after-bytes N] \
          [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
-           quarry open <FILE> [--rows 100] [--delimiter ,] [--jump ROW] \
+           quarry open <FILE> [--rows 100] [FORMAT] [--jump ROW] \
          [--jump-count 5] [--cache-state unknown|cold|warm] [--metrics-only] [--no-wait] \
          [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry viewport <FILE> [--iterations 500] [--rows 100] \
@@ -258,12 +264,12 @@ fn print_help() {
          [--cache-state unknown|warm] [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry filter <FILE> (--where EXPR | --column N --operator contains|equals|not-equals|regex|gt|gte|lt|lte|between \
          --value VALUE [--upper-bound VALUE] [--and N OPERATOR VALUE [UPPER]]...) \
-         [--ignore-case] [--delimiter ,] [--header auto|first-row|none] [--cancel-after-bytes N] \
+         [--ignore-case] [FORMAT] [--cancel-after-bytes N] \
          [--cache-state unknown|cold|warm] [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry export <FILE> --output FILE (--where EXPR | --column N \
          --operator contains|equals|not-equals|regex|gt|gte|lt|lte|between --value VALUE \
          [--upper-bound VALUE] [--and N OPERATOR VALUE [UPPER]]...) \
-         [--ignore-case] [--delimiter ,] [--header auto|first-row|none] [--cancel-after-bytes N] \
+         [--ignore-case] [FORMAT] [--cancel-after-bytes N] \
          [--cache-state unknown|cold|warm] [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry edit-save-as <FILE> --output FILE \
          --edit DATA_ROW COLUMN VALUE [--edit DATA_ROW COLUMN VALUE]... \
@@ -279,15 +285,15 @@ fn print_help() {
            quarry sort-save-as <SOURCE> <DESTINATION> (--column N --order asc|desc | --mode shuffle|reverse) \
          [--mode text|natural|number|date|characters|words|shuffle|reverse] \
          [--ignore-case] [--date-format ymd|mdy|dmy|datetime|rfc3339] \
-         [--seed N] [--delimiter ,] [--header auto|first-row|none] \
+         [--seed N] [FORMAT] \
          [--temp-dir DIRECTORY] [--threads N] [--memory-budget SIZE] \
          [--cancel-after-bytes N] [--cache-state unknown|cold|warm]\n  \
            quarry suggest-date-format <FILE> --column N [--max-rows N] [--max-bytes N] \
-         [--delimiter ,] [--header auto|first-row|none] \
+         [FORMAT] \
          [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
            quarry duplicates <FILE> (--columns 1,2 | --all-fields) [--match-case] [--output FILE] \
          [--temp-dir DIRECTORY] [--threads N] [--memory-budget SIZE] \
-         [--delimiter ,] [--header auto|first-row|none] \
+         [FORMAT] \
          [--cancel-after-bytes N] [--cache-state unknown|cold|warm]\n  \
            quarry combine (<FILE>... | --folder DIRECTORY [--glob '*.csv'] [--max-depth 0]) \
          [--output FILE] [--mode strict|align-by-header] [--header-match exact|normalized] \
@@ -298,11 +304,18 @@ fn print_help() {
          (--output FILE|- | --check | --preview N | --typescript | --schema) [--help]\n  \
            quarry convert-utf8 <FILE> --output FILE [--edit DATA_ROW COLUMN VALUE]... \
          [--temp-dir DIRECTORY] [--max-decompressed-bytes N] [--require-checksum]\n  \
+           quarry format-profile list|show NAME|save NAME [FORMAT] [--replace]|delete NAME\n  \
            quarry clear-index-cache [--index-cache-dir DIRECTORY]\n  \
            quarry generate --size 10GB --columns 40 --delimiter , \
          --output FILE [--seed 1]\n  \
            quarry --version\n\n\
-         Commands that read an input file accept --encoding auto|utf8|utf16le|utf16be|windows1252|latin1; generate does not.\n\
+         FORMAT options work in every command that reads a delimited file; generate takes only --delimiter:\n  \
+           --delimiter auto|tab|CHAR  --header auto|first-row|none  --header-offset N\n  \
+           --encoding auto|utf8|utf16le|utf16be|windows1252|latin1\n  \
+           --format-profile NAME  Settings saved with quarry format-profile or in the desktop app.\n\
+         An option takes priority over the profile. Settings missing from both are detected automatically.\n\
+         combine and inspect cannot skip preamble rows, so they reject a header offset above 0.\n\
+         combine has no automatic header mode; use --header first-row or none.\n\
          Parallel engine commands accept --threads N (default: available_parallelism - 1).\n\
          --memory-budget accepts byte counts or size suffixes (for example 512MB, 512MiB, 1GB).\n\
          Indexing commands (open, viewport, search) accept --no-index-cache and --index-cache-dir DIRECTORY.\n\
@@ -366,13 +379,10 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
     let mut output: Option<PathBuf> = None;
     let mut schema_mode = CombineSchemaMode::Strict;
     let mut header_match = HeaderMatchMode::Exact;
-    let mut has_header = true;
-    let mut header_explicit = false;
+    let mut format = FormatArgs::default();
     let mut include_source_col = false;
     let mut source_col_name = SourceFileColumnOptions::default().column_name;
     let mut sort_natural = false;
-    let mut delimiter: Option<u8> = None;
-    let mut encoding: Option<Encoding> = None;
 
     let mut cursor = 0;
     while cursor < args.len() {
@@ -427,20 +437,10 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
                 };
                 cursor += 2;
             }
-            "--header" => {
-                let value = require_value("--header", &args, cursor)?;
-                has_header = match value.as_str() {
-                    "first-row" => true,
-                    "none" => false,
-                    other => {
-                        return Err(format!(
-                            "invalid --header {other:?}; combine requires first-row or none"
-                        )
-                        .into());
-                    }
-                };
-                header_explicit = true;
-                cursor += 2;
+            option if FormatArgs::accepts(option) => {
+                require_value(option, &args, cursor)?;
+                format.parse(&args, &mut cursor)?;
+                cursor += 1;
             }
             "--source-file-column" => {
                 include_source_col = true;
@@ -454,16 +454,6 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
             "--sort-natural" => {
                 sort_natural = true;
                 cursor += 1;
-            }
-            "--delimiter" => {
-                let value = require_value("--delimiter", &args, cursor)?;
-                delimiter = Some(parse_delimiter(&value)?);
-                cursor += 2;
-            }
-            "--encoding" => {
-                let value = require_value("--encoding", &args, cursor)?;
-                encoding = parse_encoding(&value)?;
-                cursor += 2;
             }
             flag if flag.starts_with("--folder=") => {
                 folder = Some(PathBuf::from(flag.trim_start_matches("--folder=")));
@@ -506,7 +496,13 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
     if folder.is_some() && !files.is_empty() {
         return Err("pass either explicit input files or --folder, not both".into());
     }
-    if header_explicit && !has_header && schema_mode == CombineSchemaMode::AlignByHeader {
+    if format.header_mode() == Some(HeaderMode::Auto) {
+        return Err("invalid --header \"auto\"; combine requires first-row or none".into());
+    }
+    let format = format.resolve_without_preamble("combine")?;
+    // Combine checks headers across files, so an automatic setting means a header row.
+    let has_header = format.header_mode != HeaderMode::NoHeader;
+    if !has_header && schema_mode == CombineSchemaMode::AlignByHeader {
         return Err(
             "Align-by-header mode requires a header row in every input file (use --mode strict for headerless files)"
                 .into(),
@@ -547,7 +543,7 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
     }
 
     let options = CombineOptions {
-        delimiter,
+        delimiter: format.delimiter,
         has_header,
         schema_mode,
         header_match,
@@ -558,7 +554,7 @@ fn combine_command(args: Vec<String>) -> CliResult<()> {
         expansion_guard,
     };
 
-    let plan = check_combine_files_with_encoding(files, options, encoding)?
+    let plan = check_combine_files_with_encoding(files, options, format.encoding)?
         .wait()?
         .ok_or("combine check was cancelled")?;
 
@@ -750,9 +746,7 @@ fn parse_and_filter(args: &[String], cursor: &mut usize) -> CliResult<FilterPred
 }
 
 fn filter_command(args: Vec<String>) -> CliResult<()> {
-    let mut encoding = None;
-    let mut delimiter = None;
-    let mut header_mode = HeaderMode::Auto;
+    let mut format = FormatArgs::default();
     let mut path = None;
     let mut where_expr = None;
     let mut column = None;
@@ -769,11 +763,7 @@ fn filter_command(args: Vec<String>) -> CliResult<()> {
 
     while cursor < args.len() {
         match args[cursor].as_str() {
-            "--encoding" => encoding = parse_encoding(value(&args, &mut cursor, "--encoding")?)?,
-            "--delimiter" => {
-                delimiter = Some(parse_delimiter(value(&args, &mut cursor, "--delimiter")?)?)
-            }
-            "--header" => header_mode = parse_header_mode(value(&args, &mut cursor, "--header")?)?,
+            option if FormatArgs::accepts(option) => format.parse(&args, &mut cursor)?,
             "--where" => {
                 if where_expr.is_some() {
                     return Err("--where may only be specified once".into());
@@ -825,6 +815,7 @@ fn filter_command(args: Vec<String>) -> CliResult<()> {
     }
 
     let path = path.ok_or("filter requires a file path")?;
+    let format = format.resolve()?;
     let prebuilt_query = if where_expr.is_some() {
         if column.is_some()
             || operator.is_some()
@@ -863,15 +854,10 @@ fn filter_command(args: Vec<String>) -> CliResult<()> {
         Some(query)
     };
 
-    let open_options = OpenOptions {
-        delimiter,
-        header_mode,
-        ..OpenOptions::default()
-    };
     let (input, query) = open_input_for_filter(
         &path,
-        open_options,
-        encoding,
+        format.open_options(),
+        format.encoding,
         &compressed,
         prebuilt_query,
         where_expr.as_deref(),
@@ -951,7 +937,7 @@ fn filter_command(args: Vec<String>) -> CliResult<()> {
         Some(first) => println!(
             "First match: ordinal {}, data row {}, record offset {}",
             first.match_ordinal + 1,
-            physical_to_data_row(first.row, session.dialect.has_header),
+            physical_to_data_row(first.row, session.data_start_row()),
             first.record_offset
         ),
         None => println!("First match: none"),
@@ -960,7 +946,7 @@ fn filter_command(args: Vec<String>) -> CliResult<()> {
         Some(last) => println!(
             "Last sampled match: ordinal {}, data row {}, record offset {}",
             last.match_ordinal + 1,
-            physical_to_data_row(last.row, session.dialect.has_header),
+            physical_to_data_row(last.row, session.data_start_row()),
             last.record_offset
         ),
         None => println!("Last sampled match: none"),
@@ -1034,9 +1020,7 @@ fn wait_for_filter(
 }
 
 fn export_command(args: Vec<String>) -> CliResult<()> {
-    let mut encoding = None;
-    let mut delimiter = None;
-    let mut header_mode = HeaderMode::Auto;
+    let mut format = FormatArgs::default();
     let mut path = None;
     let mut destination = None;
     let mut where_expr = None;
@@ -1054,11 +1038,7 @@ fn export_command(args: Vec<String>) -> CliResult<()> {
 
     while cursor < args.len() {
         match args[cursor].as_str() {
-            "--encoding" => encoding = parse_encoding(value(&args, &mut cursor, "--encoding")?)?,
-            "--delimiter" => {
-                delimiter = Some(parse_delimiter(value(&args, &mut cursor, "--delimiter")?)?)
-            }
-            "--header" => header_mode = parse_header_mode(value(&args, &mut cursor, "--header")?)?,
+            option if FormatArgs::accepts(option) => format.parse(&args, &mut cursor)?,
             "--output" => destination = Some(PathBuf::from(value(&args, &mut cursor, "--output")?)),
             "--where" => {
                 if where_expr.is_some() {
@@ -1111,6 +1091,7 @@ fn export_command(args: Vec<String>) -> CliResult<()> {
     }
 
     let path = path.ok_or("export requires a file path")?;
+    let format = format.resolve()?;
     let destination = destination.ok_or("export requires --output")?;
     reject_compressed_output(&destination)?;
     let prebuilt_query = if where_expr.is_some() {
@@ -1151,15 +1132,10 @@ fn export_command(args: Vec<String>) -> CliResult<()> {
         Some(query)
     };
 
-    let open_options = OpenOptions {
-        delimiter,
-        header_mode,
-        ..OpenOptions::default()
-    };
     let (input, query) = open_input_for_filter(
         &path,
-        open_options,
-        encoding,
+        format.open_options(),
+        format.encoding,
         &compressed,
         prebuilt_query,
         where_expr.as_deref(),
@@ -1348,7 +1324,7 @@ fn edit_save_as_command(args: Vec<String>) -> CliResult<()> {
 }
 
 fn save_copy_command(args: Vec<String>, utf8: bool) -> CliResult<()> {
-    let mut encoding = None;
+    let mut format = FormatArgs::default();
     let mut path = None;
     let mut destination = None;
     let mut requested_edits = Vec::new();
@@ -1360,7 +1336,7 @@ fn save_copy_command(args: Vec<String>, utf8: bool) -> CliResult<()> {
 
     while cursor < args.len() {
         match args[cursor].as_str() {
-            "--encoding" => encoding = parse_encoding(value(&args, &mut cursor, "--encoding")?)?,
+            option if FormatArgs::accepts(option) => format.parse(&args, &mut cursor)?,
             "--output" => destination = Some(PathBuf::from(value(&args, &mut cursor, "--output")?)),
             "--edit" => {
                 let operands = args
@@ -1404,6 +1380,7 @@ fn save_copy_command(args: Vec<String>, utf8: bool) -> CliResult<()> {
     }
 
     let path = path.ok_or("edit-save-as requires a file path")?;
+    let format = format.resolve()?;
     let destination = destination.ok_or("edit-save-as requires --output")?;
     if requested_edits.is_empty() && !utf8 {
         return Err("edit-save-as requires at least one --edit".into());
@@ -1421,7 +1398,7 @@ fn save_copy_command(args: Vec<String>, utf8: bool) -> CliResult<()> {
                 .into(),
         );
     }
-    let input = open_input(&path, OpenOptions::default(), encoding, &compressed)?;
+    let input = open_input(&path, format.open_options(), format.encoding, &compressed)?;
     let session = &input.session;
     if cancel_after_bytes.is_some_and(|bytes| bytes >= session.file_size) {
         return Err("cancel-after-bytes must be less than file size".into());
@@ -1432,7 +1409,7 @@ fn save_copy_command(args: Vec<String>, utf8: bool) -> CliResult<()> {
         let row = requested
             .data_row
             .checked_sub(1)
-            .and_then(|row| row.checked_add(u64::from(session.dialect.has_header)))
+            .and_then(|row| row.checked_add(session.data_start_row()))
             .ok_or("edit position is out of range")?;
         let column = requested.column - 1;
         if cell_edits
@@ -1592,7 +1569,7 @@ fn save_copy_command(args: Vec<String>, utf8: bool) -> CliResult<()> {
 }
 
 fn replace_all_save_as_command(args: Vec<String>) -> CliResult<()> {
-    let mut encoding = None;
+    let mut format = FormatArgs::default();
     let mut path = None;
     let mut destination = None;
     let mut query = None;
@@ -1604,7 +1581,7 @@ fn replace_all_save_as_command(args: Vec<String>) -> CliResult<()> {
 
     while cursor < args.len() {
         match args[cursor].as_str() {
-            "--encoding" => encoding = parse_encoding(value(&args, &mut cursor, "--encoding")?)?,
+            option if FormatArgs::accepts(option) => format.parse(&args, &mut cursor)?,
             "--output" => destination = Some(PathBuf::from(value(&args, &mut cursor, "--output")?)),
             "--query" => query = Some(value(&args, &mut cursor, "--query")?.as_bytes().to_vec()),
             "--replacement" => {
@@ -1637,6 +1614,7 @@ fn replace_all_save_as_command(args: Vec<String>) -> CliResult<()> {
     }
 
     let path = path.ok_or("replace-all-save-as requires a file path")?;
+    let format = format.resolve()?;
     let destination = destination.ok_or("replace-all-save-as requires --output")?;
     let query = query.ok_or("replace-all-save-as requires --query")?;
     let replacement = replacement.ok_or("replace-all-save-as requires --replacement")?;
@@ -1652,7 +1630,7 @@ fn replace_all_save_as_command(args: Vec<String>) -> CliResult<()> {
 
     reject_compressed_output(&destination)?;
     reject_compressed_input(&path, "replace-all-save-as")?;
-    let session = Session::open_with_encoding(&path, OpenOptions::default(), encoding)?;
+    let session = Session::open_with_encoding(&path, format.open_options(), format.encoding)?;
     if cancel_after_bytes.is_some_and(|bytes| bytes >= session.file_size) {
         return Err("cancel-after-bytes must be less than file size".into());
     }
@@ -1818,14 +1796,12 @@ enum RequestedColumnTransformation {
 }
 
 fn duplicates_command(args: Vec<String>) -> CliResult<()> {
-    let mut encoding = None;
+    let mut format = FormatArgs::default();
     let mut source = None;
     let mut destination = None;
     let mut temporary_directory = None;
     let mut columns = None;
     let mut case_sensitivity = CaseSensitivity::Insensitive;
-    let mut delimiter = None;
-    let mut header_mode = HeaderMode::Auto;
     let mut all_fields = false;
     let mut cancel_after_bytes = None;
     let mut cache_state = "unknown".to_owned();
@@ -1834,7 +1810,7 @@ fn duplicates_command(args: Vec<String>) -> CliResult<()> {
     let mut cursor = 0;
     while cursor < args.len() {
         match args[cursor].as_str() {
-            "--encoding" => encoding = parse_encoding(value(&args, &mut cursor, "--encoding")?)?,
+            option if FormatArgs::accepts(option) => format.parse(&args, &mut cursor)?,
             "--columns" => {
                 let selected = value(&args, &mut cursor, "--columns")?
                     .split(',')
@@ -1854,10 +1830,6 @@ fn duplicates_command(args: Vec<String>) -> CliResult<()> {
             "--temp-dir" => {
                 temporary_directory = Some(PathBuf::from(value(&args, &mut cursor, "--temp-dir")?))
             }
-            "--delimiter" => {
-                delimiter = Some(parse_delimiter(value(&args, &mut cursor, "--delimiter")?)?)
-            }
-            "--header" => header_mode = parse_header_mode(value(&args, &mut cursor, "--header")?)?,
             "--cancel-after-bytes" => {
                 cancel_after_bytes =
                     Some(value(&args, &mut cursor, "--cancel-after-bytes")?.parse::<u64>()?)
@@ -1887,6 +1859,7 @@ fn duplicates_command(args: Vec<String>) -> CliResult<()> {
         cursor += 1;
     }
     let source = source.ok_or("duplicates requires a file path")?;
+    let format = format.resolve()?;
     let target = match (all_fields, columns) {
         (true, Some(_)) => {
             return Err("duplicates accepts either --columns or --all-fields, not both".into());
@@ -1902,15 +1875,7 @@ fn duplicates_command(args: Vec<String>) -> CliResult<()> {
         reject_compressed_output(destination)?;
     }
     reject_compressed_input(&source, "duplicates")?;
-    let session = Session::open_with_encoding(
-        &source,
-        OpenOptions {
-            delimiter,
-            header_mode,
-            ..OpenOptions::default()
-        },
-        encoding,
-    )?;
+    let session = Session::open_with_encoding(&source, format.open_options(), format.encoding)?;
     if cancel_after_bytes.is_some_and(|bytes| bytes >= session.file_size) {
         return Err("cancel-after-bytes must be less than file size".into());
     }
@@ -1926,6 +1891,7 @@ fn duplicates_command(args: Vec<String>) -> CliResult<()> {
         "Source indexing time: {:.3} s (before duplicates)",
         source_index_started.elapsed().as_secs_f64()
     );
+    check_header_band(&session, &source_index)?;
 
     // Analysis needs a private candidate, which is removed on both success and error.
     let analysis_directory = if destination.is_none() {
@@ -1995,7 +1961,7 @@ fn duplicates_command(args: Vec<String>) -> CliResult<()> {
                     || summary.retained_rows != progress.retained_rows
                     || summary.bytes_written != progress.bytes_written
                     || bytes != summary.bytes_written
-                    || summary.header_rows != u64::from(session.dialect.has_header)
+                    || summary.header_rows != session.data_start_row()
                 {
                     return Err("duplicate output does not match completed progress".into());
                 }
@@ -2179,18 +2145,16 @@ fn wait_for_duplicates(
 }
 
 fn suggest_date_format_command(args: Vec<String>) -> CliResult<()> {
-    let mut encoding = None;
+    let mut format = FormatArgs::default();
     let mut path = None;
     let mut column = None;
-    let mut delimiter = None;
-    let mut header_mode = HeaderMode::Auto;
     let mut config = DateFormatSuggestionConfig::default();
     let mut compressed = CompressedArgs::default();
     let mut cursor = 0;
 
     while cursor < args.len() {
         match args[cursor].as_str() {
-            "--encoding" => encoding = parse_encoding(value(&args, &mut cursor, "--encoding")?)?,
+            option if FormatArgs::accepts(option) => format.parse(&args, &mut cursor)?,
             "--column" => column = Some(value(&args, &mut cursor, "--column")?.parse::<usize>()?),
             "--max-rows" => {
                 config.max_rows = value(&args, &mut cursor, "--max-rows")?.parse::<usize>()?;
@@ -2198,10 +2162,6 @@ fn suggest_date_format_command(args: Vec<String>) -> CliResult<()> {
             "--max-bytes" => {
                 config.max_bytes = value(&args, &mut cursor, "--max-bytes")?.parse::<usize>()?;
             }
-            "--delimiter" => {
-                delimiter = Some(parse_delimiter(value(&args, &mut cursor, "--delimiter")?)?)
-            }
-            "--header" => header_mode = parse_header_mode(value(&args, &mut cursor, "--header")?)?,
             "--temp-dir" | "--max-decompressed-bytes" | "--require-checksum" => {
                 compressed.parse(&args, &mut cursor)?
             }
@@ -2215,20 +2175,12 @@ fn suggest_date_format_command(args: Vec<String>) -> CliResult<()> {
     }
 
     let path = path.ok_or("suggest-date-format requires a file path")?;
+    let format = format.resolve()?;
     let column = column.ok_or("suggest-date-format requires --column")?;
     if column == 0 {
         return Err("column must be at least 1".into());
     }
-    let input = open_input(
-        &path,
-        OpenOptions {
-            delimiter,
-            header_mode,
-            ..OpenOptions::default()
-        },
-        encoding,
-        &compressed,
-    )?;
+    let input = open_input(&path, format.open_options(), format.encoding, &compressed)?;
     let suggestion =
         input
             .session
@@ -2272,7 +2224,7 @@ fn suggest_date_format_command(args: Vec<String>) -> CliResult<()> {
 }
 
 fn sort_save_as_command(args: Vec<String>) -> CliResult<()> {
-    let mut encoding = None;
+    let mut format = FormatArgs::default();
     let mut source = None;
     let mut destination = None;
     let mut temporary_directory = None;
@@ -2283,8 +2235,6 @@ fn sort_save_as_command(args: Vec<String>) -> CliResult<()> {
     let mut ignore_case_requested = false;
     let mut date_format = None;
     let mut shuffle_seed = None;
-    let mut delimiter = None;
-    let mut header_mode = HeaderMode::Auto;
     let mut cancel_after_bytes = None;
     let mut cache_state = "unknown".to_owned();
     let mut threads = None;
@@ -2293,7 +2243,7 @@ fn sort_save_as_command(args: Vec<String>) -> CliResult<()> {
 
     while cursor < args.len() {
         match args[cursor].as_str() {
-            "--encoding" => encoding = parse_encoding(value(&args, &mut cursor, "--encoding")?)?,
+            option if FormatArgs::accepts(option) => format.parse(&args, &mut cursor)?,
             "--column" => column = Some(value(&args, &mut cursor, "--column")?.parse::<usize>()?),
             "--order" => {
                 direction = Some(parse_sort_direction(value(&args, &mut cursor, "--order")?)?)
@@ -2335,10 +2285,6 @@ fn sort_save_as_command(args: Vec<String>) -> CliResult<()> {
                 });
             }
             "--seed" => shuffle_seed = Some(value(&args, &mut cursor, "--seed")?.parse::<u64>()?),
-            "--delimiter" => {
-                delimiter = Some(parse_delimiter(value(&args, &mut cursor, "--delimiter")?)?)
-            }
-            "--header" => header_mode = parse_header_mode(value(&args, &mut cursor, "--header")?)?,
             "--temp-dir" => {
                 temporary_directory = Some(PathBuf::from(value(&args, &mut cursor, "--temp-dir")?))
             }
@@ -2373,6 +2319,7 @@ fn sort_save_as_command(args: Vec<String>) -> CliResult<()> {
     }
 
     let source = source.ok_or("sort-save-as requires a source file path")?;
+    let format = format.resolve()?;
     let destination = destination.ok_or("sort-save-as requires a destination file path")?;
     if let SortMode::DateTime { format } = &mut mode {
         *format = date_format.ok_or("--mode date requires --date-format")?;
@@ -2413,15 +2360,7 @@ fn sort_save_as_command(args: Vec<String>) -> CliResult<()> {
 
     reject_compressed_output(&destination)?;
     reject_compressed_input(&source, "sort-save-as")?;
-    let session = Session::open_with_encoding(
-        &source,
-        OpenOptions {
-            delimiter,
-            header_mode,
-            ..OpenOptions::default()
-        },
-        encoding,
-    )?;
+    let session = Session::open_with_encoding(&source, format.open_options(), format.encoding)?;
     if cancel_after_bytes.is_some_and(|bytes| bytes >= session.file_size) {
         return Err("cancel-after-bytes must be less than file size".into());
     }
@@ -2437,6 +2376,7 @@ fn sort_save_as_command(args: Vec<String>) -> CliResult<()> {
         "Source indexing time: {:.3} s (before sort)",
         source_index_started.elapsed().as_secs_f64()
     );
+    check_header_band(&session, &source_index)?;
     let spec = SortSpec {
         column: column - 1,
         direction,
@@ -2446,7 +2386,7 @@ fn sort_save_as_command(args: Vec<String>) -> CliResult<()> {
     let source_size_before = session.file_size;
     let data_rows = source_index
         .indexed_rows()
-        .saturating_sub(u64::from(session.dialect.has_header));
+        .saturating_sub(session.data_start_row());
     let estimated_temporary_bytes = estimate_sort_plan_temporary_bytes(
         estimate_edited_output_bytes(
             source_size_before,
@@ -2518,7 +2458,7 @@ fn sort_save_as_command(args: Vec<String>) -> CliResult<()> {
                 threads,
             )?;
             if validation.data_rows != summary.rows_sorted
-                || summary.header_rows != u64::from(session.dialect.has_header)
+                || summary.header_rows != session.data_start_row()
             {
                 return Err("sort summary does not preserve exact row/header counts".into());
             }
@@ -2729,15 +2669,6 @@ fn parse_sort_direction(value: &str) -> CliResult<SortDirection> {
     }
 }
 
-fn parse_header_mode(value: &str) -> CliResult<HeaderMode> {
-    match value {
-        "auto" => Ok(HeaderMode::Auto),
-        "first-row" => Ok(HeaderMode::FirstRow),
-        "none" => Ok(HeaderMode::NoHeader),
-        _ => Err("--header must be auto, first-row, or none".into()),
-    }
-}
-
 fn validate_sort_completion_evidence(
     record_multiset_verified: bool,
     stable_ties_verified: bool,
@@ -2850,13 +2781,7 @@ fn validate_sorted_output_with_threads(
         destination,
         OpenOptions {
             rows: 1,
-            delimiter: Some(source.dialect.delimiter),
-            header_mode: if source.dialect.has_header {
-                HeaderMode::FirstRow
-            } else {
-                HeaderMode::NoHeader
-            },
-            ..OpenOptions::default()
+            ..reopen_options(source.dialect)
         },
         Some(source.encoding()),
     )?;
@@ -2884,7 +2809,7 @@ fn validate_sorted_output_with_threads(
         &output_index,
     )?;
 
-    let data_start = u64::from(source.dialect.has_header);
+    let data_start = source.data_start_row();
     let mut index_handoff_sample_rows = 0;
     if let Some(index) = adopted_index {
         if index.indexed_rows() != output_index.indexed_rows()
@@ -3005,16 +2930,30 @@ fn compare_raw_headers(
     Ok(Some(source_end))
 }
 
+/// Fails before any output is written when the file ends inside its preamble or header.
+fn check_header_band(session: &Session, index: &StructuralIndex) -> CliResult<()> {
+    let (rows, needed) = (index.indexed_rows(), session.data_start_row());
+    if rows < needed {
+        return Err(format!(
+            "the file ends after row {rows}, inside its {needed} preamble and header rows"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 fn raw_header_end(session: &Session, index: &StructuralIndex) -> CliResult<Option<u64>> {
-    if !session.dialect.has_header {
+    let data_start = session.data_start_row();
+    if data_start == 0 {
         return Ok(None);
     }
-    let rows = session.read_rows(index, 0, 2)?;
-    if rows.is_empty() {
-        return Err("headered source does not contain a header row".into());
+    check_header_band(session, index)?;
+    if index.indexed_rows() == data_start {
+        return Ok(Some(session.file_size));
     }
-    let end = rows.get(1).map_or(session.file_size, |row| row.offset);
-    Ok(Some(end))
+    let first_data_row = session.read_rows(index, data_start, 1)?;
+    let row = first_data_row.first().ok_or("first data row is missing")?;
+    Ok(Some(row.offset))
 }
 
 fn fnv1a64_file(path: &Path) -> CliResult<u64> {
@@ -3037,7 +2976,7 @@ fn fnv1a64_file(path: &Path) -> CliResult<u64> {
 }
 
 fn transform_save_as_command(args: Vec<String>) -> CliResult<()> {
-    let mut encoding = None;
+    let mut format = FormatArgs::default();
     let mut path = None;
     let mut destination = None;
     let mut requested = None;
@@ -3049,7 +2988,7 @@ fn transform_save_as_command(args: Vec<String>) -> CliResult<()> {
 
     while cursor < args.len() {
         match args[cursor].as_str() {
-            "--encoding" => encoding = parse_encoding(value(&args, &mut cursor, "--encoding")?)?,
+            option if FormatArgs::accepts(option) => format.parse(&args, &mut cursor)?,
             "--output" => destination = Some(PathBuf::from(value(&args, &mut cursor, "--output")?)),
             "--split" => {
                 if requested.is_some() {
@@ -3154,6 +3093,7 @@ fn transform_save_as_command(args: Vec<String>) -> CliResult<()> {
     }
 
     let path = path.ok_or("transform-save-as requires a file path")?;
+    let format = format.resolve()?;
     let destination = destination.ok_or("transform-save-as requires --output")?;
     let mut requested = requested
         .ok_or("transform-save-as requires exactly one --split, --split-auto, or --join")?;
@@ -3163,7 +3103,7 @@ fn transform_save_as_command(args: Vec<String>) -> CliResult<()> {
 
     reject_compressed_output(&destination)?;
     reject_compressed_input(&path, "transform-save-as")?;
-    let session = Session::open_with_encoding(&path, OpenOptions::default(), encoding)?;
+    let session = Session::open_with_encoding(&path, format.open_options(), format.encoding)?;
     if cancel_after_bytes.is_some_and(|bytes| bytes >= session.file_size) {
         return Err("cancel-after-bytes must be less than file size".into());
     }
@@ -3177,9 +3117,11 @@ fn transform_save_as_command(args: Vec<String>) -> CliResult<()> {
     {
         let source_column = *source_column;
         let separator = separator.clone();
+        // Preamble rows are copied as they are, so their width does not limit the split.
         let source_width = session
             .first_rows
             .iter()
+            .skip(session.header_offset_rows())
             .map(|row| row.fields.len())
             .max()
             .unwrap_or_default()
@@ -3208,8 +3150,7 @@ fn transform_save_as_command(args: Vec<String>) -> CliResult<()> {
         };
         auto_source_header = session.dialect.has_header.then(|| {
             session
-                .first_rows
-                .first()
+                .header_row()
                 .and_then(|row| row.fields.get(source_column))
                 .cloned()
                 .unwrap_or_default()
@@ -3520,13 +3461,7 @@ fn validate_saved_transformation_with_threads(
         destination,
         OpenOptions {
             rows: 1,
-            delimiter: Some(source.dialect.delimiter),
-            header_mode: if source.dialect.has_header {
-                HeaderMode::FirstRow
-            } else {
-                HeaderMode::NoHeader
-            },
-            ..OpenOptions::default()
+            ..reopen_options(source.dialect)
         },
         Some(source.encoding()),
     )?;
@@ -3550,12 +3485,10 @@ fn validate_saved_transformation_with_threads(
 
     if source.dialect.has_header {
         let source_header = source
-            .first_rows
-            .first()
+            .header_row()
             .ok_or("source sample is missing its header")?;
         let output_header = output
-            .first_rows
-            .first()
+            .header_row()
             .ok_or("transformed output is missing its header")?;
         let expected_header = transformation.transform_header_fields(&source_header.fields)?;
         if output_header.fields != expected_header {
@@ -3563,7 +3496,7 @@ fn validate_saved_transformation_with_threads(
         }
     }
 
-    let data_start = u64::from(source.dialect.has_header);
+    let data_start = source.data_start_row();
     let total_data_rows = source_index.indexed_rows().saturating_sub(data_start);
     let mut sample_rows = Vec::new();
     if total_data_rows > 0 {
@@ -3589,7 +3522,7 @@ fn validate_saved_transformation_with_threads(
         if output_row.fields != transformation.transform_fields(&source_row.fields)? {
             return Err(format!(
                 "transformed output data row {} failed read-back validation",
-                physical_to_data_row(record_row, source.dialect.has_header)
+                physical_to_data_row(record_row, data_start)
             )
             .into());
         }
@@ -3683,19 +3616,8 @@ fn validate_saved_edits_with_threads(
     threads: Option<usize>,
 ) -> CliResult<Duration> {
     let started = Instant::now();
-    let session = Session::open_with_encoding(
-        destination,
-        OpenOptions {
-            delimiter: Some(dialect.delimiter),
-            header_mode: if dialect.has_header {
-                HeaderMode::FirstRow
-            } else {
-                HeaderMode::NoHeader
-            },
-            ..OpenOptions::default()
-        },
-        Some(encoding),
-    )?;
+    let session =
+        Session::open_with_encoding(destination, reopen_options(dialect), Some(encoding))?;
     let index = session
         .start_indexing_with_options(
             IndexConfig::default(),
@@ -3717,7 +3639,7 @@ fn validate_saved_edits_with_threads(
         if actual != expected {
             return Err(format!(
                 "saved data row {}, column {} does not contain the requested value",
-                physical_to_data_row(record_row, session.dialect.has_header),
+                physical_to_data_row(record_row, session.data_start_row()),
                 column + 1
             )
             .into());
@@ -3801,7 +3723,7 @@ fn search_command(args: Vec<String>) -> CliResult<()> {
 }
 
 fn search_command_to_writer(args: Vec<String>, out: &mut dyn Write) -> CliResult<()> {
-    let mut encoding = None;
+    let mut format = FormatArgs::default();
     let mut path = None;
     let mut query = None;
     let mut mode = SearchMode::Literal;
@@ -3817,7 +3739,7 @@ fn search_command_to_writer(args: Vec<String>, out: &mut dyn Write) -> CliResult
 
     while cursor < args.len() {
         match args[cursor].as_str() {
-            "--encoding" => encoding = parse_encoding(value(&args, &mut cursor, "--encoding")?)?,
+            option if FormatArgs::accepts(option) => format.parse(&args, &mut cursor)?,
             "--query" => query = Some(value(&args, &mut cursor, "--query")?.as_bytes().to_vec()),
             "--regex" => mode = SearchMode::Regex,
             "--ignore-case" => case_sensitivity = CaseSensitivity::Insensitive,
@@ -3855,6 +3777,7 @@ fn search_command_to_writer(args: Vec<String>, out: &mut dyn Write) -> CliResult
     }
 
     let path = path.ok_or("search requires a file path")?;
+    let format = format.resolve()?;
     let query = query.ok_or("search requires --query")?;
     if query.is_empty() {
         return Err("query must not be empty".into());
@@ -3872,10 +3795,10 @@ fn search_command_to_writer(args: Vec<String>, out: &mut dyn Write) -> CliResult
         validate_regex(&query, case_sensitivity)?;
     }
 
-    let mut input = open_input(&path, OpenOptions::default(), encoding, &compressed)?;
+    let mut input = open_input(&path, format.open_options(), format.encoding, &compressed)?;
     let prepared_index = input.index.take();
     let session = &input.session;
-    let start = data_search_position(start_row, start_column, session.dialect.has_header)?;
+    let start = data_search_position(start_row, start_column, session.data_start_row())?;
     let index_started = Instant::now();
     let index = match prepared_index {
         Some(index) => index,
@@ -3964,7 +3887,7 @@ fn search_command_to_writer(args: Vec<String>, out: &mut dyn Write) -> CliResult
     };
     match outcome {
         SearchOutcome::Match(found) => {
-            let data_row = physical_to_data_row(found.row, session.dialect.has_header);
+            let data_row = physical_to_data_row(found.row, session.data_start_row());
             writeln!(out, "Outcome: match")?;
             writeln!(
                 out,
@@ -4020,11 +3943,11 @@ fn search_command_to_writer(args: Vec<String>, out: &mut dyn Write) -> CliResult
 fn data_search_position(
     data_row: u64,
     column: usize,
-    has_header: bool,
+    data_start: u64,
 ) -> CliResult<SearchPosition> {
     let row = data_row
         .checked_sub(1)
-        .and_then(|row| row.checked_add(u64::from(has_header)))
+        .and_then(|row| row.checked_add(data_start))
         .ok_or("search position is out of range")?;
     let column = column
         .checked_sub(1)
@@ -4032,12 +3955,9 @@ fn data_search_position(
     Ok(SearchPosition { row, column })
 }
 
-fn physical_to_data_row(row: u64, has_header: bool) -> u64 {
-    if has_header {
-        row
-    } else {
-        row.saturating_add(1)
-    }
+/// One-based data row of a zero-based physical `row`, given the first data row.
+fn physical_to_data_row(row: u64, data_start: u64) -> u64 {
+    row.saturating_add(1).saturating_sub(data_start)
 }
 
 fn wait_for_search(
@@ -4079,7 +3999,7 @@ fn wait_for_search(
 }
 
 fn viewport_command(args: Vec<String>) -> CliResult<()> {
-    let mut encoding = None;
+    let mut format = FormatArgs::default();
     let mut path = None;
     let mut iterations = 500_usize;
     let mut rows = 100_usize;
@@ -4095,7 +4015,7 @@ fn viewport_command(args: Vec<String>) -> CliResult<()> {
 
     while cursor < args.len() {
         match args[cursor].as_str() {
-            "--encoding" => encoding = parse_encoding(value(&args, &mut cursor, "--encoding")?)?,
+            option if FormatArgs::accepts(option) => format.parse(&args, &mut cursor)?,
             "--iterations" => iterations = value(&args, &mut cursor, "--iterations")?.parse()?,
             "--rows" => rows = value(&args, &mut cursor, "--rows")?.parse()?,
             "--seed" => seed = value(&args, &mut cursor, "--seed")?.parse()?,
@@ -4137,6 +4057,7 @@ fn viewport_command(args: Vec<String>) -> CliResult<()> {
         return Err("live viewport schedule must not exceed 60 seconds".into());
     }
     let path = path.ok_or("viewport requires a file path")?;
+    let format = format.resolve()?;
     if live && detect_compression(&path)?.is_some() {
         return Err(
             "--live measures indexing of an ordinary file; a compressed file is indexed while it is decompressed, so run viewport without --live"
@@ -4147,9 +4068,9 @@ fn viewport_command(args: Vec<String>) -> CliResult<()> {
         &path,
         OpenOptions {
             rows,
-            ..OpenOptions::default()
+            ..format.open_options()
         },
-        encoding,
+        format.encoding,
         &compressed,
     )?;
     let prepared_index = input.index.take();
@@ -4440,10 +4361,9 @@ fn print_viewport_stats(pattern: &str, stats: LatencyStats) {
 }
 
 fn open_command(args: Vec<String>) -> CliResult<()> {
-    let mut encoding = None;
+    let mut format = FormatArgs::default();
     let mut path = None;
     let mut rows = 100_usize;
-    let mut delimiter = None;
     let mut jump: Option<u64> = None;
     let mut jump_count = 5_usize;
     let mut cache_state = "unknown".to_owned();
@@ -4456,11 +4376,8 @@ fn open_command(args: Vec<String>) -> CliResult<()> {
 
     while cursor < args.len() {
         match args[cursor].as_str() {
-            "--encoding" => encoding = parse_encoding(value(&args, &mut cursor, "--encoding")?)?,
+            option if FormatArgs::accepts(option) => format.parse(&args, &mut cursor)?,
             "--rows" => rows = value(&args, &mut cursor, "--rows")?.parse()?,
-            "--delimiter" => {
-                delimiter = Some(parse_delimiter(value(&args, &mut cursor, "--delimiter")?)?)
-            }
             "--jump" => jump = Some(value(&args, &mut cursor, "--jump")?.parse()?),
             "--jump-count" => jump_count = value(&args, &mut cursor, "--jump-count")?.parse()?,
             "--cache-state" => {
@@ -4491,16 +4408,16 @@ fn open_command(args: Vec<String>) -> CliResult<()> {
     }
 
     let path = path.ok_or("open requires a file path")?;
-    if let Some(format) = detect_compression(&path)? {
+    let format = format.resolve()?;
+    if let Some(compression) = detect_compression(&path)? {
         return open_compressed(CompressedOpenRequest {
             path: &path,
-            format,
+            format: compression,
             options: OpenOptions {
                 rows,
-                delimiter,
-                ..OpenOptions::default()
+                ..format.open_options()
             },
-            encoding,
+            encoding: format.encoding,
             jump,
             jump_count,
             cache_state: &cache_state,
@@ -4514,10 +4431,9 @@ fn open_command(args: Vec<String>) -> CliResult<()> {
         &path,
         OpenOptions {
             rows,
-            delimiter,
-            ..OpenOptions::default()
+            ..format.open_options()
         },
-        encoding,
+        format.encoding,
     )?;
     let memory_at_first_rows = current_rss_bytes();
 
@@ -4737,6 +4653,7 @@ fn generate_command(args: Vec<String>) -> CliResult<()> {
             "--columns" => columns = value(&args, &mut cursor, "--columns")?.parse()?,
             "--delimiter" => {
                 delimiter = parse_delimiter(value(&args, &mut cursor, "--delimiter")?)?
+                    .ok_or("generate requires a delimiter other than auto")?
             }
             "--output" => output = Some(PathBuf::from(value(&args, &mut cursor, "--output")?)),
             "--seed" => seed = value(&args, &mut cursor, "--seed")?.parse()?,
@@ -5020,11 +4937,13 @@ fn open_input_for_filter(
         compressed.max_decompressed_bytes,
         compressed.require_checksum,
     )?;
+    // Report a bad expression before decompressing, unless a long preamble hides the header.
     let query = match (prebuilt_query, where_expr) {
-        (Some(query), None) => query,
-        (None, Some(expr)) => {
-            parse_filter_expr(expr, &bootstrap.filter_column_schema(), case_sensitivity)?
-        }
+        (Some(query), None) => Some(query),
+        (None, Some(expr)) => bootstrap
+            .filter_column_schema()
+            .map(|schema| parse_filter_expr(expr, &schema, case_sensitivity))
+            .transpose()?,
         _ => unreachable!(),
     };
     let (session, index, progress) =
@@ -5036,6 +4955,13 @@ fn open_input_for_filter(
             }
             Ok(())
         })?;
+    let query = match (query, where_expr) {
+        (Some(query), _) => query,
+        (None, Some(expr)) => {
+            parse_filter_expr(expr, &session.filter_column_schema(), case_sensitivity)?
+        }
+        (None, None) => unreachable!(),
+    };
     let summary = CompressedSummary {
         format,
         checksum_coverage: session
@@ -5510,24 +5436,6 @@ fn value<'a>(args: &'a [String], cursor: &mut usize, name: &str) -> CliResult<&'
         .ok_or_else(|| format!("{name} requires a value").into())
 }
 
-fn parse_encoding(value: &str) -> CliResult<Option<Encoding>> {
-    if value.eq_ignore_ascii_case("auto") {
-        return Ok(None);
-    }
-    value.parse::<Encoding>().map(Some).map_err(Into::into)
-}
-
-fn parse_delimiter(value: &str) -> CliResult<u8> {
-    if matches!(value, "\\t" | "tab") {
-        return Ok(b'\t');
-    }
-    let bytes = value.as_bytes();
-    if bytes.len() != 1 || matches!(bytes[0], b'"' | b'\r' | b'\n') {
-        return Err("delimiter must be one ASCII byte other than quote or newline".into());
-    }
-    Ok(bytes[0])
-}
-
 fn parse_size(value: &str) -> CliResult<u64> {
     let trimmed = value.trim();
     let split = trimmed
@@ -5671,10 +5579,12 @@ mod tests {
     use std::fs;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+    use quarry_core::format_profile::parse_header_mode;
+
     use super::{
         FilterSamples, RAW_HEADER_COMPARE_BUFFER_BYTES, combine_command, compare_raw_headers,
         data_search_position, duplicates_command, edit_save_as_command, export_command,
-        filter_command, fnv1a64_file, generate_file, latency_stats, parse_header_mode, parse_size,
+        filter_command, fnv1a64_file, generate_file, latency_stats, parse_size,
         parse_sort_direction, physical_to_data_row, record_filter_sample,
         replace_all_save_as_command, sample_filtered_rows, search_command,
         sort_artifact_permissions, sort_save_as_command, transform_save_as_command,
@@ -6010,13 +5920,17 @@ mod tests {
             "search cannot be cold because indexing reads the file first"
         );
 
-        let with_header = data_search_position(1, 1, true).unwrap();
+        let with_header = data_search_position(1, 1, 1).unwrap();
         assert_eq!((with_header.row, with_header.column), (1, 0));
-        assert_eq!(physical_to_data_row(with_header.row, true), 1);
+        assert_eq!(physical_to_data_row(with_header.row, 1), 1);
 
-        let without_header = data_search_position(42, 3, false).unwrap();
+        let without_header = data_search_position(42, 3, 0).unwrap();
         assert_eq!((without_header.row, without_header.column), (41, 2));
-        assert_eq!(physical_to_data_row(without_header.row, false), 42);
+        assert_eq!(physical_to_data_row(without_header.row, 0), 42);
+
+        let after_preamble = data_search_position(2, 1, 3).unwrap();
+        assert_eq!(after_preamble.row, 4);
+        assert_eq!(physical_to_data_row(after_preamble.row, 3), 2);
 
         let suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -6862,7 +6776,7 @@ mod tests {
         assert_eq!(parse_header_mode("none").unwrap(), HeaderMode::NoHeader);
         assert_eq!(
             parse_header_mode("yes").unwrap_err().to_string(),
-            "--header must be auto, first-row, or none"
+            "header must be auto, first-row, or none"
         );
 
         for (args, expected) in [

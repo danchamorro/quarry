@@ -2,14 +2,15 @@
 mod stdio;
 
 use super::{
-    CliResult, CompressedArgs, Diagnostics, interrupt, open_input, open_input_for_filter,
-    parse_delimiter, parse_encoding, parse_header_mode, parse_threads, value, wait_for_filter,
+    CliResult, CompressedArgs, Diagnostics, FormatArgs, interrupt, open_input,
+    open_input_for_filter, parse_threads, value, wait_for_filter,
 };
+use quarry_core::format_profile::FormatProfile;
 use quarry_core::json_export::{
     Control, Empty, Example, Format, KeyStyle, Kind, Mapping, Missing, Shape, Source,
     headers_for_session, resolve_column,
 };
-use quarry_core::{CaseSensitivity, Encoding, IndexConfig, OpenOptions};
+use quarry_core::{CaseSensitivity, IndexConfig};
 use std::collections::HashSet;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -72,7 +73,9 @@ Mapping
   --save-profile FILE       Save settings to a new file with --check or --preview
 
 Input
-  --header auto|first-row|none  --header-offset N  --delimiter BYTE|tab
+  --format-profile NAME     Read with saved format settings. The options below take priority.
+                            Unrelated to --profile, which holds JSON mapping rules
+  --header auto|first-row|none  --header-offset N  --delimiter auto|tab|CHAR
   --encoding auto|utf8|utf16le|utf16be|windows1252|latin1
   --where EXPR [--ignore-case]   --offset N (rows to skip)  --limit N (after filtering)
   -- FILE                   End options before a filename starting with a dash
@@ -94,8 +97,7 @@ struct Options {
     check: bool,
     typescript: bool,
     schema: bool,
-    input: OpenOptions,
-    encoding: Option<Encoding>,
+    format: FormatArgs,
     compressed: CompressedArgs,
     where_expr: Option<String>,
     ignore_case: bool,
@@ -195,10 +197,7 @@ impl Options {
                 "--match-headers" => options.match_headers = true,
                 "--profile" => options.profile = Some(next()?.into()),
                 "--save-profile" => options.save_profile = Some(destination(arg, next()?)?),
-                "--header" => options.input.header_mode = parse_header_mode(next()?)?,
-                "--header-offset" => options.input.header_offset_rows = next()?.parse()?,
-                "--delimiter" => options.input.delimiter = Some(parse_delimiter(next()?)?),
-                "--encoding" => options.encoding = parse_encoding(next()?)?,
+                option if FormatArgs::accepts(option) => options.format.parse(args, &mut cursor)?,
                 "--where" => options.where_expr = Some(next()?.into()),
                 "--ignore-case" => options.ignore_case = true,
                 "--offset" => options.offset = next()?.parse()?,
@@ -475,7 +474,10 @@ impl Options {
     }
 }
 
-fn open(options: &Options) -> CliResult<(Source, Vec<Option<String>>, super::CleanupReport)> {
+fn open(
+    options: &Options,
+    format: FormatProfile,
+) -> CliResult<(Source, Vec<Option<String>>, super::CleanupReport)> {
     let (input, query) = if let Some(expr) = options.where_expr.as_deref() {
         let case = if options.ignore_case {
             CaseSensitivity::Insensitive
@@ -484,8 +486,8 @@ fn open(options: &Options) -> CliResult<(Source, Vec<Option<String>>, super::Cle
         };
         let (input, query) = open_input_for_filter(
             &options.path,
-            options.input,
-            options.encoding,
+            format.open_options(),
+            format.encoding,
             &options.compressed,
             None,
             Some(expr),
@@ -496,8 +498,8 @@ fn open(options: &Options) -> CliResult<(Source, Vec<Option<String>>, super::Cle
         (
             open_input(
                 &options.path,
-                options.input,
-                options.encoding,
+                format.open_options(),
+                format.encoding,
                 &options.compressed,
             )?,
             None,
@@ -597,8 +599,10 @@ pub(super) fn run(args: Vec<String>, log: Diagnostics) -> CliResult<()> {
     };
     interrupt::install();
     options.compressed.diagnostics = log.clone();
+    // A missing profile must fail before standard input is read.
+    let format = options.format.resolve()?;
     if options.path != Path::new("-") {
-        return from_path(options);
+        return from_path(options, format);
     }
     if options.progress {
         log.line("Reading standard input into private temporary storage…".into());
@@ -611,7 +615,7 @@ pub(super) fn run(args: Vec<String>, log: Diagnostics) -> CliResult<()> {
     let stream =
         quarry_core::json_export::StreamInput::capture(stdio::input()?, &dir, options.max_input)?;
     options.path = stream.path().to_owned();
-    let result = from_path(options);
+    let result = from_path(options, format);
     if let Err(error) = stream.cleanup() {
         if result.is_ok() {
             return Err(error.into());
@@ -621,10 +625,10 @@ pub(super) fn run(args: Vec<String>, log: Diagnostics) -> CliResult<()> {
     result
 }
 
-fn from_path(options: Options) -> CliResult<()> {
+fn from_path(options: Options, format: FormatProfile) -> CliResult<()> {
     // Keep the tuple intact so its source drops before the cleanup reporter.
     // Separate local bindings would drop in reverse order and lose warnings.
-    let input = open(&options)?;
+    let input = open(&options, format)?;
     let (source, headers, _) = &input;
     let log = &options.compressed.diagnostics;
     let progress = options.progress.then_some(log);

@@ -67,6 +67,7 @@ pub struct InitialSectionTarget {
     pub path: PathBuf,
     pub delimiter: Option<u8>,
     pub header_mode: HeaderMode,
+    pub header_offset_rows: usize,
     pub encoding: Option<Encoding>,
 }
 
@@ -75,14 +76,14 @@ type EncodingSelectState = SelectState<SearchableVec<EncodingChoice>>;
 #[derive(Clone)]
 struct DelimiterChoice {
     delimiter: Option<u8>,
-    label: &'static str,
+    label: SharedString,
 }
 
 impl SelectItem for DelimiterChoice {
     type Value = Option<u8>;
 
     fn title(&self) -> SharedString {
-        self.label.into()
+        self.label.clone()
     }
 
     fn value(&self) -> &Option<u8> {
@@ -142,11 +143,24 @@ fn encoding_choice_index(encoding: Option<Encoding>) -> usize {
         .unwrap_or(0)
 }
 
-fn delimiter_choice_index(delimiter: Option<u8>) -> usize {
-    DELIMITER_CHOICES
-        .iter()
-        .position(|(candidate, _)| *candidate == delimiter)
-        .unwrap_or(0)
+/// The named choices, plus the active tab's own delimiter when it is none of them.
+fn delimiter_choices(inherited: Option<u8>) -> Vec<DelimiterChoice> {
+    let mut choices: Vec<_> = DELIMITER_CHOICES
+        .into_iter()
+        .map(|(delimiter, label)| DelimiterChoice {
+            delimiter,
+            label: label.into(),
+        })
+        .collect();
+    if let Some(byte) = inherited
+        && choices.iter().all(|choice| choice.delimiter != inherited)
+    {
+        choices.push(DelimiterChoice {
+            delimiter: inherited,
+            label: format!("Other ({})", quarry_workbench::delimiter_text(byte)).into(),
+        });
+    }
+    choices
 }
 
 fn header_mode_choice_index(mode: HeaderMode) -> usize {
@@ -178,6 +192,8 @@ struct OpenSectionDialogState {
     delimiter_select: Entity<DelimiterSelectState>,
     header_mode: HeaderMode,
     header_mode_inherited: bool,
+    /// Preamble rows of the active tab. They have no control here, so another file clears them.
+    header_offset_rows: usize,
     header_select: Entity<HeaderModeSelectState>,
     from_input: Entity<InputState>,
     to_input: Entity<InputState>,
@@ -199,6 +215,7 @@ impl OpenSectionDialogState {
         self.file_size = size;
         self.quote_free_confirmed = false;
         if path_changed {
+            self.header_offset_rows = 0;
             if self.encoding_inherited {
                 self.encoding = None;
                 self.encoding_inherited = false;
@@ -503,6 +520,7 @@ impl OpenSectionDialogState {
             open: OpenOptions {
                 delimiter: self.delimiter,
                 header_mode: self.header_mode,
+                header_offset_rows: self.header_offset_rows,
                 ..OpenOptions::default()
             },
             encoding: self.encoding,
@@ -546,6 +564,7 @@ pub fn open_section_dialog(
         .as_ref()
         .map(|t| t.header_mode)
         .unwrap_or(HeaderMode::Auto);
+    let initial_header_offset_rows = initial_target.as_ref().map_or(0, |t| t.header_offset_rows);
     let initial_size = initial_path
         .as_ref()
         .and_then(|p| std::fs::metadata(p).ok())
@@ -595,11 +614,11 @@ pub fn open_section_dialog(
             cx,
         )
     });
-    let delimiter_idx = delimiter_choice_index(initial_delimiter);
-    let delimiter_items: Vec<DelimiterChoice> = DELIMITER_CHOICES
-        .into_iter()
-        .map(|(delimiter, label)| DelimiterChoice { delimiter, label })
-        .collect();
+    let delimiter_items = delimiter_choices(initial_delimiter);
+    let delimiter_idx = delimiter_items
+        .iter()
+        .position(|choice| choice.delimiter == initial_delimiter)
+        .unwrap_or(0);
     let delimiter_select = cx.new(|cx| {
         SelectState::new(
             SearchableVec::new(delimiter_items),
@@ -745,6 +764,7 @@ pub fn open_section_dialog(
             delimiter_select: delimiter_select.clone(),
             header_mode: initial_header_mode,
             header_mode_inherited: initial_header_mode != HeaderMode::Auto,
+            header_offset_rows: initial_header_offset_rows,
             header_select: header_select.clone(),
             from_input: from_input.clone(),
             to_input: to_input.clone(),
@@ -785,8 +805,13 @@ pub fn open_section_dialog(
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| "No file selected".into());
                 let size_summary = if st.path.is_some() {
+                    let preamble = match st.header_offset_rows {
+                        0 => String::new(),
+                        1 => " · 1 preamble row from the open tab".to_owned(),
+                        n => format!(" · {n} preamble rows from the open tab"),
+                    };
                     format!(
-                        "File size: {} ({} bytes)",
+                        "File size: {} ({} bytes){preamble}",
                         format_bytes(st.file_size),
                         st.file_size
                     )

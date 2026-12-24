@@ -2567,6 +2567,10 @@ fn compressed_open_refreshes_frozen_header_band_after_truncated_bootstrap() {
         CompressedBootstrap::open_with_budget(&path, options, None, None, BUDGET).unwrap();
     assert_eq!(bootstrap.first_rows.len(), 1);
     assert!(!bootstrap.dialect.has_header);
+    assert!(
+        bootstrap.filter_column_schema().is_none(),
+        "column names are not known before the header row is read"
+    );
 
     let job = bootstrap
         .start_decompression(config(temp.path()), WorkingCopyCleanup::default())

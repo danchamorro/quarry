@@ -11,6 +11,7 @@ This guide covers all user-facing features shipped through **v0.2.0-beta.10** (a
     - [Linux virtual machines on Apple silicon](#linux-virtual-machines-on-apple-silicon)
   - [2. Open a file](#2-open-a-file)
   - [Character encodings](#character-encodings)
+  - [Save format settings as a profile](#save-format-settings-as-a-profile)
   - [3. Understand the grid](#3-understand-the-grid)
   - [4. Make a safe first edit](#4-make-a-safe-first-edit)
 - [Opening, slicing, and watching files](#opening-slicing-and-watching-files)
@@ -95,7 +96,7 @@ Open Quarry from the desktop as usual. Some versions of the Mesa Venus graphics 
 
 ### 2. Open a file
 
-Quarry supports comma, tab, pipe, and semicolon-delimited files. It also opens gzip (`.gz`) and Zstandard (`.zst`) compressed files read-only; see [Open compressed files](#open-compressed-files). Open a file in any of these ways:
+Quarry detects comma, tab, pipe, and semicolon delimiters, and reads files with any other single ASCII character except quotes and line breaks as the delimiter once you choose it. It also opens gzip (`.gz`) and Zstandard (`.zst`) compressed files read-only; see [Open compressed files](#open-compressed-files). Open a file in any of these ways:
 
 - Choose **File → Open…** (`Command+O` on macOS, `Ctrl+O` on Linux), or click **Open file…** on the welcome screen (which also offers **Open Section…**, **Combine Files…**, and **Join Files…**).
 - Drag and drop one or more files onto any Quarry window.
@@ -104,7 +105,7 @@ Quarry supports comma, tab, pipe, and semicolon-delimited files. It also opens g
 
 Each file opens in a tab. Selecting multiple files in **Open…** opens all of them. Opening the same file again focuses its existing tab and preserves its state.
 
-Quarry detects the delimiter and header row automatically. If the result is wrong, open **Format** in the toolbar, choose the correct delimiter, header, header offset, and encoding settings, then click **Reopen**. You must save or discard unsaved changes (and stop Live Watch if active) before reopening with different settings.
+Quarry detects the delimiter and header row automatically. If the result is wrong, open **Format** in the toolbar, choose the correct delimiter, header, header offset, and encoding settings, then click **Reopen**. For a delimiter that is not listed, choose **Other…** and type the character, or `\x` and two hex digits for a control character such as `\x01`. You must save or discard unsaved changes (and stop Live Watch if active) before reopening with different settings.
 
 ### Character encodings
 
@@ -121,6 +122,49 @@ The CLI accepts `--encoding` on file commands: `auto`, `utf-8` (`utf8`), `utf-16
 ```sh
 quarry convert-utf8 legacy.csv --encoding windows-1252 --output unicode.csv
 ```
+
+### Save format settings as a profile
+
+When files from the same source need the same corrections every time, save them once:
+
+1. Open **Format**, set the delimiter, header, header offset, and encoding, then click **Save as Profile…**.
+2. Type a name and click **Save**. Names use up to 64 letters, digits, spaces, hyphens, or underscores. `Automatic` and `Custom settings` are reserved. For a name that is already taken, the button reads **Replace**.
+3. For the next file, open **Format**, choose the name under **Profile**, and click **Reopen**.
+
+Choosing a profile only fills in the settings, so you can check or change them before you click **Reopen**. **Custom settings** means that the settings match no saved profile, and **Automatic** sets them all back to **Auto**. **Delete…** removes the selected profile and leaves your open files as they are. Quarry never picks a profile by itself, even when a file has the same name.
+
+Profiles are small text files, one per profile, in `$XDG_CONFIG_HOME/quarry/formats/` or `~/.config/quarry/formats/` on macOS and Linux (`%APPDATA%\quarry\formats\` on Windows). You can write them by hand or copy them to another computer. This is `Bank export.toml`:
+
+```toml
+version = 1
+delimiter = ";"
+header = "first-row"
+header_offset = 2
+encoding = "windows1252"
+```
+
+| Setting | Values |
+|---|---|
+| `version` | `1`, required |
+| `delimiter` | `"auto"`, `"tab"`, or one ASCII character other than a quote or line break |
+| `header` | `"auto"`, `"first-row"`, or `"none"` |
+| `header_offset` | Preamble rows before the header: `0` to `15` with a header row, otherwise up to `16` |
+| `encoding` | `"auto"`, `"utf8"`, `"utf16le"`, `"utf16be"`, `"windows1252"`, or `"latin1"` |
+
+Delimiter, header, and encoding are detected automatically when you leave them out. Quarry does not detect preamble rows: without `header_offset` it assumes there are none. Quarry refuses a profile with an unknown setting or value and names the file and line, so a typing error cannot open a file the wrong way. A profile holds no file paths. It must be a regular file of at most 64 KiB, not a symbolic link.
+
+Quarry reads only `"` as the quote character, with a quote inside a field written twice. A profile that sets `quote` or `escape` to anything else is refused.
+
+In the terminal, `--format-profile` works in every command that reads a delimited file:
+
+```sh
+quarry format-profile save "Bank export" --delimiter ';' --header first-row --header-offset 2 --encoding windows1252
+quarry open bank-may.csv --format-profile "Bank export"
+quarry convert bank-may.csv --format-profile "Bank export" --to ndjson --output -
+quarry open bank-old.csv --format-profile "Bank export" --header-offset 0
+```
+
+An option on the command line takes priority over the profile, one setting at a time. An explicit `auto` turns that setting of the profile off, except in `combine`, which has no automatic header mode and asks for `--header first-row` or `none`. `--profile` in `quarry convert` is unrelated: it holds JSON mapping rules.
 
 ### 3. Understand the grid
 
@@ -176,7 +220,7 @@ When you open a multi-gigabyte file, Quarry shows the first rows immediately and
 
 For multi-gigabyte to multi-terabyte files where you only need a slice of the file right away, choose **File → Open Section…** (`Command+Shift+O` on macOS, `Ctrl+Shift+O` on Linux):
 
-1. Click **Browse…** to pick the file (if a document is already active, the modal pre-populates its path and format settings), and adjust **Encoding**, **Delimiter**, and **Header** if needed.
+1. Click **Browse…** to pick the file (if a document is already active, the modal pre-populates its path and format settings, including preamble rows), and adjust **Encoding**, **Delimiter**, and **Header** if needed.
 2. Enter a **From** offset and **Size** (or **To** offset) in `Bytes`, `KiB`, `MiB`, `GiB`, or `TiB`, or use the **Coarse position** controls (`-1%`, `+1%`, `0%`, `25%`, `50%`, `75%`). The typed **From**, **To**, and **Size** fields use exact checked 64-bit integer arithmetic (safe above 2^53 and verified on a 20 TiB sparse file), while the coarse percentage controls compute approximate floating-point fractions—enter exact byte boundaries directly in **From** or **To** when precision matters.
 3. Leave **No quoted fields (quote = None)** unchecked for normal CSVs with quoting. Only check it if you know the file contains no quoted fields and want Quarry to snap boundaries outward on encoding-aligned line endings immediately as **`Verified`** (global row numbers remain unknown until you run **Verify Boundary**).
 4. Click **Open Section**. With quoting enabled, Quarry snaps boundaries outward to newline boundaries so ordinary rows align cleanly. However, complete logical record boundaries are guaranteed only for **`Verified`** sections: if an interior offset lands inside a quoted multiline field, `Speculative` alignment can treat an embedded newline as a row start. Verify boundaries before relying on boundary rows or exporting them via **Save As…**.
@@ -902,7 +946,7 @@ On macOS and Linux, newly created CSV copies, exports, and recovery files are re
 - **Save (`Command+S` / `Ctrl+S`):** safely replaces the current file (or splices back into the parent file for a `Verified` section) after the complete write succeeds. Click **Cancel** in the status bar while a save is running to abort before replacement.
 - **Save As… (`Command+Shift+S` / `Ctrl+Shift+S`):** writes to a new unused path, preserves the previous source, and opens the saved copy after success. It applies the column order set in **Columns…**, includes hidden columns and all rows (even when a filter is active), and includes any cell, header, or structural edits. Reordering columns alone is enough to enable it. Use **Export Filtered…** to save only matching rows instead.
 - **Save As UTF-8…:** creates a Unicode copy of a non-UTF-8 file, including current changes, without changing the source.
-- **Reload from Disk (`Command+R` / `Ctrl+R`):** rereads the current path with the applied format. Use **Format → Reopen** when changing delimiter, header, header offset, or encoding.
+- **Reload from Disk (`Command+R` / `Ctrl+R`):** rereads the current path with the applied format. Settings on **Auto** are detected again. Use **Format → Reopen** when changing delimiter, header, header offset, or encoding.
 - **Discard Changes:** restores the last opened or saved file and removes all unsaved cell, header, Replace All, Split, Combine, Move, Delete, Duplicate removal, and Sort changes.
 
 If you close a modified tab or window, Quarry prompts with **Keep Editing**, **Discard**, and **Save** (or **Save As…** for a speculative section). Quarry refuses to overwrite an existing Save As destination and detects when the source file changes outside Quarry, prompting you to review and reload rather than silently overwriting the external update.
@@ -1024,6 +1068,7 @@ quarry duplicates orders.csv --all-fields --header first-row --output unique.csv
 | `quarry suggest-date-format <FILE>` | Sample bounded rows/bytes to suggest matching date formats (`--column N`, `--max-rows`, `--max-bytes`, `--delimiter`, `--header`) |
 | `quarry duplicates <FILE>` | Count duplicates by default, or remove them with `--output FILE` (`--columns 1,2` or `--all-fields`, `--match-case`, `--delimiter`, `--header`, `--temp-dir`, `--threads`, `--memory-budget`) |
 | `quarry combine (<FILE>... \| --folder DIR)` | Validate inputs and print exclusions/schema drift, or write a new combined file with `--output FILE` (`--glob '*.csv'`, `--max-depth 0..16`, `--mode strict\|align-by-header`, `--header-match exact\|normalized`, `--header first-row\|none`, `--source-file-column`, `--source-file-column-name NAME`, `--sort-natural`, `--delimiter`, `--encoding`) |
+| `quarry format-profile list\|show\|save\|delete` | Manage [saved format settings](#save-format-settings-as-a-profile) shared with the desktop app (`save NAME` with `--delimiter`, `--header`, `--header-offset`, `--encoding`, and `--replace` to overwrite) |
 | `quarry clear-index-cache` | Remove persistent sidecar index cache files (`--index-cache-dir DIRECTORY`) |
 | `quarry generate` | Generate synthetic delimited test fixtures (`--size`, `--columns`, `--delimiter`, `--output FILE`, `--seed`) |
 | `quarry --version` / `-V` / `version` | Print the installed CLI version |
@@ -1031,7 +1076,8 @@ quarry duplicates orders.csv --all-fields --header first-row --output unique.csv
 
 **Common CLI options:**
 
-- `--encoding auto|utf8|utf16le|utf16be|windows1252|latin1` (hyphenated aliases such as `utf-8`, `utf-16le`, `windows-1252`, `iso-8859-1` are also accepted) works on all file-reading commands (`generate` excluded).
+- `--delimiter auto|tab|CHAR`, `--header auto|first-row|none`, `--header-offset N`, and `--encoding auto|utf8|utf16le|utf16be|windows1252|latin1` say how to read the input. They work on all file-reading commands (`generate` takes only `--delimiter`). Encodings also accept hyphenated aliases such as `utf-8`, `utf-16le`, `windows-1252`, and `iso-8859-1`. `inspect` and `combine` cannot skip preamble rows and refuse a `--header-offset` above `0`. `combine` accepts `--header first-row` or `none`.
+- `--format-profile NAME` reads those settings from a [saved profile](#save-format-settings-as-a-profile). Options on the command line take priority.
 - `--threads N` sets worker count on parallel commands (defaults to available CPU parallelism minus 1, clamped to `1`–`64` workers).
 - `--memory-budget SIZE` accepts byte counts or size suffixes (`512MB`, `512MiB`, `1.5GB`) on `sort-save-as` and `duplicates`.
 - `--temp-dir DIRECTORY`, `--max-decompressed-bytes SIZE`, and `--require-checksum` control temporary `.gz`/`.zst` decompression on `open`, `inspect`, `viewport`, `search`, `filter`, `export`, `convert`, `suggest-date-format`, and `convert-utf8`. Outputs are always uncompressed and must not end in `.gz`, `.tgz`, `.zst`, `.zstd`, or `.tzst`.
@@ -1085,7 +1131,8 @@ All customizable desktop shortcuts below can be remapped via [Customize keybindi
 
 | Problem | What to do |
 |---|---|
-| The delimiter, header, or encoding is wrong | Open **Format**, choose the correct delimiter, header, header offset, and encoding, then click **Reopen**. Save or discard changes (and stop Live Watch) first. |
+| The delimiter, header, or encoding is wrong | Open **Format**, choose the correct delimiter, header, header offset, and encoding, then click **Reopen**. Save or discard changes (and stop Live Watch) first. For files you get regularly, [save the settings as a profile](#save-format-settings-as-a-profile). |
+| A format profile is missing from the list | The Format popover shows the file, line, and reason. In the terminal, run `quarry format-profile list`. |
 | Find or Sort is unavailable | Wait for indexing to finish (or pause indexing to search up to the indexed prefix; resume via **Data → Pause / Resume Indexing** or **Resume** in the status bar for full-file Find, Sort, or **Export Filtered…**). Clear any active filter and stop Live Watch first. |
 | Cell editing is unavailable | Wait for the current operation to finish and stop Live Watch if active. Missing cells, cells over 1 MiB, compressed `.gz`/`.zst` files, and invalidly encoded cells cannot be edited inline. For legacy files, select the correct encoding in **Format**. |
 | Undo or Redo is unavailable | Commit or cancel the inline editor and wait for conflicting operations to finish. Clear filters before structural Undo/Redo. There may be no retained history in that direction. |

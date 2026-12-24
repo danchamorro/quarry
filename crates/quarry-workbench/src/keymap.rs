@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use quarry_core::strict_toml::{TomlCursor, trim_ws, validate_document_chars};
+
 use crate::CommandId;
 
 /// Maximum accepted size for a local `keymap.toml` file (64 KiB).
@@ -894,273 +896,59 @@ pub fn sample_keymap_toml() -> &'static str {
     )
 }
 
-fn is_prohibited_toml_doc_char(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0000}'..='\u{0008}' | '\u{000B}' | '\u{000C}' | '\u{000E}'..='\u{001F}' | '\u{007F}'
-    )
-}
-
-fn is_prohibited_toml_raw_char(ch: char) -> bool {
-    matches!(ch, '\u{0000}'..='\u{0008}' | '\u{000A}'..='\u{001F}' | '\u{007F}')
-}
-
-fn is_toml_ws(b: u8) -> bool {
-    matches!(b, b' ' | b'\t')
-}
-
-fn trim_toml_ws(s: &str) -> &str {
-    s.trim_matches(|c| matches!(c, ' ' | '\t'))
-}
-
-fn validate_toml_document_chars(content: &str) -> Result<(), String> {
-    let bytes = content.as_bytes();
-    let mut line_no = 1usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let ch = content[i..].chars().next().unwrap();
-        let ch_len = ch.len_utf8();
-        if ch == '\r' {
-            if bytes.get(i + 1) != Some(&b'\n') {
-                return Err(format!(
-                    "keymap.toml line {line_no}: bare carriage return (`\\r`) is not valid TOML."
-                ));
-            }
-            i += 1;
-            continue;
-        }
-        if ch == '\n' {
-            line_no += 1;
-            i += 1;
-            continue;
-        }
-        if is_prohibited_toml_doc_char(ch) {
-            return Err(format!(
-                "keymap.toml line {line_no}: prohibited control character `U+{:04X}` is not allowed in TOML.",
-                ch as u32
-            ));
-        }
-        i += ch_len;
-    }
-    Ok(())
-}
-
-struct TomlCursor<'a> {
-    src: &'a str,
-    pos: usize,
-    line: usize,
-}
-
-impl<'a> TomlCursor<'a> {
-    fn new(src: &'a str) -> Self {
-        Self {
-            src,
-            pos: 0,
-            line: 1,
-        }
-    }
-
-    fn rest(&self) -> &'a str {
-        &self.src[self.pos..]
-    }
-
-    fn peek_byte(&self) -> Option<u8> {
-        self.src.as_bytes().get(self.pos).copied()
-    }
-
-    fn skip_horizontal_ws(&mut self) {
-        while let Some(b) = self.peek_byte() {
-            if is_toml_ws(b) {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn skip_comment(&mut self) {
-        if self.peek_byte() == Some(b'#') {
-            while let Some(b) = self.peek_byte() {
-                if b == b'\n' || b == b'\r' {
-                    break;
+fn parse_keymap_value(cursor: &mut TomlCursor<'_>) -> Result<Vec<String>, String> {
+    cursor.skip_horizontal_ws();
+    match cursor.peek_byte() {
+        None | Some(b'\n') | Some(b'\r') | Some(b'#') => Err("missing value.".into()),
+        Some(b'[') => {
+            cursor.pos += 1;
+            let mut items = Vec::new();
+            loop {
+                cursor.skip_ws_comments_and_newlines();
+                if cursor.peek_byte() == Some(b']') {
+                    cursor.pos += 1;
+                    cursor.expect_end_of_line_or_eof()?;
+                    return Ok(items);
                 }
-                self.pos += 1;
-            }
-        }
-    }
-
-    fn consume_newline(&mut self) -> bool {
-        match self.peek_byte() {
-            Some(b'\n') => {
-                self.pos += 1;
-                self.line += 1;
-                true
-            }
-            Some(b'\r') if self.src.as_bytes().get(self.pos + 1) == Some(&b'\n') => {
-                self.pos += 2;
-                self.line += 1;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn skip_ws_comments_and_newlines(&mut self) {
-        loop {
-            self.skip_horizontal_ws();
-            self.skip_comment();
-            if !self.consume_newline() {
-                break;
-            }
-        }
-    }
-
-    fn expect_end_of_line_or_eof(&mut self) -> Result<(), String> {
-        self.skip_horizontal_ws();
-        self.skip_comment();
-        if self.peek_byte().is_none() || self.consume_newline() {
-            Ok(())
-        } else {
-            Err("unexpected trailing tokens after value.".into())
-        }
-    }
-
-    fn parse_quoted_string(&mut self) -> Result<String, String> {
-        let before = self.rest();
-        let (decoded, after) = parse_quoted_toml_string_prefix(before)?;
-        let consumed = before.len() - after.len();
-        self.pos += consumed;
-        Ok(decoded)
-    }
-
-    fn parse_keymap_value(&mut self) -> Result<Vec<String>, String> {
-        self.skip_horizontal_ws();
-        match self.peek_byte() {
-            None | Some(b'\n') | Some(b'\r') | Some(b'#') => Err("missing value.".into()),
-            Some(b'[') => {
-                self.pos += 1;
-                let mut items = Vec::new();
-                loop {
-                    self.skip_ws_comments_and_newlines();
-                    if self.peek_byte() == Some(b']') {
-                        self.pos += 1;
-                        self.expect_end_of_line_or_eof()?;
+                if cursor.peek_byte().is_none() {
+                    return Err("unclosed shortcut array `[`.".into());
+                }
+                let value = cursor.parse_quoted_string()?;
+                if trim_ws(&value).is_empty() {
+                    return Err(
+                        "empty string is not allowed inside a shortcut array (use `[]` or `\"\"` to unbind)."
+                            .into(),
+                    );
+                }
+                items.push(value);
+                cursor.skip_ws_comments_and_newlines();
+                match cursor.peek_byte() {
+                    Some(b',') => {
+                        cursor.pos += 1;
+                    }
+                    Some(b']') => {
+                        cursor.pos += 1;
+                        cursor.expect_end_of_line_or_eof()?;
                         return Ok(items);
                     }
-                    if self.peek_byte().is_none() {
-                        return Err("unclosed shortcut array `[`.".into());
-                    }
-                    let value = self.parse_quoted_string()?;
-                    if trim_toml_ws(&value).is_empty() {
-                        return Err(
-                            "empty string is not allowed inside a shortcut array (use `[]` or `\"\"` to unbind)."
-                                .into(),
-                        );
-                    }
-                    items.push(value);
-                    self.skip_ws_comments_and_newlines();
-                    match self.peek_byte() {
-                        Some(b',') => {
-                            self.pos += 1;
-                        }
-                        Some(b']') => {
-                            self.pos += 1;
-                            self.expect_end_of_line_or_eof()?;
-                            return Ok(items);
-                        }
-                        _ => return Err("expected `,` or `]` in shortcut array.".into()),
-                    }
-                }
-            }
-            Some(_) => {
-                let value = self.parse_quoted_string()?;
-                self.expect_end_of_line_or_eof()?;
-                if trim_toml_ws(&value).is_empty() {
-                    Ok(Vec::new())
-                } else {
-                    Ok(vec![value])
+                    _ => return Err("expected `,` or `]` in shortcut array.".into()),
                 }
             }
         }
-    }
-}
-
-fn parse_toml_unicode_escape(
-    chars: &mut std::str::Chars<'_>,
-    hex_digits: usize,
-) -> Result<char, String> {
-    let mut hex = String::with_capacity(hex_digits);
-    for _ in 0..hex_digits {
-        let Some(ch) = chars.next() else {
-            return Err("incomplete unicode escape sequence.".into());
-        };
-        if !ch.is_ascii_hexdigit() {
-            return Err(format!("invalid hex digit `{ch}` in unicode escape."));
-        }
-        hex.push(ch);
-    }
-    let code = u32::from_str_radix(&hex, 16)
-        .map_err(|_| "invalid unicode escape scalar value.".to_owned())?;
-    char::from_u32(code)
-        .ok_or_else(|| format!("unicode escape `U+{code:04X}` is not a valid scalar value."))
-}
-
-/// Parses one quoted TOML string at the start of `input`, returning `(decoded, remainder)`.
-fn parse_quoted_toml_string_prefix(input: &str) -> Result<(String, &str), String> {
-    if let Some(rest) = input.strip_prefix('"') {
-        let mut out = String::new();
-        let mut chars = rest.chars();
-        let mut closed = false;
-        while let Some(ch) = chars.next() {
-            if ch == '\\' {
-                match chars.next() {
-                    Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
-                    Some('b') => out.push('\u{0008}'),
-                    Some('f') => out.push('\u{000C}'),
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some('u') => out.push(parse_toml_unicode_escape(&mut chars, 4)?),
-                    Some('U') => out.push(parse_toml_unicode_escape(&mut chars, 8)?),
-                    Some(other) => {
-                        return Err(format!("unsupported escape sequence `\\{other}`."));
-                    }
-                    None => return Err("unterminated escape sequence.".into()),
-                }
-            } else if ch == '"' {
-                closed = true;
-                break;
-            } else if is_prohibited_toml_raw_char(ch) {
-                return Err(format!(
-                    "unescaped control character `U+{:04X}` is not allowed in TOML strings.",
-                    ch as u32
-                ));
+        Some(b'"' | b'\'') => {
+            let value = cursor.parse_quoted_string()?;
+            cursor.expect_end_of_line_or_eof()?;
+            if trim_ws(&value).is_empty() {
+                Ok(Vec::new())
             } else {
-                out.push(ch);
+                Ok(vec![value])
             }
         }
-        if !closed {
-            return Err("unclosed double-quoted string.".into());
-        }
-        return Ok((out, chars.as_str()));
+        Some(_) => Err(
+            "expected a quoted TOML string (`\"...\"` or `'...'`) or string array (`[...]`)."
+                .into(),
+        ),
     }
-
-    if let Some(rest) = input.strip_prefix('\'') {
-        let Some(end) = rest.find('\'') else {
-            return Err("unclosed single-quoted string.".into());
-        };
-        let val = &rest[..end];
-        if let Some(bad) = val.chars().find(|&c| is_prohibited_toml_raw_char(c)) {
-            return Err(format!(
-                "unescaped control character `U+{:04X}` is not allowed in TOML strings.",
-                bad as u32
-            ));
-        }
-        return Ok((val.to_owned(), &rest[end + 1..]));
-    }
-
-    Err("expected a quoted TOML string (`\"...\"` or `'...'`) or string array (`[...]`).".into())
 }
 
 /// Parses and validates `keymap.toml` contents into a [`ResolvedKeymap`].
@@ -1175,7 +963,7 @@ pub fn parse_keymap_toml(
     path: Option<PathBuf>,
     is_macos: bool,
 ) -> Result<ResolvedKeymap, String> {
-    validate_toml_document_chars(content)?;
+    validate_document_chars("keymap.toml", content)?;
 
     let mut cursor = TomlCursor::new(content);
     let mut in_bindings = false;
@@ -1203,7 +991,7 @@ pub fn parse_keymap_toml(
                     "keymap.toml line {line_no}: unclosed section header."
                 ));
             }
-            let section = trim_toml_ws(&cursor.src[start..cursor.pos]);
+            let section = trim_ws(&cursor.src[start..cursor.pos]);
             cursor.pos += 1;
             cursor.expect_end_of_line_or_eof().map_err(|_| {
                 format!("keymap.toml line {line_no}: unexpected text after section header.")
@@ -1254,7 +1042,7 @@ pub fn parse_keymap_toml(
                     "keymap.toml line {line_no}: expected `action = \"shortcut\"`."
                 ));
             }
-            let bare = trim_toml_ws(&cursor.src[key_start..cursor.pos]).to_owned();
+            let bare = trim_ws(&cursor.src[key_start..cursor.pos]).to_owned();
             cursor.pos += 1;
             bare
         };
@@ -1272,8 +1060,7 @@ pub fn parse_keymap_toml(
             ));
         }
 
-        let raw_chords = cursor
-            .parse_keymap_value()
+        let raw_chords = parse_keymap_value(&mut cursor)
             .map_err(|err| format!("keymap.toml line {line_no} (`{key}`): {err}"))?;
         if raw_chords.len() > MAX_CHORDS_PER_ACTION {
             return Err(format!(

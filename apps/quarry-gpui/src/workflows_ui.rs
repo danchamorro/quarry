@@ -110,7 +110,21 @@ fn delimiter_to_index(mode: DelimiterMode) -> usize {
         DelimiterMode::Tab => 2,
         DelimiterMode::Pipe => 3,
         DelimiterMode::Semicolon => 4,
+        // Listed only when a dialog starts with it, see `delimiter_labels`.
+        DelimiterMode::Other(_) => DELIMITER_LABELS.len(),
     }
+}
+
+/// The named choices, plus `initial` when it is a delimiter without a name.
+fn delimiter_labels(initial: DelimiterMode) -> Vec<String> {
+    let mut labels = DELIMITER_LABELS.map(str::to_owned).to_vec();
+    if let DelimiterMode::Other(byte) = initial {
+        labels.push(format!(
+            "Other ({})",
+            quarry_workbench::delimiter_text(byte)
+        ));
+    }
+    labels
 }
 
 fn header_mode_from_index(idx: usize) -> HeaderMode {
@@ -2792,15 +2806,20 @@ pub fn open_inspect_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (init_delim, init_hdr, init_enc) = {
+    let (initial_delimiter, init_hdr, init_enc) = {
         let wf = controller.read(cx).inspect();
         (
-            delimiter_to_index(wf.delimiter),
+            wf.delimiter,
             header_mode_to_index(wf.header_mode),
             encoding_to_index(wf.encoding),
         )
     };
-    let delimiter = make_select(DELIMITER_LABELS.map(str::to_owned), init_delim, window, cx);
+    let delimiter = make_select(
+        delimiter_labels(initial_delimiter),
+        delimiter_to_index(initial_delimiter),
+        window,
+        cx,
+    );
     let header_mode = make_select(HEADER_MODE_LABELS.map(str::to_owned), init_hdr, window, cx);
     let encoding = make_select(ENCODING_LABELS.map(str::to_owned), init_enc, window, cx);
 
@@ -2816,7 +2835,12 @@ pub fn open_inspect_dialog(
                               h_ent: &Entity<ChoiceState>,
                               e_ent: &Entity<ChoiceState>,
                               cx: &mut App| {
-            let d = delimiter_from_index(*d_ent.read(cx).selected_value().unwrap_or(&0));
+            let index = *d_ent.read(cx).selected_value().unwrap_or(&0);
+            let d = if index == delimiter_to_index(initial_delimiter) {
+                initial_delimiter
+            } else {
+                delimiter_from_index(index)
+            };
             let h = header_mode_from_index(*h_ent.read(cx).selected_value().unwrap_or(&0));
             let e = encoding_from_label(*e_ent.read(cx).selected_value().unwrap_or(&0));
             ctrl.update(cx, |c, cx| c.inspect_set_options(d, h, e, cx));

@@ -91,6 +91,37 @@ working copies with their resolved encoding. Save completion reopens with the
 actual output encoding. Every file-oriented CLI command accepts --encoding;
 convert-utf8 provides the explicit conversion path.
 
+## Format profiles
+
+A format profile is a named set of open options: delimiter, header mode, preamble
+rows and encoding. `crates/quarry-core/src/format_profile.rs` owns the version 1
+TOML schema and the store, so the desktop app and CLI read and write the same
+files in `quarry/formats/` under the XDG configuration folder.
+
+- **Schema:** The parser accepts only the documented keys, quoted strings and
+  whole numbers. An unknown key, value, section or version is an error with the
+  file and line. A newer version is reported before its unknown keys. Quarry adds
+  no TOML dependency: `strict_toml.rs` holds the lexical rules shared with
+  `keymap.toml`.
+- **Quote and escape:** The delimited scanner can frame other quote and escape
+  bytes, but search, edits, sort, exports and saves assume doubled `"`. The schema
+  therefore names `quote` and `escape` and refuses every other value instead of
+  ignoring it. Accepting more needs the same dialect in the sequential scanner,
+  the field decoder and every writer.
+- **Files:** Names are plain ASCII without separators, so they cannot leave the
+  folder and work on case-insensitive disks. Reads are bounded to 64 KiB and
+  refuse symbolic links below the user's own configuration root. Saves go through
+  `ContainedDir` and are atomic. Replacing an existing name is a separate request
+  and needs one regular file with that name.
+- **Precedence:** An explicit option comes first, then the profile, then automatic
+  detection, for each setting separately. Preamble rows are never detected. Their
+  default is zero. Every CLI command parses these options
+  through `FormatArgs`, which keeps an explicit `auto` apart from a missing
+  option.
+- **No automatic use:** Nothing maps a file name or folder to a profile. In the
+  desktop app, choosing one fills in the Format controls and **Reopen** applies
+  them.
+
 ## File access
 
 The GPUI desktop app runs in a single process across multiple windows and up to

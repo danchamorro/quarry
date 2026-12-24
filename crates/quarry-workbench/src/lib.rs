@@ -119,8 +119,8 @@ pub use smart_copy::{
     resolve_json_object_keys,
 };
 pub use tab::{
-    DelimiterMode, FilterRuleDraft, TabCloseState, WorkbenchTab, filter_predicate_from_rule,
-    filter_query_from_rules,
+    DelimiterMode, FilterRuleDraft, TabCloseState, WorkbenchTab, delimiter_from_text,
+    delimiter_text, filter_predicate_from_rule, filter_query_from_rules,
 };
 pub use theme::{
     ACCENT, CONTROL_RADIUS, CustomThemeDiscovery, CustomThemeEntry, DARK, GRID_FONT_SIZE, LIGHT,
