@@ -1692,7 +1692,7 @@ impl CompressedBootstrap {
                 return Err(match stream.failure.take() {
                     Some(failure) => failure,
                     None if requested_encoding.is_none() => {
-                        encoding_suggestion::explain_failure(error, &stream.bytes)
+                        encoding_suggestion::explain_failure(error, &stream.bytes, stream.eof)
                     }
                     None => error,
                 });

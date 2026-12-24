@@ -692,9 +692,12 @@ impl Session {
                     let mut sample = Vec::new();
                     file.seek(SeekFrom::Start(0))?;
                     file.by_ref()
-                        .take(options.sample_bytes.min(options.bootstrap_limit) as u64)
+                        .take(encoding_suggestion::MAX_SAMPLE as u64)
                         .read_to_end(&mut sample)?;
-                    return Err(encoding_suggestion::explain_failure(error, &sample));
+                    let complete = sample.len() as u64 == file_size;
+                    return Err(encoding_suggestion::explain_failure(
+                        error, &sample, complete,
+                    ));
                 }
                 result => result?,
             };

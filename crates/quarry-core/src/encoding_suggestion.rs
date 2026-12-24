@@ -8,7 +8,7 @@ use crate::{Encoding, QuarryError};
 /// Characters shown on each side of the first character that reads differently.
 const PREVIEW_CONTEXT: usize = 24;
 /// The rest of a longer sample is not checked, so a huge first record stays cheap.
-const MAX_SAMPLE: usize = 1024 * 1024;
+pub(crate) const MAX_SAMPLE: usize = 1024 * 1024;
 /// Fewer NUL bytes than this say nothing about UTF-16.
 const MIN_UTF16_NULS: usize = 4;
 
@@ -85,17 +85,17 @@ impl EncodingSuggestion {
 
 /// Names UTF-16 when text without a byte-order mark could not even be split into rows, such
 /// as with quoted cells. `sample` starts at byte 0 of a file nobody chose an encoding for.
-pub(crate) fn explain_failure(error: QuarryError, sample: &[u8]) -> QuarryError {
+pub(crate) fn explain_failure(error: QuarryError, sample: &[u8], complete: bool) -> QuarryError {
     let structural = matches!(
         error,
         QuarryError::Parse(_)
             | QuarryError::BootstrapLimitExceeded { .. }
             | QuarryError::RecordTooLarge { .. }
     );
-    match EncodingSuggestion::from_sample(sample, false, b',') {
+    match EncodingSuggestion::from_sample(sample, complete, b',') {
         Some(suggestion) if structural && suggestion.encodings[0].is_utf16() => {
             QuarryError::Encoding(format!(
-                "This file {}. Use File > Open with Encoding > {}, or --encoding {} in the CLI.",
+                "This file {}. Use File > Open with Encoding > {}, or --encoding {} in the CLI. Reading it as UTF-8 failed: {error}",
                 suggestion.reason(),
                 suggestion.names(),
                 suggestion.encodings[0].option_name(),
@@ -154,7 +154,10 @@ fn utf16_suggestion(sample: &[u8], complete: bool, delimiter: u8) -> Option<Enco
         sample = &sample[..sample.len() - 2];
     }
     let text = decoded(encoding, sample)?;
-    let is_boundary = |character| is_boundary(character, delimiter);
+    // The delimiter was detected in misread text, so other common ones end a cell too.
+    let is_boundary = |character| {
+        is_boundary(character, delimiter) || matches!(character, ',' | ';' | '\t' | '|')
+    };
     // Text beyond ASCII proves more than a header such as "id".
     let telling = text
         .find(|character: char| !character.is_ascii())
@@ -352,6 +355,13 @@ mod tests {
     }
 
     #[test]
+    fn a_utf16_preview_ignores_a_delimiter_found_in_misread_text() {
+        // One byte of this character is a comma.
+        let sample = utf16("AB;本CD\nx;y\n", Encoding::Utf16Le);
+        assert_eq!(suggest(&sample).unwrap().after, "本CD");
+    }
+
+    #[test]
     fn a_long_sample_is_checked_only_at_its_start() {
         let mut sample = b"id,city\n1,M\xe1laga\n".to_vec();
         sample.resize(MAX_SAMPLE, b'x');
@@ -382,6 +392,14 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("--encoding utf-16le"), "{error}");
+        // The original reason stays visible.
+        assert!(error.contains("failed: "), "{error}");
+        let broken = dir.path().join("broken.csv");
+        std::fs::write(&broken, [&text[..], &[0x01, 0xd8]].concat()).unwrap();
+        let unhelped = crate::Session::open(&broken, options)
+            .unwrap_err()
+            .to_string();
+        assert!(!unhelped.contains("--encoding"), "{unhelped}");
         let session =
             crate::Session::open_with_encoding(&plain, options, Some(Encoding::Utf16Le)).unwrap();
         assert_eq!(session.first_rows[1].fields[1], b"Ada, B");
