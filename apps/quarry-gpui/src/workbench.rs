@@ -11,9 +11,10 @@ use gpui_kit::{AnyWindowHandle, App, AppContext, Context, Entity, Global, Window
 use quarry_core::format_profile::FormatProfileStore;
 use quarry_core::{
     ByteWindow, CaseSensitivity, ColumnCleanup, CombineSchemaMode, DateFormatSuggestion,
-    DuplicateTarget, Encoding, FilterOperator, FilterPredicate, FilterQuery, HeaderMatchMode,
-    HeaderMode, JoinMode, OpenOptions, SectionBounds, SectionOpenOptions, SortPlan, StorageSpace,
-    VerifyBoundaryOutcome, VerifyBoundaryProgress, raise_nofile_limit,
+    DiagnosticKind, DuplicateTarget, Encoding, EncodingSuggestion, FilterOperator, FilterPredicate,
+    FilterQuery, HeaderMatchMode, HeaderMode, JoinMode, OpenOptions, SectionBounds,
+    SectionOpenOptions, SortPlan, StorageSpace, VerifyBoundaryOutcome, VerifyBoundaryProgress,
+    raise_nofile_limit,
 };
 use quarry_workbench::compressed::{
     DecompressionStatus, decompression_status, gzip_destination_warning,
@@ -120,6 +121,11 @@ pub struct DocumentSnapshot {
     pub preamble_row_count: usize,
     pub frozen_header_row_count: usize,
     pub encoding: Encoding,
+    /// Encodings to check, until they are dismissed or the file cannot be reopened.
+    pub encoding_suggestion: Option<EncodingSuggestion>,
+    pub encoding_suggestion_dismissed: bool,
+    /// The previous encoding choice, when text of this file does not fit the current one.
+    pub encoding_to_go_back_to: Option<Option<Encoding>>,
     pub headers: Vec<String>,
     pub column_order: Vec<usize>,
     pub shown_columns: Vec<usize>,
@@ -2530,6 +2536,13 @@ impl WorkbenchController {
             applied_header_mode: tab.header_mode,
             applied_header_offset_rows: tab.header_offset_rows,
             applied_encoding: tab.encoding_mode,
+            encoding_suggestion: doc.session.encoding_suggestion().cloned(),
+            encoding_suggestion_dismissed: tab.encoding_suggestion_dismissed,
+            encoding_to_go_back_to: tab.previous_encoding_mode.filter(|_| {
+                doc.pending_diagnostic
+                    .as_ref()
+                    .is_some_and(|diagnostic| diagnostic.kind == DiagnosticKind::Encoding)
+            }),
             is_compressed: doc.is_compressed(),
             compressed_label: doc.compressed_label(),
             decompression_status: decompression_status(doc),
@@ -2957,10 +2970,15 @@ impl WorkbenchController {
         if is_compressed && !self.write_slot_available() {
             return Err(quarry_workbench::compressed::WRITE_SLOTS_FULL.into());
         }
+        let previous = self.scheduler.tab(id).map(|tab| tab.encoding_mode);
         self.scheduler
             .reopen_tab(window, id, options, encoding)
             .map_err(|e| e.to_string())?;
         if let Some(tab) = self.scheduler.tab_mut(id) {
+            if previous != Some(encoding) {
+                tab.previous_encoding_mode = previous;
+            }
+            tab.encoding_suggestion_dismissed = false;
             tab.delimiter_mode = DelimiterMode::from_delimiter(options.delimiter);
             tab.header_offset_rows = options.header_offset_rows;
         }
@@ -2968,6 +2986,38 @@ impl WorkbenchController {
         self.pending_reveal_cells.remove(&id);
         cx.notify();
         Ok(())
+    }
+
+    /// Undoes the last encoding change, keeping the other format settings.
+    pub fn go_back_to_previous_encoding_active(
+        &mut self,
+        window: WindowId,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let previous = self
+            .scheduler
+            .active_document(window)
+            .and_then(|id| self.scheduler.tab(id))
+            .and_then(|tab| Some((tab.open_options(), tab.previous_encoding_mode?)));
+        let Some((options, encoding)) = previous else {
+            return Ok(());
+        };
+        self.reopen_active_tab(window, options, encoding, cx)?;
+        if let Some(id) = self.scheduler.active_document(window)
+            && let Some(tab) = self.scheduler.tab_mut(id)
+        {
+            tab.previous_encoding_mode = None;
+        }
+        Ok(())
+    }
+
+    pub fn dismiss_encoding_suggestion_active(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        if let Some(id) = self.scheduler.active_document(window)
+            && let Some(tab) = self.scheduler.tab_mut(id)
+        {
+            tab.encoding_suggestion_dismissed = true;
+            cx.notify();
+        }
     }
 
     pub fn reload_active_tab(

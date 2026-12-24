@@ -776,17 +776,7 @@ impl QuarryWindow {
                         let res = this.controller.update(cx, |controller, cx| {
                             controller.reopen_active_tab(this.window_id, *options, *encoding, cx)
                         });
-                        if let Err(error) = res {
-                            this.set_message(AppMessage::warning(error), cx);
-                        } else {
-                            this.table.update(cx, |table, cx| {
-                                table.delegate_mut().reset_widths();
-                                refresh_grid_table(table, false, cx);
-                                table.scroll_to_row(0, cx);
-                                table.scroll_to_col(0, cx);
-                                cx.notify();
-                            });
-                        }
+                        this.show_reopened(res, cx);
                     }
                     PanelEvent::ToggleBookmarkCurrent => {
                         this.toggle_bookmark_action(&ToggleBookmark, window, cx);
@@ -6235,6 +6225,66 @@ impl QuarryWindow {
         updates_ui::open_update_settings_dialog(self.controller.clone(), on_closed, window, cx);
     }
     #[inline(never)]
+    fn render_encoding_banner(
+        &self,
+        snap: &DocumentSnapshot,
+        tokens: &quarry_workbench::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let suggestion = snap.encoding_suggestion.as_ref()?;
+        if snap.encoding_suggestion_dismissed || snap.live_watch.active {
+            return None;
+        }
+        let text = format!(
+            "This file {}. Suggested from sample: {}.",
+            suggestion.reason(),
+            suggestion.names()
+        );
+        Some(
+            div()
+                .id("encoding-suggestion-banner")
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .test_support()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .bg(rgb(tokens.warning_fill.to_rgb_hex()))
+                .text_size(px(12.))
+                .text_color(rgb(tokens.warning_text.to_rgb_hex()))
+                .child(div().flex_1().min_w_0().child(text))
+                .child(
+                    Button::new("encoding-suggestion-preview")
+                        .label("Preview and reopen…")
+                        .small()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.panels.update(cx, |panels, cx| {
+                                panels.preview_encoding_suggestion(window, cx);
+                            });
+                        })),
+                )
+                .child(
+                    Button::new("encoding-suggestion-dismiss")
+                        .label("Dismiss")
+                        .accessibility_label("Dismiss encoding suggestion")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.controller.update(cx, |controller, cx| {
+                                controller.dismiss_encoding_suggestion_active(this.window_id, cx);
+                            });
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    #[inline(never)]
     fn render_gzip_banner(
         &self,
         snap: &DocumentSnapshot,
@@ -7334,17 +7384,37 @@ impl QuarryWindow {
     }
 
     #[inline(never)]
+    /// Starts the grid at the top after the tab was read again with another format.
+    fn show_reopened(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+        if let Err(error) = result {
+            self.set_message(AppMessage::warning(error), cx);
+            return;
+        }
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().reset_widths();
+            refresh_grid_table(table, false, cx);
+            table.scroll_to_row(0, cx);
+            table.scroll_to_col(0, cx);
+            cx.notify();
+        });
+    }
+
     fn render_status_banner(
         &self,
         msg: AppMessage,
-        pending_diagnostic_message: Option<&str>,
+        info: Option<&DocumentSnapshot>,
         tokens: &quarry_workbench::theme::Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_error = msg.severity == MessageSeverity::Error;
         let is_warning = msg.severity == MessageSeverity::Warning;
         let inspect_target = msg.inspection_target.clone();
-        let matches_tab_diagnostic = pending_diagnostic_message == Some(msg.text.as_str());
+        let matches_tab_diagnostic = info
+            .and_then(|info| info.pending_diagnostic_message.as_deref())
+            == Some(msg.text.as_str());
+        let go_back_to = info
+            .filter(|info| matches_tab_diagnostic && !info.dirty && !info.busy)
+            .and_then(|info| info.encoding_to_go_back_to);
         let can_inspect_banner = inspect_target.is_some()
             || ((is_error || is_warning) && (msg.diagnostic.is_some() || matches_tab_diagnostic));
         div()
@@ -7378,6 +7448,22 @@ impl QuarryWindow {
                 cx.theme().foreground
             })
             .child(div().flex_1().min_w_0().child(msg.text))
+            .when_some(go_back_to, |bar, encoding| {
+                bar.child(
+                    Button::new("banner-previous-encoding")
+                        .label(format!(
+                            "Go back to {}",
+                            encoding.map_or("Auto", quarry_core::Encoding::label)
+                        ))
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let result = this.controller.update(cx, |controller, cx| {
+                                controller.go_back_to_previous_encoding_active(this.window_id, cx)
+                            });
+                            this.show_reopened(result, cx);
+                        })),
+                )
+            })
             .when(can_inspect_banner, |bar| {
                 let target = inspect_target.clone();
                 bar.child(
@@ -8258,6 +8344,9 @@ impl Render for QuarryWindow {
                 if let Some(banner) = self.render_gzip_banner(snap, &tokens, cx) {
                     body = body.child(banner);
                 }
+                if let Some(banner) = self.render_encoding_banner(snap, &tokens, cx) {
+                    body = body.child(banner);
+                }
             }
             if (!focus_mode
                 || snap.duplicate_preview.is_some()
@@ -8411,10 +8500,7 @@ impl Render for QuarryWindow {
             }
 
             if let Some(msg) = message {
-                let pending_diag_msg = info
-                    .as_ref()
-                    .and_then(|i| i.pending_diagnostic_message.as_deref());
-                body = body.child(self.render_status_banner(msg, pending_diag_msg, &tokens, cx));
+                body = body.child(self.render_status_banner(msg, info.as_ref(), &tokens, cx));
             }
 
             body = body.child(self.render_status_bar(
@@ -8434,8 +8520,7 @@ impl Render for QuarryWindow {
                     || msg.diagnostic.is_some()
                     || pending_diag_msg.is_some()
                 {
-                    body =
-                        body.child(self.render_status_banner(msg, pending_diag_msg, &tokens, cx));
+                    body = body.child(self.render_status_banner(msg, info.as_ref(), &tokens, cx));
                 }
             }
             let focus_exit_tooltip = match self

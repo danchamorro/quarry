@@ -8,6 +8,7 @@ pub mod config_paths;
 mod date_time_sort;
 mod destination;
 mod encoding;
+mod encoding_suggestion;
 mod export;
 mod filter;
 mod filter_expr;
@@ -82,6 +83,7 @@ pub use date_time_sort::{
 };
 pub use encoding::Encoding;
 use encoding::RecordScanner;
+pub use encoding_suggestion::EncodingSuggestion;
 pub use export::{
     CleanupJob, CleanupOutcome, CleanupSummary, ColumnTransformation, FilterExportJob,
     FilterExportOutcome, FilterExportProgress, FilterExportSummary, LiteralReplacement,
@@ -614,6 +616,8 @@ pub struct Session {
     compressed: Option<Arc<compressed::CompressedBacking>>,
     /// Present when this document views a bounded byte section of a parent file.
     section: Option<section::SectionMetadata>,
+    /// What the first bytes suggest when nobody chose the encoding of a complete file.
+    encoding_suggestion: Option<EncodingSuggestion>,
     pub file_size: u64,
     pub dialect: Dialect,
     pub first_rows: Vec<Row>,
@@ -717,6 +721,11 @@ impl Session {
             delimiter,
             encoding,
         )?;
+        let encoding_suggestion = (requested_encoding.is_none() && encoding == Encoding::Utf8)
+            .then(|| {
+                EncodingSuggestion::from_sample(&bootstrap, bootstrap.len() as u64 == file_size)
+            })
+            .flatten();
         let header_slice = &first_rows[options.header_offset_rows.min(first_rows.len())..];
         let has_header = match options.header_mode {
             HeaderMode::Auto => {
@@ -733,6 +742,7 @@ impl Session {
             completed_record_count: Arc::new(Mutex::new(None)),
             compressed: None,
             section: None,
+            encoding_suggestion,
             file_size,
             dialect: Dialect {
                 delimiter,
@@ -963,6 +973,7 @@ impl Session {
             encoding,
             completed_record_count: Arc::new(Mutex::new(None)),
             compressed: None,
+            encoding_suggestion: None,
             section: Some(section::SectionMetadata {
                 bounds,
                 header_row,
@@ -1037,6 +1048,7 @@ impl Session {
             encoding,
             completed_record_count: Arc::new(Mutex::new(None)),
             compressed: None,
+            encoding_suggestion: None,
             section: Some(section::SectionMetadata {
                 bounds: parent_meta.bounds,
                 header_row: parent_meta.header_row.clone(),
@@ -1106,6 +1118,7 @@ impl Session {
             encoding: self.encoding,
             completed_record_count: Arc::clone(&self.completed_record_count),
             compressed: self.compressed.clone(),
+            encoding_suggestion: None,
             section: Some(next_meta),
             file_size: self.file_size,
             dialect: self.dialect,
@@ -1266,6 +1279,12 @@ impl Session {
         &self.path
     }
 
+    /// Encodings worth checking when the file was read as UTF-8 only because it has no
+    /// byte-order mark. Reading stays UTF-8 until someone chooses one.
+    pub fn encoding_suggestion(&self) -> Option<&EncodingSuggestion> {
+        self.encoding_suggestion.as_ref()
+    }
+
     pub fn encoding(&self) -> Encoding {
         self.encoding
     }
@@ -1359,6 +1378,7 @@ impl Session {
             encoding,
             completed_record_count,
             compressed: None,
+            encoding_suggestion: None,
             section: None,
             file_size,
             dialect,

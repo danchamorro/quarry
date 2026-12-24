@@ -66,8 +66,11 @@ crates. See
 ## Character encoding boundaries
 
 Session resolves Auto from a Unicode BOM, otherwise UTF-8. Explicit options
-cover UTF-8, UTF-16 LE/BE, Windows-1252 and ISO-8859-1. No legacy heuristic is
-applied. Physical file offsets remain the unit of the structural index and
+cover UTF-8, UTF-16 LE/BE, Windows-1252 and ISO-8859-1. No heuristic changes how
+a file is read. When nobody chose an encoding and there is no BOM, opening also
+checks the bytes it already read for the first rows and may attach an
+`EncodingSuggestion` to the session. Frontends show it, and only an explicit
+reopen or `--encoding` applies it. Physical file offsets remain the unit of the structural index and
 source guards. The encoding-aware scanner maps UTF-16 code units to structural
 tokens without confusing low bytes of non-ASCII characters with CSV syntax;
 legacy streams bypass UTF-8 BOM recognition.

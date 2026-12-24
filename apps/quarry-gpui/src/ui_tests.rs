@@ -13412,3 +13412,130 @@ fn a_broken_format_profile_is_explained_and_cannot_be_chosen(cx: &mut TestAppCon
     assert!(disabled(cx, win, "format-reopen"));
     assert_eq!(applied_delimiter(cx, &view), None);
 }
+
+/// Opens one file with every setting on Auto and waits for its index.
+fn open_encoded_file(
+    cx: &mut TestAppContext,
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> (
+    WindowHandle<Root>,
+    Entity<WorkbenchController>,
+    Entity<QuarryWindow>,
+) {
+    std::fs::write(path, bytes).unwrap();
+    let (controller, win, view) = setup_window(cx, vec![path.to_path_buf()]);
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| s.index_done)
+    });
+    (win, controller, view)
+}
+
+#[gpui_kit::test]
+fn a_suggested_encoding_applies_only_after_reopen(cx: &mut TestAppContext) {
+    use quarry_core::Encoding;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cities.csv");
+    let (win, controller, view) = open_encoded_file(cx, &path, b"id,city\n1,Boston\n2,M\xe1laga\n");
+    assert!(shown(cx, win, "encoding-suggestion-banner"));
+    let encoding =
+        |cx: &mut TestAppContext| cx.update(|cx| view.read(cx).snapshot(cx).unwrap().encoding);
+    assert_eq!(encoding(cx), Encoding::Utf8);
+
+    // Both encodings read the sample the same way, so none of them is chosen in advance.
+    click(cx, win, "encoding-suggestion-preview");
+    assert!(shown(cx, win, "encoding-preview"));
+    assert!(disabled(cx, win, "format-reopen"));
+    click(cx, win, "ISO-8859-1");
+    assert_eq!(encoding(cx), Encoding::Utf8);
+    click(cx, win, "format-reopen");
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.encoding == Encoding::Latin1)
+    });
+    assert!(!shown(cx, win, "encoding-suggestion-banner"));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"id,city\n1,Boston\n2,M\xe1laga\n"
+    );
+}
+
+#[gpui_kit::test]
+fn a_dismissed_encoding_suggestion_stays_in_format(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prices.csv");
+    let (win, controller, view) = open_encoded_file(cx, &path, b"id,price\n1,\x80 5\n");
+    click(cx, win, "encoding-suggestion-dismiss");
+    assert!(!shown(cx, win, "encoding-suggestion-banner"));
+
+    cx.update(|cx| {
+        let id = view.read(cx).window_id;
+        controller.update(cx, |c, cx| c.reload_active_tab(id, cx).unwrap());
+    });
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| s.index_done)
+    });
+    assert!(!shown(cx, win, "encoding-suggestion-banner"));
+
+    // Format opened by hand shows the applied settings, with the suggestion beside them.
+    open_format_popover(cx, win);
+    assert!(shown(cx, win, "encoding-preview"));
+    assert!(disabled(cx, win, "format-reopen"));
+    click(cx, win, "Windows-1252");
+    assert!(!disabled(cx, win, "format-reopen"));
+}
+
+#[gpui_kit::test]
+fn a_byte_that_does_not_fit_the_new_encoding_offers_the_previous_one(cx: &mut TestAppContext) {
+    use quarry_core::Encoding;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("late.csv");
+    let mut bytes = b"id,city\n".to_vec();
+    // Far behind the part that is read for the first rows.
+    for row in 1..=200_000 {
+        bytes.extend_from_slice(format!("{row},").as_bytes());
+        bytes.extend_from_slice(if row == 190_000 {
+            b"\x81\n"
+        } else {
+            b"\x80uro\n"
+        });
+    }
+    let (win, controller, view) = open_encoded_file(cx, &path, &bytes);
+    // Only Windows-1252 fits the sample, so the preview selects it.
+    click(cx, win, "encoding-suggestion-preview");
+    click(cx, win, "format-reopen");
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.encoding == Encoding::Windows1252)
+    });
+    assert!(!shown(cx, win, "banner-previous-encoding"));
+
+    step(cx, win, |window, cx| {
+        view.update(cx, |q, cx| {
+            q.row_input
+                .update(cx, |state, cx| state.set_value("190000", window, cx));
+            q.go_to_row(cx);
+        });
+    });
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.encoding_to_go_back_to == Some(None))
+    });
+    let message = cx.update(|cx| {
+        let snapshot = view.read(cx).snapshot(cx).unwrap();
+        snapshot.pending_diagnostic_message.unwrap()
+    });
+    // The header is record 1.
+    assert!(message.starts_with("Record 190001:"), "{message}");
+    assert!(message.contains("0x81"), "{message}");
+
+    click(cx, win, "banner-previous-encoding");
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| {
+            s.index_done && s.encoding == Encoding::Utf8 && s.applied_encoding.is_none()
+        })
+    });
+    assert!(!shown(cx, win, "banner-previous-encoding"));
+}

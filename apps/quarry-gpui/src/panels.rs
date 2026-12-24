@@ -253,6 +253,7 @@ impl Panels {
             self.bookmarks.clear();
             self.speculative_section = false;
             self.format.detected.clear();
+            self.format.suggestion = None;
             cx.notify();
         }
     }

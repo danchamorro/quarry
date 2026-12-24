@@ -109,15 +109,25 @@ Quarry detects the delimiter and header row automatically. If the result is wron
 
 ### Character encodings
 
-Quarry supports **UTF-8**, **UTF-16 LE**, **UTF-16 BE**, **Windows-1252**, and **ISO-8859-1** (Latin-1). **Auto** recognizes Unicode byte-order marks (BOMs); without a BOM, it uses UTF-8. It does not guess legacy encodings.
+Quarry supports **UTF-8**, **UTF-16 LE**, **UTF-16 BE**, **Windows-1252**, and **ISO-8859-1** (Latin-1). **Auto** recognizes Unicode byte-order marks (BOMs); without a BOM, it uses UTF-8. Only you can choose another encoding; Quarry never switches by itself.
 
-If accented characters look wrong, choose the encoding in **Format** and click **Reopen**. For a file that cannot open with Auto, use **File → Open with Encoding** (**UTF-8…**, **UTF-16 LE…**, **UTF-16 BE…**, **Windows-1252…**, or **ISO-8859-1…**). UTF-16 without a BOM needs an explicit little-endian or big-endian choice. The Format popover shows the resolved encoding.
+When the first part of a file is not valid UTF-8, or looks like UTF-16 without a BOM, a bar above the grid says **Suggested from sample** and names the encodings that fit:
+
+1. Click **Preview and reopen…**. **Format** opens and shows part of one real cell as it reads now and as it would read.
+2. If the text looks right, check that **Encoding** has the suggested value and click **Reopen**. When Windows-1252 and ISO-8859-1 read the sample the same way, choose one of them first.
+3. Click **Dismiss** to hide the bar. The suggestion stays available in **Format**.
+
+The suggestion compares only the bytes read for the first rows, up to about 1 MB. It cannot tell Windows-1252 from similar encodings that Quarry does not read, such as Windows-1250 for Polish or Czech, so check the preview. There is no suggestion for damaged UTF-8, for data that fits none of the supported encodings, or for a file section.
+
+If a later part of the file does not fit the encoding you chose, Quarry stops there without replacing any text. The message names the record, and offers **Go back to** your previous choice and **Inspect…** for the exact byte.
+
+If accented characters look wrong without a suggestion, choose the encoding in **Format** and click **Reopen**. For a file that cannot open with Auto, use **File → Open with Encoding** (**UTF-8…**, **UTF-16 LE…**, **UTF-16 BE…**, **Windows-1252…**, or **ISO-8859-1…**). UTF-16 without a BOM needs an explicit little-endian or big-endian choice. The Format popover shows the resolved encoding.
 
 **Save**, **Save As…**, working changes, and filtered exports retain the source encoding and its BOM policy, including a BOM-only file when a headerless filtered export has no matches. Untouched records retain their original bytes. If a character cannot be represented in that encoding, the save fails without replacing the source or publishing a partial copy. Choose **File → Save As UTF-8…** to save all current changes in a Unicode copy instead. This option is also available for an unchanged non-UTF-8 file.
 
 Malformed UTF-16 and undefined Windows-1252 bytes produce errors rather than replacement characters. Existing invalid UTF-8 bytes remain read-only. UTF-32 and other legacy encodings are not supported.
 
-The CLI accepts `--encoding` on file commands: `auto`, `utf-8` (`utf8`), `utf-16le` (`utf16le`), `utf-16be` (`utf16be`), `windows-1252` (`windows1252`, `cp1252`), or `iso-8859-1` (`latin1`). For example:
+Commands that read one file print the same suggestion as a note on standard error and continue with UTF-8. Scripts need `--encoding` to change how a file is read. The CLI accepts `--encoding` on file commands: `auto`, `utf-8` (`utf8`), `utf-16le` (`utf16le`), `utf-16be` (`utf16be`), `windows-1252` (`windows1252`, `cp1252`), or `iso-8859-1` (`latin1`). For example:
 
 ```sh
 quarry convert-utf8 legacy.csv --encoding windows-1252 --output unicode.csv

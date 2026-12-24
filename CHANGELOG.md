@@ -17,6 +17,9 @@ GitHub pull requests.
 - The CLI reads the same profiles with `--format-profile NAME`. `quarry format-profile` lists, shows, saves and deletes them. Options on the command line take priority over the profile. (#304)
 - **Format → Delimiter → Other…** opens files separated by any other single ASCII character except quotes and line breaks, such as `^` or `~`. (#304)
 - Every CLI command that reads a delimited file now accepts `--delimiter`, `--header` and `--header-offset`. Sorting, editing, duplicate removal, search and exports keep or skip preamble rows as the desktop app does. (#304)
+- When a file is not valid UTF-8, or looks like UTF-16 without a byte-order mark, a bar suggests encodings that fit its first rows. **Preview and reopen…** shows a real cell before and after. Nothing changes until you click **Reopen**. (#306)
+- If a later part of a file does not fit the encoding you chose, the error message offers to go back to the previous one. (#306)
+- CLI commands that read one file name the encodings to try in a note on standard error. They still read UTF-8 unless you add `--encoding`. (#306)
 
 ### Fixed
 
