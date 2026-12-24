@@ -22,7 +22,7 @@ GitHub pull requests.
 
 - **Inspect File & Recovery** and **Open Section** now start with the open tab's own delimiter when it is not one of the four listed ones. **Open Section** also keeps the tab's preamble rows. (#304)
 - **Reload from Disk** keeps settings on **Auto** and detects them again, instead of fixing them to what was detected the first time. (#304)
-- Reloading an unchanged `.csv.gz` or `.csv.zst` file keeps its row bookmarks. Bookmarks beyond the first rows return when the file has been read again.
+- Reloading an unchanged `.csv.gz` or `.csv.zst` file keeps its row bookmarks. Bookmarks beyond the first rows return when the file has been read again. (#305)
 - Filtering a file whose preamble is longer than about 2 MiB no longer returns preamble or header rows as matches. (#304)
 
 ## [2026-12-18]
