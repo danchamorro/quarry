@@ -13,11 +13,11 @@ use quarry_core::{
     CompressedDecompressJob, CompressedOpenConfig, CompressedOpenOutcome, CompressedProgress,
     CompressedRawDecompressJob, CompressionFormat, DateFormatSuggestionConfig, DateTimeFormat,
     DecompressedCopy, Dialect, DuplicateJob, DuplicateOutcome, DuplicateSpec, DuplicateTarget,
-    Encoding, FilterExportJob, FilterExportOutcome, FilterExportProgress, FilterIndex, FilterJob,
-    FilterMatch, FilterOperator, FilterPredicate, FilterProgress, FilterQuery, HeaderMode,
-    IndexCacheConfig, IndexConfig, IndexJob, IndexProgress, LiteralReplacement,
-    MAX_TRANSFORMATION_COLUMNS, OpenOptions, ReplaceAllJob, ReplaceAllOutcome, SaveAsJob,
-    SaveAsOutcome, SaveAsProgress, SearchJob, SearchMode, SearchOutcome, SearchPosition,
+    Encoding, EncodingSuggestion, FilterExportJob, FilterExportOutcome, FilterExportProgress,
+    FilterIndex, FilterJob, FilterMatch, FilterOperator, FilterPredicate, FilterProgress,
+    FilterQuery, HeaderMode, IndexCacheConfig, IndexConfig, IndexJob, IndexProgress,
+    LiteralReplacement, MAX_TRANSFORMATION_COLUMNS, OpenOptions, ReplaceAllJob, ReplaceAllOutcome,
+    SaveAsJob, SaveAsOutcome, SaveAsProgress, SearchJob, SearchMode, SearchOutcome, SearchPosition,
     SearchProgress, SearchTelemetry, Session, SortDirection, SortJob, SortMode, SortOutcome,
     SortPlan, SortProgress, SortSpec, SplitAnalysisJob, SplitAnalysisOutcome,
     SplitAnalysisProgress, StructuralIndex, WorkingCopyCleanup, check_storage, clear_index_cache,
@@ -176,6 +176,11 @@ fn inspect_command(args: Vec<String>) -> CliResult<()> {
     }
     let report = job.wait()?;
     interrupt::check()?;
+    if format.encoding.is_none()
+        && let Ok(suggestion) = EncodingSuggestion::from_file(scan_path, report.delimiter)
+    {
+        note_encoding_suggestion(suggestion.as_ref(), &compressed.diagnostics);
+    }
     println!(
         "File: {}\nEncoding: {}\nDelimiter: {:?}\nHeader: {}\nInspection: {:?}\nCoverage: {} of {} source bytes\nRecords: {}\nFindings: {} ({} shown)",
         path.display(),
@@ -319,7 +324,7 @@ fn print_help() {
          Parallel engine commands accept --threads N (default: available_parallelism - 1).\n\
          --memory-budget accepts byte counts or size suffixes (for example 512MB, 512MiB, 1GB).\n\
          Indexing commands (open, viewport, search) accept --no-index-cache and --index-cache-dir DIRECTORY.\n\
-         Auto detects Unicode BOMs and otherwise uses UTF-8; no legacy guessing.\n\n\
+         Auto detects Unicode BOMs and otherwise uses UTF-8. A note on stderr names encodings to try; only --encoding changes how a file is read.\n\n\
          Compressed input: inspect, open, viewport, search, filter, export, suggest-date-format, convert, and convert-utf8 read gzip (.gz) and Zstandard (.zst) files.\n\
          Quarry decompresses the file once into a private temporary copy and indexes it in the same pass.\n\
          The copy goes in --temp-dir (default: the system temporary folder, or $XDG_CACHE_HOME/quarry/tmp on Linux when /tmp is tmpfs) and is removed when the command ends.\n\
@@ -1630,7 +1635,7 @@ fn replace_all_save_as_command(args: Vec<String>) -> CliResult<()> {
 
     reject_compressed_output(&destination)?;
     reject_compressed_input(&path, "replace-all-save-as")?;
-    let session = Session::open_with_encoding(&path, format.open_options(), format.encoding)?;
+    let session = open_source(&path, format.open_options(), format.encoding)?;
     if cancel_after_bytes.is_some_and(|bytes| bytes >= session.file_size) {
         return Err("cancel-after-bytes must be less than file size".into());
     }
@@ -1875,7 +1880,7 @@ fn duplicates_command(args: Vec<String>) -> CliResult<()> {
         reject_compressed_output(destination)?;
     }
     reject_compressed_input(&source, "duplicates")?;
-    let session = Session::open_with_encoding(&source, format.open_options(), format.encoding)?;
+    let session = open_source(&source, format.open_options(), format.encoding)?;
     if cancel_after_bytes.is_some_and(|bytes| bytes >= session.file_size) {
         return Err("cancel-after-bytes must be less than file size".into());
     }
@@ -2360,7 +2365,7 @@ fn sort_save_as_command(args: Vec<String>) -> CliResult<()> {
 
     reject_compressed_output(&destination)?;
     reject_compressed_input(&source, "sort-save-as")?;
-    let session = Session::open_with_encoding(&source, format.open_options(), format.encoding)?;
+    let session = open_source(&source, format.open_options(), format.encoding)?;
     if cancel_after_bytes.is_some_and(|bytes| bytes >= session.file_size) {
         return Err("cancel-after-bytes must be less than file size".into());
     }
@@ -3103,7 +3108,7 @@ fn transform_save_as_command(args: Vec<String>) -> CliResult<()> {
 
     reject_compressed_output(&destination)?;
     reject_compressed_input(&path, "transform-save-as")?;
-    let session = Session::open_with_encoding(&path, format.open_options(), format.encoding)?;
+    let session = open_source(&path, format.open_options(), format.encoding)?;
     if cancel_after_bytes.is_some_and(|bytes| bytes >= session.file_size) {
         return Err("cancel-after-bytes must be less than file size".into());
     }
@@ -4427,7 +4432,7 @@ fn open_command(args: Vec<String>) -> CliResult<()> {
         });
     }
     let memory_before = current_rss_bytes();
-    let session = Session::open_with_encoding(
+    let session = open_source(
         &path,
         OpenOptions {
             rows,
@@ -4898,6 +4903,35 @@ fn compression_name(format: CompressionFormat) -> &'static str {
     }
 }
 
+/// Opens the source of a command, with a note when its text does not look like UTF-8.
+fn open_source(
+    path: &Path,
+    options: OpenOptions,
+    encoding: Option<Encoding>,
+) -> CliResult<Session> {
+    let session = Session::open_with_encoding(path, options, encoding)?;
+    note_encoding_suggestion(session.encoding_suggestion(), &Diagnostics::default());
+    Ok(session)
+}
+
+/// Names the encodings to try on stderr. The command goes on reading UTF-8.
+fn note_encoding_suggestion(suggestion: Option<&EncodingSuggestion>, diagnostics: &Diagnostics) {
+    let Some(suggestion) = suggestion else {
+        return;
+    };
+    let options: Vec<_> = suggestion
+        .encodings
+        .iter()
+        .map(|encoding| format!("--encoding {}", encoding.option_name()))
+        .collect();
+    diagnostics.line(format!(
+        "note: the input {}. Suggested from sample: {}. It is still read as UTF-8. To change that, add {}.",
+        suggestion.reason(),
+        suggestion.names(),
+        options.join(" or ")
+    ));
+}
+
 /// Opens a file for `filter` or `export`, validating any `--where` expression against the
 /// bootstrapped header schema *before* starting full decompression and indexing.
 fn open_input_for_filter(
@@ -4912,6 +4946,7 @@ fn open_input_for_filter(
     let cleanup = CleanupReport::new(compressed);
     let Some(format) = detect_compression(path)? else {
         let session = Session::open_with_encoding(path, options, encoding)?;
+        note_encoding_suggestion(session.encoding_suggestion(), &compressed.diagnostics);
         let query = match (prebuilt_query, where_expr) {
             (Some(query), None) => query,
             (None, Some(expr)) => {
@@ -4937,6 +4972,7 @@ fn open_input_for_filter(
         compressed.max_decompressed_bytes,
         compressed.require_checksum,
     )?;
+    note_encoding_suggestion(bootstrap.encoding_suggestion(), &compressed.diagnostics);
     // Report a bad expression before decompressing, unless a long preamble hides the header.
     let query = match (prebuilt_query, where_expr) {
         (Some(query), None) => Some(query),
@@ -4995,8 +5031,10 @@ fn open_input(
 ) -> CliResult<OpenedInput> {
     let cleanup = CleanupReport::new(compressed);
     let Some(format) = detect_compression(path)? else {
+        let session = Session::open_with_encoding(path, options, encoding)?;
+        note_encoding_suggestion(session.encoding_suggestion(), &compressed.diagnostics);
         return Ok(OpenedInput {
-            session: Session::open_with_encoding(path, options, encoding)?,
+            session,
             index: None,
             compressed: None,
             _cleanup: cleanup,
@@ -5010,6 +5048,7 @@ fn open_input(
         compressed.max_decompressed_bytes,
         compressed.require_checksum,
     )?;
+    note_encoding_suggestion(bootstrap.encoding_suggestion(), &compressed.diagnostics);
     let (session, index, progress) =
         run_decompression(&bootstrap, compressed, &cleanup.0, |_, progress, report| {
             if report {
@@ -5207,6 +5246,10 @@ fn open_compressed(request: CompressedOpenRequest<'_>) -> CliResult<()> {
         request.compressed.max_decompressed_bytes,
         request.compressed.require_checksum,
     )?;
+    note_encoding_suggestion(
+        bootstrap.encoding_suggestion(),
+        &request.compressed.diagnostics,
+    );
     let memory_at_first_rows = current_rss_bytes();
 
     println!("Quarry\n");

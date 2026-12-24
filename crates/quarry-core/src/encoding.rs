@@ -44,6 +44,17 @@ impl Encoding {
         }
     }
 
+    /// The value that `--encoding` accepts.
+    pub fn option_name(self) -> &'static str {
+        match self {
+            Self::Utf8 => "utf-8",
+            Self::Utf16Le => "utf-16le",
+            Self::Utf16Be => "utf-16be",
+            Self::Windows1252 => "windows-1252",
+            Self::Latin1 => "iso-8859-1",
+        }
+    }
+
     pub(crate) fn is_utf16(self) -> bool {
         matches!(self, Self::Utf16Le | Self::Utf16Be)
     }
