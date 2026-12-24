@@ -9,6 +9,19 @@ Release bodies are generated from this file. Versioned notes under
 `docs/releases/` are reserved for major releases. Numbers in parentheses are
 GitHub pull requests.
 
+## [2026-12-24]
+
+### Added
+
+- Save delimiter, header, preamble and encoding settings as a named profile in **Format**, and use them for the next file from the same source. Choosing a profile fills in the settings, and nothing changes until you click **Reopen**.
+- The CLI reads the same profiles with `--format-profile NAME`. `quarry format-profile` lists, shows, saves and deletes them. Options on the command line take priority over the profile.
+- **Format → Delimiter → Other…** opens files separated by any other single ASCII character, such as `^` or `~`.
+- Every CLI command that reads a delimited file now accepts `--delimiter`, `--header` and `--header-offset`. Sorting, editing, duplicate removal, search and exports keep or skip preamble rows as the desktop app does.
+
+### Fixed
+
+- **Inspect File & Recovery** and **Open Section** now start with the open tab's own delimiter when it is not one of the four listed ones.
+
 ## [2026-12-18]
 
 ### Fixed

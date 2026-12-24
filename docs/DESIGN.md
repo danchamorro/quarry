@@ -91,6 +91,7 @@ A Quarry window is organized into five clean horizontal bands separated by 1 px 
 
 ## Shared Components & Dialog Patterns
 
+- **Format popover:** **Profile** sits above the settings it fills in and shows **Custom settings** when none match. Choosing a profile never reopens the file. Saving and deleting ask in the footer, and the save button reads **Replace** when the name exists.
 - **Floating popovers (`Columns`, `Filters`, `Bookmarks`):** Anchored cleanly below their toolbar button (`DialogAnchor`), keyboard-dismissible (`Esc`), and non-blocking where appropriate so the grid stays visible behind them.
 - **Modal dialogs (`Open Section…`, `Sort Rows…`, `Find & Remove Duplicates…`, `Clean Selected Columns…`, `Combine Files…`, `Join Files…`, `Inspect File & Recovery…`, `Temporary Storage…`, `About Quarry`):** Clear title, concise helper copy, inline validation before execution, explicit storage-allowance preflight for large rewrites (`>= 256 MiB`), and right-aligned action buttons (`Cancel` + primary action).
 - **Grid context menus:** Right-click a cell, column header, or row number for actions on that target. The row menu offers **Add Bookmark** or **Remove Bookmark**. Inside a selected rectangle the cell menu preserves the range and offers **Copy As** formats.
