@@ -2420,8 +2420,8 @@ fn scan_filter_chunk_worker(
 
     let empty_edits: FilterEdits = Arc::default();
 
-    // Non-initial chunks always contain data rows (>= data_start) because chunk 0 ends after
-    // at least one LF (covering row 0 when headered).
+    // Later chunks do not know their first row yet, so they are evaluated as data. The ordered
+    // merge evaluates a chunk again when it turns out to start inside the frozen header band.
     let fs_data_start = if start == 0 { data_start } else { 0 };
     let field_start = eval_filter_slice_from_field_start(
         &buf,
@@ -2595,6 +2595,7 @@ impl FilterMergeState {
 
             if !self.in_quote {
                 let base_row = self.rows_scanned;
+                let starts_in_header_band = chunk.start > 0 && base_row < data_start;
                 let has_edits_in_chunk = !edits.is_empty()
                     && edits
                         .range(
@@ -2604,7 +2605,7 @@ impl FilterMergeState {
                         .next()
                         .is_some();
 
-                if has_edits_in_chunk {
+                if starts_in_header_band || has_edits_in_chunk {
                     let len = usize::try_from(chunk.end - chunk.start)
                         .map_err(|_| QuarryError::InvalidOption("filter chunk overflow"))?;
                     let mut buf = vec![0u8; len];
@@ -2707,7 +2708,7 @@ impl FilterMergeState {
                                 )
                                 .next()
                                 .is_some();
-                        if has_edits_in_tail {
+                        if tail_base < data_start || has_edits_in_tail {
                             let len = usize::try_from(chunk.end - first_end)
                                 .map_err(|_| QuarryError::InvalidOption("filter chunk overflow"))?;
                             let mut buf = vec![0u8; len];
@@ -4717,6 +4718,73 @@ mod tests {
 
         assert_eq!(parallel.matches_found(), sequential.matches_found());
         assert_eq!(par_rows, seq_rows);
+    }
+
+    #[test]
+    fn parallel_filter_skips_a_header_band_that_spans_chunks() {
+        // The second variant ends its preamble inside a quoted record, so the first data rows
+        // are the tail of a chunk that starts in quotes.
+        for (name, first) in [
+            ("plain", format!("{},x\n", "A".repeat(900))),
+            ("quoted", format!("\"{}\",x\n", "A\n".repeat(450))),
+        ] {
+            let mut data = first.into_bytes();
+            data.extend_from_slice(b"SECRET,preamble\nSECRET,header\n");
+            for i in 0..400_u32 {
+                let key = if i % 90 == 7 { "SECRET" } else { "plain" };
+                data.extend_from_slice(format!("{key},{i}\n").as_bytes());
+            }
+            let path = fixture(&data);
+            let session = Session::open(
+                &path,
+                OpenOptions {
+                    delimiter: Some(b','),
+                    header_mode: HeaderMode::FirstRow,
+                    header_offset_rows: 2,
+                    ..OpenOptions::default()
+                },
+            )
+            .unwrap();
+            let query = FilterQuery::single(0, FilterOperator::Equals, b"SECRET".to_vec());
+            let sequential = session
+                .start_filter_with_edits_and_threads(query.clone(), Arc::default(), Some(1))
+                .unwrap()
+                .wait()
+                .unwrap();
+            let expected = session.read_filtered_rows(&sequential, 0, 10).unwrap();
+            assert_eq!(expected.len(), 5, "{name}");
+            assert!(expected.iter().all(|found| found.row >= 3), "{name}");
+
+            for chunk_bytes in [64, 256, 512, 1024] {
+                let parallel = FilterJob::start_with_edits_and_tuning(
+                    session.path().to_path_buf(),
+                    session.file_size,
+                    session.dialect.delimiter,
+                    session.data_start_row(),
+                    query.clone(),
+                    DEFAULT_FILTER_SCAN_CONFIG,
+                    Arc::default(),
+                    Some(session.source_stamp.clone()),
+                    session.encoding,
+                    super::FilterParallelTuning {
+                        requested_threads: 4,
+                        min_parallel_bytes: 64,
+                        chunk_bytes,
+                        max_alignment_search: 256,
+                        delay_chunk_zero: Some(Duration::from_millis(10)),
+                    },
+                    false,
+                )
+                .unwrap()
+                .wait()
+                .unwrap();
+                assert_eq!(
+                    session.read_filtered_rows(&parallel, 0, 10).unwrap(),
+                    expected,
+                    "{name}, chunks of {chunk_bytes}"
+                );
+            }
+        }
     }
 
     #[test]

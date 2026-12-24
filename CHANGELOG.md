@@ -21,6 +21,7 @@ GitHub pull requests.
 ### Fixed
 
 - **Inspect File & Recovery** and **Open Section** now start with the open tab's own delimiter when it is not one of the four listed ones.
+- Filtering a file whose preamble is longer than about 2 MiB no longer returns preamble or header rows as matches.
 
 ## [2026-12-18]
 
