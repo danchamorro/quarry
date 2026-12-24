@@ -1275,6 +1275,15 @@ impl Session {
         SourceGuard::from_stamp(self.source_stamp.clone())
     }
 
+    /// Guard of the file that was opened. For a compressed document this is the compressed
+    /// file, while [`Self::source_guard`] describes the private copy its rows are read from.
+    pub fn opened_source_guard(&self) -> SourceGuard {
+        self.compressed.as_ref().map_or_else(
+            || self.source_guard(),
+            |backing| SourceGuard::from_stamp(backing.opened_stamp().clone()),
+        )
+    }
+
     /// Returns OS-level file identity (`(dev, ino)` on Unix) without holding an open descriptor.
     pub fn file_identity(&self) -> Option<FileIdentity> {
         self.source_stamp.file_identity()

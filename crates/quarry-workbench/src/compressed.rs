@@ -8,13 +8,13 @@
 //! uncompressed copy, which then opens as an ordinary, editable document.
 
 use crate::{
-    AppMessage, BOOTSTRAP_ROWS, Document, OVERSCAN_ROWS, POLL_INTERVAL, format_bytes,
+    AppMessage, BOOTSTRAP_ROWS, Document, OVERSCAN_ROWS, POLL_INTERVAL, RowBookmarks, format_bytes,
     format_unavailable_scratch_notice, group_digits, max_viewport_start, progress_fraction,
 };
 use quarry_core::{
     CompressedBootstrap, CompressedDecompressJob, CompressedOpenConfig, CompressedOpenOutcome,
-    CompressedProgress, CompressionFormat, Encoding, IndexProgress, OpenOptions, QuarryError, Row,
-    Session, StructuralIndex,
+    CompressedProgress, CompressionFormat, Dialect, Encoding, IndexProgress, OpenOptions,
+    QuarryError, Row, Session, StructuralIndex,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -106,6 +106,24 @@ pub struct CompressedDocument {
     /// The background pass stopped at text it could not read, so only a raw copy
     /// of the whole file can show where.
     unreadable_text: bool,
+    /// Bookmarks from before a reload that are not in the first rows. They return when the
+    /// whole file is read again and its rows are known to mean the same.
+    waiting_bookmarks: Option<ReloadBookmarks>,
+}
+
+/// Bookmarks of a document that is about to be reloaded, with the layout they belong to.
+#[derive(Clone)]
+pub(crate) struct ReloadBookmarks {
+    pub dialect: Dialect,
+    pub data_start: u64,
+    pub bookmarks: RowBookmarks,
+}
+
+impl ReloadBookmarks {
+    /// Row numbers of `document` still mean the same records.
+    pub fn matches(&self, document: &Document) -> bool {
+        self.dialect == document.session.dialect && self.data_start == document.data_start
+    }
 }
 
 enum Phase {
@@ -263,8 +281,77 @@ impl Document {
             compressed_size: bootstrap.compressed_size(),
             phase: Phase::Pending(Box::new(bootstrap)),
             unreadable_text: false,
+            waiting_bookmarks: None,
         });
         Ok(document)
+    }
+
+    fn waiting_bookmarks(&self) -> Option<&ReloadBookmarks> {
+        self.compressed.as_ref()?.waiting_bookmarks.as_ref()
+    }
+
+    /// The bookmarks to carry through a reload, also when an earlier reload is unfinished.
+    pub(crate) fn bookmarks_for_reload(&self) -> Option<ReloadBookmarks> {
+        if self.source_changed {
+            return None;
+        }
+        let mut carried = ReloadBookmarks {
+            dialect: self.session.dialect,
+            data_start: self.data_start,
+            bookmarks: self.bookmarks.clone(),
+        };
+        if let Some(waiting) = self.waiting_bookmarks() {
+            // Row numbers of two layouts mean different records, so they are never mixed.
+            if waiting.matches(self) {
+                carried.bookmarks.merge_missing(&waiting.bookmarks);
+            } else if carried.bookmarks.is_empty() {
+                carried = waiting.clone();
+            }
+        }
+        (!carried.bookmarks.is_empty()).then_some(carried)
+    }
+
+    /// Shows the carried bookmarks of the first rows and keeps the others waiting.
+    pub(crate) fn restore_bookmarks_while_reading(&mut self, carried: ReloadBookmarks) {
+        if let Some(compressed) = self.compressed.as_mut() {
+            compressed.waiting_bookmarks = Some(carried);
+        }
+        self.sort_waiting_bookmarks();
+    }
+
+    /// Shows waiting bookmarks whose rows can be read now, and lets visible ones wait whose
+    /// rows are gone after a cancelled read. Each bookmark is in one of the two places only.
+    fn sort_waiting_bookmarks(&mut self) {
+        let end_row = self.available_rows();
+        let Some(mut waiting) = self
+            .compressed
+            .as_mut()
+            .and_then(|compressed| compressed.waiting_bookmarks.take())
+        else {
+            return;
+        };
+        if waiting.matches(self) {
+            self.bookmarks.merge_missing(&waiting.bookmarks);
+            waiting.bookmarks = self.bookmarks.split_off(end_row);
+        }
+        if let Some(compressed) = self.compressed.as_mut() {
+            compressed.waiting_bookmarks = Some(waiting);
+        }
+    }
+
+    /// Bookmarks that may still return, so new ones have to leave room for them.
+    pub fn waiting_bookmark_count(&self) -> usize {
+        self.waiting_bookmarks()
+            .map_or(0, |waiting| waiting.bookmarks.len())
+    }
+
+    /// Drops the waiting bookmarks and returns how many there were.
+    pub(crate) fn forget_waiting_bookmarks(&mut self) -> usize {
+        let count = self.waiting_bookmark_count();
+        if let Some(compressed) = self.compressed.as_mut() {
+            compressed.waiting_bookmarks = None;
+        }
+        count
     }
 
     pub fn is_compressed(&self) -> bool {
@@ -468,6 +555,7 @@ impl Document {
         self.progress.bytes_scanned = current.decompressed_bytes_written;
         self.progress.columns_found = current.columns_found;
         self.progress.elapsed = current.elapsed;
+        self.sort_waiting_bookmarks();
         self.apply_indexed_width(current.columns_found);
         self.load_buffer(self.viewport_start)?;
         Ok(true)
@@ -550,6 +638,7 @@ impl Document {
             compressed_size: compressed.compressed_size,
             phase: Phase::Complete,
             unreadable_text: false,
+            waiting_bookmarks: None,
         });
         Some(document)
     }
@@ -656,6 +745,13 @@ impl Document {
             self.whitespace.invalidate_rows();
             self.bump_view_revision();
         }
+        let waiting = self
+            .compressed
+            .as_mut()
+            .and_then(|compressed| compressed.waiting_bookmarks.take());
+        if let Some(waiting) = waiting.filter(|waiting| waiting.matches(self)) {
+            self.bookmarks.merge_missing(&waiting.bookmarks);
+        }
         self.apply_indexed_width(width);
         self.refresh_column_headers();
         // Rows read during decompression match the copy; reload them from its index.
@@ -670,6 +766,7 @@ impl Document {
         self.progress.bytes_scanned = 0;
         self.progress.done = true;
         self.progress.cancelled = true;
+        self.sort_waiting_bookmarks();
         self.selection = None;
         self.cursor.clear();
         self.clear_row_selection();

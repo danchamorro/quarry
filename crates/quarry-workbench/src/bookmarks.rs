@@ -12,6 +12,12 @@ use std::ops::{Bound, RangeInclusive};
 /// 10,000-part file-splitter cap).
 pub const MAX_ROW_BOOKMARKS: usize = 10_000;
 
+pub(crate) fn limit_message() -> String {
+    format!(
+        "Maximum of {MAX_ROW_BOOKMARKS} row bookmarks reached. Clear a bookmark before adding another."
+    )
+}
+
 /// Stable logical-record bookmark key `(source_generation, record_start_offset, global_ordinal)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BookmarkKey {
@@ -132,9 +138,7 @@ impl RowBookmarks {
             return Ok(false);
         }
         if self.by_row.len() >= MAX_ROW_BOOKMARKS {
-            return Err(format!(
-                "Maximum of {MAX_ROW_BOOKMARKS} row bookmarks reached. Clear a bookmark before adding another."
-            ));
+            return Err(limit_message());
         }
         self.by_row.insert(
             local_row,
@@ -251,6 +255,23 @@ impl RowBookmarks {
                 }
                 removed
             }
+        }
+    }
+
+    /// Adds the bookmarks of `other` whose rows have none yet, up to [`MAX_ROW_BOOKMARKS`].
+    pub fn merge_missing(&mut self, other: &Self) {
+        for (&row, bookmark) in &other.by_row {
+            if self.by_row.len() >= MAX_ROW_BOOKMARKS {
+                break;
+            }
+            self.by_row.entry(row).or_insert(*bookmark);
+        }
+    }
+
+    /// Splits off the bookmarks at `row` and after it.
+    pub fn split_off(&mut self, row: u64) -> Self {
+        Self {
+            by_row: self.by_row.split_off(&row),
         }
     }
 

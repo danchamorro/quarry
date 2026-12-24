@@ -2373,15 +2373,13 @@ impl WorkbenchScheduler {
         };
         let was_hydrated = matches!(slot.residency, SlotResidency::Hydrated { .. });
         let preserved_bookmarks = slot.tab.document.as_ref().and_then(|doc| {
-            (!doc.source_changed && !doc.bookmarks.is_empty()).then(|| {
+            doc.bookmarks_for_reload().map(|carried| {
                 (
-                    doc.session.source_guard(),
-                    doc.session.dialect,
+                    doc.session.opened_source_guard(),
                     doc.session.encoding(),
-                    doc.data_start,
                     doc.section_bounds(),
                     doc.source_generation,
-                    doc.bookmarks.clone(),
+                    carried,
                 )
             })
         });
@@ -2489,26 +2487,23 @@ impl WorkbenchScheduler {
         replacement.working_cleanup = self.working_cleanup.clone();
         replacement.decompression_slots = self.decompression_slots.clone();
         if !source_reloaded
-            && let Some((
-                prev_guard,
-                prev_dialect,
-                prev_encoding,
-                prev_data_start,
-                prev_bounds,
-                prev_generation,
-                prev_bookmarks,
-            )) = preserved_bookmarks
-            && replacement.session.source_guard() == prev_guard
-            && replacement.session.dialect.delimiter == prev_dialect.delimiter
-            && replacement.session.dialect.has_header == prev_dialect.has_header
-            && replacement.session.dialect.header_offset_rows == prev_dialect.header_offset_rows
+            && let Some((prev_guard, prev_encoding, prev_bounds, prev_generation, carried)) =
+                preserved_bookmarks
+            && replacement.session.opened_source_guard() == prev_guard
             && replacement.session.encoding() == prev_encoding
-            && replacement.data_start == prev_data_start
             && replacement.section_bounds() == prev_bounds
         {
-            replacement.source_generation = prev_generation;
-            replacement.bookmarks = prev_bookmarks;
-            replacement.refresh_bookmark_offsets_from_buffers();
+            if replacement.decompressing() {
+                // Later rows are not known until the file is decompressed again.
+                replacement.source_generation = prev_generation;
+                replacement.restore_bookmarks_while_reading(carried);
+            } else if replacement.session.dialect == carried.dialect
+                && replacement.data_start == carried.data_start
+            {
+                replacement.source_generation = prev_generation;
+                replacement.bookmarks = carried.bookmarks;
+                replacement.refresh_bookmark_offsets_from_buffers();
+            }
         }
         replacement
             .start_indexing()

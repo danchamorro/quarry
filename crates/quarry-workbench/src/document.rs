@@ -1,6 +1,8 @@
 //! Frontend-neutral `Document` model, background job coordination, and working-copy lifecycle.
 
-use crate::bookmarks::{BookmarkSplitTarget, BookmarkTransform, RowBookmark, RowBookmarks};
+use crate::bookmarks::{
+    BookmarkSplitTarget, BookmarkTransform, MAX_ROW_BOOKMARKS, RowBookmark, RowBookmarks,
+};
 use crate::command::DocumentId;
 use crate::compressed;
 use crate::history::{
@@ -4276,6 +4278,11 @@ impl Document {
         }
         let offset = self.resolve_record_offset_for_row(local_row)?;
         let global_ordinal = self.bookmark_global_ordinal(local_row);
+        if !self.bookmarks.contains_row(local_row)
+            && self.bookmarks.len() + self.waiting_bookmark_count() >= MAX_ROW_BOOKMARKS
+        {
+            return Err(crate::bookmarks::limit_message());
+        }
         self.bookmarks
             .toggle(local_row, self.source_generation, offset, global_ordinal)
     }
@@ -4294,7 +4301,7 @@ impl Document {
     }
 
     pub fn clear_bookmarks(&mut self) -> usize {
-        self.bookmarks.clear()
+        self.forget_waiting_bookmarks() + self.bookmarks.clear()
     }
 
     /// Returns the next bookmarked row after `from_row` (wrapping around).
