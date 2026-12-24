@@ -96,7 +96,7 @@ Open Quarry from the desktop as usual. Some versions of the Mesa Venus graphics 
 
 ### 2. Open a file
 
-Quarry detects comma, tab, pipe, and semicolon delimiters, and reads files with any other single ASCII character as the delimiter once you choose it. It also opens gzip (`.gz`) and Zstandard (`.zst`) compressed files read-only; see [Open compressed files](#open-compressed-files). Open a file in any of these ways:
+Quarry detects comma, tab, pipe, and semicolon delimiters, and reads files with any other single ASCII character except quotes and line breaks as the delimiter once you choose it. It also opens gzip (`.gz`) and Zstandard (`.zst`) compressed files read-only; see [Open compressed files](#open-compressed-files). Open a file in any of these ways:
 
 - Choose **File → Open…** (`Command+O` on macOS, `Ctrl+O` on Linux), or click **Open file…** on the welcome screen (which also offers **Open Section…**, **Combine Files…**, and **Join Files…**).
 - Drag and drop one or more files onto any Quarry window.
@@ -151,7 +151,7 @@ encoding = "windows1252"
 | `header_offset` | Preamble rows before the header: `0` to `15` with a header row, otherwise up to `16` |
 | `encoding` | `"auto"`, `"utf8"`, `"utf16le"`, `"utf16be"`, `"windows1252"`, or `"latin1"` |
 
-Settings you leave out are detected automatically. Quarry refuses a profile with an unknown setting or value and names the file and line, so a typing error cannot open a file the wrong way. A profile holds no file paths. It must be a regular file of at most 64 KiB, not a symbolic link.
+Delimiter, header, and encoding are detected automatically when you leave them out. Quarry does not detect preamble rows: without `header_offset` it assumes there are none. Quarry refuses a profile with an unknown setting or value and names the file and line, so a typing error cannot open a file the wrong way. A profile holds no file paths. It must be a regular file of at most 64 KiB, not a symbolic link.
 
 Quarry reads only `"` as the quote character, with a quote inside a field written twice. A profile that sets `quote` or `escape` to anything else is refused.
 
@@ -160,7 +160,8 @@ In the terminal, `--format-profile` works in every command that reads a delimite
 ```sh
 quarry format-profile save "Bank export" --delimiter ';' --header first-row --header-offset 2 --encoding windows1252
 quarry open bank-may.csv --format-profile "Bank export"
-quarry convert bank-may.csv --format-profile "Bank export" --encoding utf8 --to ndjson --output -
+quarry convert bank-may.csv --format-profile "Bank export" --to ndjson --output -
+quarry open bank-old.csv --format-profile "Bank export" --header-offset 0
 ```
 
 An option on the command line takes priority over the profile, one setting at a time. An explicit `auto` turns that setting of the profile off, except in `combine`, which has no automatic header mode and asks for `--header first-row` or `none`. `--profile` in `quarry convert` is unrelated: it holds JSON mapping rules.

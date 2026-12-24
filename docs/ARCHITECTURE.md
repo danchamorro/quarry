@@ -114,7 +114,8 @@ files in `quarry/formats/` under the XDG configuration folder.
   `ContainedDir` and are atomic. Replacing an existing name is a separate request
   and needs one regular file with that name.
 - **Precedence:** An explicit option comes first, then the profile, then automatic
-  detection, for each setting separately. Every CLI command parses these options
+  detection, for each setting separately. Preamble rows are never detected. Their
+  default is zero. Every CLI command parses these options
   through `FormatArgs`, which keeps an explicit `auto` apart from a missing
   option.
 - **No automatic use:** Nothing maps a file name or folder to a profile. In the

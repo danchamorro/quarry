@@ -15,7 +15,7 @@ GitHub pull requests.
 
 - Save delimiter, header, preamble and encoding settings as a named profile in **Format**, and use them for the next file from the same source. Choosing a profile fills in the settings, and nothing changes until you click **Reopen**. (#304)
 - The CLI reads the same profiles with `--format-profile NAME`. `quarry format-profile` lists, shows, saves and deletes them. Options on the command line take priority over the profile. (#304)
-- **Format → Delimiter → Other…** opens files separated by any other single ASCII character, such as `^` or `~`. (#304)
+- **Format → Delimiter → Other…** opens files separated by any other single ASCII character except quotes and line breaks, such as `^` or `~`. (#304)
 - Every CLI command that reads a delimited file now accepts `--delimiter`, `--header` and `--header-offset`. Sorting, editing, duplicate removal, search and exports keep or skip preamble rows as the desktop app does. (#304)
 
 ### Fixed
