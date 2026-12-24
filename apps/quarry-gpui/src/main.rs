@@ -346,7 +346,8 @@ impl QuarryWindow {
             .col_movable(false)
             .loop_selection(false)
         });
-        let panels = cx.new(|cx| Panels::new(window, cx));
+        let format_profiles = controller.read(cx).format_profiles().cloned();
+        let panels = cx.new(|cx| Panels::new(format_profiles, window, cx));
         let find_bar = cx.new(|cx| FindBar::new(controller.clone(), window_id, window, cx));
         let query_bar = cx.new(|cx| QueryBar::new(controller.clone(), window_id, window, cx));
         let cell_inspector = cx.new(|cx| CellInspector::new(controller.clone(), window_id, cx));

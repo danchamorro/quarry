@@ -75,14 +75,14 @@ type EncodingSelectState = SelectState<SearchableVec<EncodingChoice>>;
 #[derive(Clone)]
 struct DelimiterChoice {
     delimiter: Option<u8>,
-    label: &'static str,
+    label: SharedString,
 }
 
 impl SelectItem for DelimiterChoice {
     type Value = Option<u8>;
 
     fn title(&self) -> SharedString {
-        self.label.into()
+        self.label.clone()
     }
 
     fn value(&self) -> &Option<u8> {
@@ -142,11 +142,24 @@ fn encoding_choice_index(encoding: Option<Encoding>) -> usize {
         .unwrap_or(0)
 }
 
-fn delimiter_choice_index(delimiter: Option<u8>) -> usize {
-    DELIMITER_CHOICES
-        .iter()
-        .position(|(candidate, _)| *candidate == delimiter)
-        .unwrap_or(0)
+/// The named choices, plus the active tab's own delimiter when it is none of them.
+fn delimiter_choices(inherited: Option<u8>) -> Vec<DelimiterChoice> {
+    let mut choices: Vec<_> = DELIMITER_CHOICES
+        .into_iter()
+        .map(|(delimiter, label)| DelimiterChoice {
+            delimiter,
+            label: label.into(),
+        })
+        .collect();
+    if let Some(byte) = inherited
+        && choices.iter().all(|choice| choice.delimiter != inherited)
+    {
+        choices.push(DelimiterChoice {
+            delimiter: inherited,
+            label: format!("Other ({})", quarry_workbench::delimiter_text(byte)).into(),
+        });
+    }
+    choices
 }
 
 fn header_mode_choice_index(mode: HeaderMode) -> usize {
@@ -595,11 +608,11 @@ pub fn open_section_dialog(
             cx,
         )
     });
-    let delimiter_idx = delimiter_choice_index(initial_delimiter);
-    let delimiter_items: Vec<DelimiterChoice> = DELIMITER_CHOICES
-        .into_iter()
-        .map(|(delimiter, label)| DelimiterChoice { delimiter, label })
-        .collect();
+    let delimiter_items = delimiter_choices(initial_delimiter);
+    let delimiter_idx = delimiter_items
+        .iter()
+        .position(|choice| choice.delimiter == initial_delimiter)
+        .unwrap_or(0);
     let delimiter_select = cx.new(|cx| {
         SelectState::new(
             SearchableVec::new(delimiter_items),

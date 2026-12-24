@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::Root;
 use gpui_kit::{AnyWindowHandle, App, AppContext, Context, Entity, Global, WindowHandle};
+use quarry_core::format_profile::FormatProfileStore;
 use quarry_core::{
     ByteWindow, CaseSensitivity, ColumnCleanup, CombineSchemaMode, DateFormatSuggestion,
     DuplicateTarget, Encoding, FilterOperator, FilterPredicate, FilterQuery, HeaderMatchMode,
@@ -365,6 +366,7 @@ pub struct WorkbenchController {
     ui_wakeup: Arc<UiWakeup>,
     json: Box<json_export::Workflow>,
     json_dialog_owner: Option<WindowId>,
+    format_profiles: Option<FormatProfileStore>,
     split: Box<SplitWorkflow>,
     split_dialog_owner: Option<WindowId>,
     combine: Box<CombineWorkflow>,
@@ -534,6 +536,7 @@ impl WorkbenchController {
             ui_wakeup,
             json: Box::default(),
             json_dialog_owner: None,
+            format_profiles: None,
             split: Box::default(),
             split_dialog_owner: None,
             combine: Box::default(),
@@ -645,6 +648,7 @@ impl WorkbenchController {
             .with_word_wrap_prefs(word_wrap_prefs)
             .with_vim_prefs(vim_prefs)
             .with_semantic_tint_prefs(semantic_tint_prefs)
+            .with_format_profiles(FormatProfileStore::for_current_user())
             .with_update_state(update_prefs, install_context, opt_in_prompt_pending)
         });
         cx.set_global(WorkbenchGlobal(entity.clone()));
@@ -729,6 +733,17 @@ impl WorkbenchController {
     #[cfg(test)]
     pub fn reset_for_test(cx: &mut App, config: WorkbenchSchedulerConfig) -> Entity<Self> {
         let entity = cx.new(|_| Self::new(config));
+        cx.set_global(WorkbenchGlobal(entity.clone()));
+        entity
+    }
+
+    #[cfg(test)]
+    pub fn reset_for_test_with_format_profiles(
+        cx: &mut App,
+        config: WorkbenchSchedulerConfig,
+        store: FormatProfileStore,
+    ) -> Entity<Self> {
+        let entity = cx.new(|_| Self::new(config).with_format_profiles(Some(store)));
         cx.set_global(WorkbenchGlobal(entity.clone()));
         entity
     }
@@ -1573,6 +1588,16 @@ impl WorkbenchController {
 
     pub fn with_semantic_tint_prefs(mut self, prefs: SemanticTintPreferences) -> Self {
         self.semantic_tint_prefs = prefs;
+        self
+    }
+
+    /// Saved format profiles of this user. Without a store, the Format panel offers none.
+    pub fn format_profiles(&self) -> Option<&FormatProfileStore> {
+        self.format_profiles.as_ref()
+    }
+
+    pub fn with_format_profiles(mut self, store: Option<FormatProfileStore>) -> Self {
+        self.format_profiles = store;
         self
     }
 
@@ -2933,14 +2958,7 @@ impl WorkbenchController {
             .reopen_tab(window, id, options, encoding)
             .map_err(|e| e.to_string())?;
         if let Some(tab) = self.scheduler.tab_mut(id) {
-            tab.delimiter_mode = match options.delimiter {
-                None => quarry_workbench::DelimiterMode::Auto,
-                Some(b',') => quarry_workbench::DelimiterMode::Comma,
-                Some(b'\t') => quarry_workbench::DelimiterMode::Tab,
-                Some(b'|') => quarry_workbench::DelimiterMode::Pipe,
-                Some(b';') => quarry_workbench::DelimiterMode::Semicolon,
-                Some(_) => quarry_workbench::DelimiterMode::Auto,
-            };
+            tab.delimiter_mode = DelimiterMode::from_delimiter(options.delimiter);
             tab.header_offset_rows = options.header_offset_rows;
         }
         self.clear_viewport_read_state(id);

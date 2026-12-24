@@ -13113,3 +13113,218 @@ fn json_field_search_changes_only_matches_across_multiple_pages(cx: &mut TestApp
         "[\n  {\n    \"ID\": \"007\",\n    \"city\": \"Lima\"\n  },\n  {\n    \"ID\": \"009\",\n    \"city\": \"Oslo\"\n  }\n]\n"
     );
 }
+
+/// Opens a semicolon file with a two-row preamble next to a private profile folder.
+fn open_bank_export(
+    cx: &mut TestAppContext,
+    dir: &std::path::Path,
+    profiles: &[(&str, &str)],
+) -> (
+    WindowHandle<Root>,
+    Entity<WorkbenchController>,
+    Entity<QuarryWindow>,
+    quarry_core::format_profile::FormatProfileStore,
+) {
+    use quarry_core::config_paths::{ConfigOs, ConfigRoots};
+    use quarry_core::format_profile::FormatProfileStore;
+
+    let roots = ConfigRoots {
+        home: Some(dir.to_path_buf()),
+        ..ConfigRoots::default()
+    };
+    let store = FormatProfileStore::in_config(&roots, ConfigOs::Unix).unwrap();
+    std::fs::create_dir_all(store.directory()).unwrap();
+    for (name, content) in profiles {
+        std::fs::write(store.directory().join(format!("{name}.toml")), content).unwrap();
+    }
+    let path = dir.join("bank.csv");
+    std::fs::write(
+        &path,
+        b"Bank^export\nTotal, all^\nName^City\nM\xfcller^K\xf6ln\nAda^Bonn\n",
+    )
+    .unwrap();
+    let controller = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_shortcuts(cx);
+        install_menus(cx);
+        let config = WorkbenchSchedulerConfig {
+            index_cache_enabled: false,
+            ..Default::default()
+        };
+        WorkbenchController::reset_for_test_with_format_profiles(cx, config, store.clone())
+    });
+    let (win, view) = open_test_window(cx, &controller);
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |q, cx| {
+            q.open_paths_direct(vec![path], OpenOptions::default(), None, window, cx);
+        });
+    })
+    .unwrap();
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| s.index_done)
+    });
+    (win, controller, view, store)
+}
+
+const BANK_PROFILE: &str = "version = 1\ndelimiter = \"^\"\nheader = \"first-row\"\nheader_offset = 2\nencoding = \"windows1252\"\n";
+
+/// Runs one interaction, then lets deferred work finish and draws the result.
+fn step<T>(
+    cx: &mut TestAppContext,
+    win: WindowHandle<Root>,
+    act: impl FnOnce(&mut Window, &mut App) -> T,
+) -> T {
+    let result = cx
+        .update_window(win.into(), |_, window, cx| {
+            window.render_frame(cx);
+            act(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    result
+}
+
+fn click(cx: &mut TestAppContext, win: WindowHandle<Root>, id: &'static str) {
+    step(cx, win, |window, cx| window.click(id, cx));
+}
+
+/// Opens a select and picks the entry `steps` below the current one.
+fn pick_below(
+    cx: &mut TestAppContext,
+    win: WindowHandle<Root>,
+    select: &'static str,
+    steps: usize,
+) {
+    click(cx, win, select);
+    for _ in 0..steps {
+        step(cx, win, |window, cx| window.press("down", cx));
+    }
+    step(cx, win, |window, cx| window.press("enter", cx));
+}
+
+fn shown(cx: &mut TestAppContext, win: WindowHandle<Root>, id: &'static str) -> bool {
+    step(cx, win, |window, _| {
+        window.try_find(id).is_some_and(|e| e.visible())
+    })
+}
+
+fn disabled(cx: &mut TestAppContext, win: WindowHandle<Root>, id: &'static str) -> bool {
+    step(cx, win, |window, _| {
+        window.find(id).disabled() == Some(true)
+    })
+}
+
+fn open_format_popover(cx: &mut TestAppContext, win: WindowHandle<Root>) {
+    step(cx, win, |window, cx| {
+        window.click(("format-popover", 0usize), cx);
+    });
+}
+
+fn applied_delimiter(cx: &mut TestAppContext, view: &Entity<QuarryWindow>) -> Option<u8> {
+    cx.update(|cx| view.read(cx).snapshot(cx).unwrap().applied_delimiter)
+}
+
+#[gpui_kit::test]
+fn a_format_profile_applies_on_reopen_and_survives_a_reload(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    // A profile named like the file must not be used without being chosen.
+    let (win, controller, view, _) = open_bank_export(cx, dir.path(), &[("bank", BANK_PROFILE)]);
+    assert_eq!(applied_delimiter(cx, &view), None);
+
+    open_format_popover(cx, win);
+    assert!(disabled(cx, win, "format-reopen"));
+    pick_below(cx, win, "format-profile", 1);
+    // Choosing only fills in the controls.
+    assert!(shown(cx, win, "format-other-delimiter"));
+    assert_eq!(applied_delimiter(cx, &view), None);
+    click(cx, win, "format-reopen");
+
+    let applied = |q: &QuarryWindow, cx: &App| {
+        q.snapshot(cx).is_some_and(|s| {
+            s.index_done
+                && s.applied_delimiter == Some(b'^')
+                && s.header_offset_rows == 2
+                && s.encoding == quarry_core::Encoding::Windows1252
+                && s.headers == ["Name", "City"]
+                && s.available_rows == 2
+        })
+    };
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| applied(q, cx));
+
+    cx.update(|cx| {
+        let id = view.read(cx).window_id;
+        controller.update(cx, |c, cx| c.reload_active_tab(id, cx).unwrap());
+    });
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| applied(q, cx));
+
+    // The popover names the profile again, and the same settings need no second reopen.
+    open_format_popover(cx, win);
+    assert!(shown(cx, win, "format-profile-delete"));
+    assert!(disabled(cx, win, "format-reopen"));
+}
+
+#[gpui_kit::test]
+fn format_profiles_are_saved_replaced_and_deleted_from_the_popover(cx: &mut TestAppContext) {
+    use quarry_core::format_profile::FormatProfileError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (win, _, view, store) = open_bank_export(cx, dir.path(), &[]);
+    open_format_popover(cx, win);
+    assert!(disabled(cx, win, "format-profile-save-as"));
+
+    // Other… is the last delimiter. It needs a character before anything can be used.
+    pick_below(cx, win, "format-delimiter", 5);
+    assert!(disabled(cx, win, "format-profile-save-as"));
+    assert!(disabled(cx, win, "format-reopen"));
+    click(cx, win, "format-other-delimiter");
+    step(cx, win, |window, cx| window.input("^", cx));
+    assert!(!disabled(cx, win, "format-reopen"));
+
+    click(cx, win, "format-profile-save-as");
+    step(cx, win, |window, cx| window.input("Bank", cx));
+    step(cx, win, |window, cx| window.press("enter", cx));
+    assert_eq!(store.load("Bank").unwrap().delimiter, Some(b'^'));
+    // Saving a profile does not touch the open file.
+    assert_eq!(applied_delimiter(cx, &view), None);
+    assert!(shown(cx, win, "format-profile-delete"));
+
+    // The last chosen name is suggested. Enter alone never replaces a saved profile.
+    pick_below(cx, win, "format-header", 2);
+    assert!(!shown(cx, win, "format-profile-delete"));
+    click(cx, win, "format-profile-save-as");
+    step(cx, win, |window, cx| window.press("enter", cx));
+    assert_eq!(store.load("Bank").unwrap().header_mode, HeaderMode::Auto);
+    click(cx, win, "format-profile-save");
+    assert_eq!(
+        store.load("Bank").unwrap().header_mode,
+        HeaderMode::NoHeader
+    );
+
+    click(cx, win, "format-profile-delete");
+    click(cx, win, "format-profile-back");
+    assert!(store.load("Bank").is_ok());
+    click(cx, win, "format-profile-delete");
+    click(cx, win, "format-profile-delete-confirm");
+    assert_eq!(
+        store.load("Bank"),
+        Err(FormatProfileError::NotFound("Bank".into()))
+    );
+    // The controls keep the settings as custom ones.
+    assert!(!shown(cx, win, "format-profile-delete"));
+    assert!(!disabled(cx, win, "format-reopen"));
+}
+
+#[gpui_kit::test]
+fn a_broken_format_profile_is_explained_and_cannot_be_chosen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let typo = "version = 1\ndelimeter = \"^\"\n";
+    let (win, _, view, _) = open_bank_export(cx, dir.path(), &[("Bank", typo)]);
+    open_format_popover(cx, win);
+    assert!(shown(cx, win, "format-profile-problem"));
+    pick_below(cx, win, "format-profile", 1);
+    assert!(!shown(cx, win, "format-other-delimiter"));
+    assert!(disabled(cx, win, "format-reopen"));
+    assert_eq!(applied_delimiter(cx, &view), None);
+}

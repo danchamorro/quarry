@@ -1,5 +1,7 @@
 //! Toolbar popovers (Format, Columns, Filters) backed by `DocumentSnapshot` from `WorkbenchController`.
 
+mod format;
+
 use std::path::PathBuf;
 
 use gpui_kit::component::{
@@ -11,14 +13,14 @@ use gpui_kit::component::{
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
 use gpui_kit::{prelude::*, *};
+use quarry_core::format_profile::FormatProfileStore;
 use quarry_core::{
-    CaseSensitivity, Encoding, FilterOperator, FilterPredicate, FilterQuery, HeaderMode,
-    OpenOptions,
+    CaseSensitivity, Encoding, FilterOperator, FilterPredicate, FilterQuery, OpenOptions,
 };
 use quarry_workbench::DocumentId;
 
-use crate::menus::{encoding_from_label, encoding_index, encoding_label};
 use crate::workbench::{BookmarkListEntry, DocumentSnapshot};
+use format::FormatControls;
 
 pub enum PanelEvent {
     Columns { order: Vec<usize>, shown: Vec<bool> },
@@ -69,26 +71,6 @@ const OPERATORS: [(FilterOperator, &str); 9] = [
     (FilterOperator::Between, "Between (inclusive)"),
     (FilterOperator::Regex, "Matches regex"),
 ];
-const DELIMITERS: [&str; 5] = ["Auto", "Comma", "Tab", "Pipe", "Semicolon"];
-const HEADERS: [&str; 3] = ["Auto", "First row is header", "No header"];
-const ENCODINGS: [&str; 6] = [
-    "Auto",
-    "UTF-8",
-    "UTF-16 LE",
-    "UTF-16 BE",
-    "Windows-1252",
-    "ISO-8859-1",
-];
-
-fn header_offset_labels() -> Vec<String> {
-    (0..=quarry_core::MAX_FROZEN_HEADER_ROWS)
-        .map(|n| match n {
-            0 => "0 (none)".to_owned(),
-            1 => "1 preamble row".to_owned(),
-            _ => format!("{n} preamble rows"),
-        })
-        .collect()
-}
 
 struct Rule {
     id: usize,
@@ -120,13 +102,8 @@ pub struct Panels {
     next_rule: usize,
     match_case: bool,
     active: Option<Tool>,
-    delimiter: Entity<ChoiceState>,
-    header: Entity<ChoiceState>,
-    header_offset: Entity<ChoiceState>,
-    encoding: Entity<ChoiceState>,
-    applied_format: (usize, usize, usize, usize),
+    format: FormatControls,
     details: bool,
-    detected: String,
     busy: bool,
     dirty: bool,
     live_watching: bool,
@@ -174,60 +151,23 @@ fn select_state(
     })
 }
 
-fn delimiter_index(delimiter: Option<u8>) -> usize {
-    match delimiter {
-        None => 0,
-        Some(b',') => 1,
-        Some(b'\t') => 2,
-        Some(b'|') => 3,
-        Some(b';') => 4,
-        Some(_) => 0,
-    }
-}
-
-fn header_index(mode: HeaderMode) -> usize {
-    match mode {
-        HeaderMode::Auto => 0,
-        HeaderMode::FirstRow => 1,
-        HeaderMode::NoHeader => 2,
-    }
-}
-
 impl Panels {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        format_profiles: Option<FormatProfileStore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search columns"));
-        let delimiter = select_state(DELIMITERS.map(str::to_owned), false, window, cx);
-        let header = select_state(HEADERS.map(str::to_owned), false, window, cx);
-        let header_offset = select_state(header_offset_labels(), false, window, cx);
-        let encoding = select_state(ENCODINGS.map(str::to_owned), false, window, cx);
-        let subscriptions = vec![
-            cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.refresh_matches(cx);
-                    cx.notify();
-                }
-            }),
-            cx.subscribe_in(
-                &delimiter,
-                window,
-                |_, _, _: &SelectEvent<SearchableVec<Choice>>, _, cx| cx.notify(),
-            ),
-            cx.subscribe_in(
-                &header,
-                window,
-                |_, _, _: &SelectEvent<SearchableVec<Choice>>, _, cx| cx.notify(),
-            ),
-            cx.subscribe_in(
-                &header_offset,
-                window,
-                |_, _, _: &SelectEvent<SearchableVec<Choice>>, _, cx| cx.notify(),
-            ),
-            cx.subscribe_in(
-                &encoding,
-                window,
-                |_, _, _: &SelectEvent<SearchableVec<Choice>>, _, cx| cx.notify(),
-            ),
-        ];
+        let format = FormatControls::new(format_profiles, window, cx);
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.refresh_matches(cx);
+                        cx.notify();
+                    }
+                }),
+            ];
         Self {
             path: None,
             active_doc: None,
@@ -241,13 +181,8 @@ impl Panels {
             next_rule: 0,
             match_case: false,
             active: None,
-            delimiter,
-            header,
-            header_offset,
-            encoding,
-            applied_format: (0, 0, 0, 0),
+            format,
             details: false,
-            detected: String::new(),
             busy: false,
             dirty: false,
             live_watching: false,
@@ -271,7 +206,7 @@ impl Panels {
 
     fn activate_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         if tool == Tool::Format {
-            self.restore_format(window, cx);
+            self.open_format(window, cx);
         } else if tool == Tool::Filters && self.last_synced_filter != self.latest_filter_key {
             let query = self.latest_filter_query.clone();
             self.sync_rules_from_query(query.as_ref(), window, cx);
@@ -314,7 +249,7 @@ impl Panels {
             self.bookmark_count = 0;
             self.bookmarks.clear();
             self.speculative_section = false;
-            self.detected.clear();
+            self.format.detected.clear();
             cx.notify();
         }
     }
@@ -342,49 +277,7 @@ impl Panels {
             .section
             .as_ref()
             .is_some_and(|section| section.bounds.trust == quarry_core::BoundaryTrust::Speculative);
-        let offset_summary = if info.header_offset_rows > 0 {
-            format!(
-                " · {} preamble row{}",
-                info.header_offset_rows,
-                if info.header_offset_rows == 1 {
-                    ""
-                } else {
-                    "s"
-                }
-            )
-        } else {
-            String::new()
-        };
-        self.detected = format!(
-            "Detected: {} · {} · {}{}",
-            match info.delimiter {
-                b',' => "Comma",
-                b'\t' => "Tab",
-                b'|' => "Pipe",
-                b';' => "Semicolon",
-                _ => "Custom delimiter",
-            },
-            if info.has_header {
-                "Header row"
-            } else {
-                "No header"
-            },
-            encoding_label(info.encoding),
-            offset_summary,
-        );
-        let applied = (
-            delimiter_index(info.applied_delimiter),
-            header_index(info.applied_header_mode),
-            encoding_index(info.applied_encoding),
-            info.applied_header_offset_rows
-                .min(quarry_core::MAX_FROZEN_HEADER_ROWS),
-        );
-        if self.applied_format != applied {
-            self.applied_format = applied;
-            if self.active != Some(Tool::Format) {
-                self.restore_format(window, cx);
-            }
-        }
+        self.sync_format(info, window, cx);
         let doc_key = (info.document_id, info.instance_id);
         let doc_changed = self.active_doc != Some(doc_key);
         let added_columns = !doc_changed
@@ -569,21 +462,6 @@ impl Panels {
         window.blur(cx);
         self.active = None;
         cx.notify();
-    }
-
-    fn restore_format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.delimiter.update(cx, |state, cx| {
-            state.set_selected_value(&self.applied_format.0, window, cx)
-        });
-        self.header.update(cx, |state, cx| {
-            state.set_selected_value(&self.applied_format.1, window, cx)
-        });
-        self.encoding.update(cx, |state, cx| {
-            state.set_selected_value(&self.applied_format.2, window, cx)
-        });
-        self.header_offset.update(cx, |state, cx| {
-            state.set_selected_value(&self.applied_format.3, window, cx)
-        });
     }
 
     fn refresh_matches(&mut self, cx: &App) {
@@ -1483,191 +1361,6 @@ impl Panels {
             )
             .into_any_element()
     }
-
-    fn format_content(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let selected = (
-            *self.delimiter.read(cx).selected_value().unwrap_or(&0),
-            *self.header.read(cx).selected_value().unwrap_or(&0),
-            *self.encoding.read(cx).selected_value().unwrap_or(&0),
-            *self.header_offset.read(cx).selected_value().unwrap_or(&0),
-        );
-        let invalid_offset_with_header =
-            selected.1 == 1 && selected.3 >= quarry_core::MAX_FROZEN_HEADER_ROWS;
-        div()
-            .flex()
-            .flex_col()
-            .w(px(336.))
-            .gap_3()
-            .text_size(px(13.))
-            .child(self.heading("Format", cx))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.detected.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(96.)).flex_shrink_0().child("Delimiter"))
-                    .child(
-                        div()
-                            .w(px(216.))
-                            .h(px(30.))
-                            .flex_shrink_0()
-                            .min_w_0()
-                            .child(
-                                Select::new(&self.delimiter)
-                                    .id("format-delimiter")
-                                    .small()
-                                    .h(px(30.))
-                                    .w_full()
-                                    .accessibility_label("Delimiter"),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(96.)).flex_shrink_0().child("Header"))
-                    .child(
-                        div()
-                            .w(px(216.))
-                            .h(px(30.))
-                            .flex_shrink_0()
-                            .min_w_0()
-                            .child(
-                                Select::new(&self.header)
-                                    .id("format-header")
-                                    .small()
-                                    .h(px(30.))
-                                    .w_full()
-                                    .accessibility_label("Header row"),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(96.)).flex_shrink_0().child("Header offset"))
-                    .child(
-                        div()
-                            .w(px(216.))
-                            .h(px(30.))
-                            .flex_shrink_0()
-                            .min_w_0()
-                            .child(
-                                Select::new(&self.header_offset)
-                                    .id("format-header-offset")
-                                    .small()
-                                    .h(px(30.))
-                                    .w_full()
-                                    .menu_max_h(px(240.))
-                                    .accessibility_label("Frozen preamble rows before header"),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(96.)).flex_shrink_0().child("Encoding"))
-                    .child(
-                        div()
-                            .w(px(216.))
-                            .h(px(30.))
-                            .flex_shrink_0()
-                            .min_w_0()
-                            .child(
-                                Select::new(&self.encoding)
-                                    .id("format-encoding")
-                                    .small()
-                                    .h(px(30.))
-                                    .w_full()
-                                    .accessibility_label("Text encoding"),
-                            ),
-                    ),
-            )
-            .when(invalid_offset_with_header, |this| {
-                this.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(cx.theme().danger)
-                        .child("Up to 15 preamble rows are allowed with a header row (16 total frozen rows)."),
-                )
-            })
-            .when(self.dirty, |this| {
-                this.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Save or discard your changes before changing the format."),
-                )
-            })
-            .when(self.live_watching, |this| {
-                this.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Stop Live Watch before changing format or encoding."),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        Button::new("format-cancel")
-                            .label("Cancel")
-                            .small()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.restore_format(window, cx);
-                                this.close(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("format-reopen")
-                            .label("Reopen")
-                            .primary()
-                            .small()
-                            .disabled(
-                                self.busy
-                                    || self.dirty
-                                    || self.live_watching
-                                    || invalid_offset_with_header
-                                    || selected == self.applied_format,
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.emit(PanelEvent::Reopen(
-                                    format_options((selected.0, selected.1, selected.3)),
-                                    encoding_from_label(selected.2),
-                                ));
-                                this.close(window, cx);
-                            })),
-                    ),
-            )
-            .into_any_element()
-    }
-}
-
-fn format_options((delimiter, header, header_offset_rows): (usize, usize, usize)) -> OpenOptions {
-    OpenOptions {
-        delimiter: [None, Some(b','), Some(b'\t'), Some(b'|'), Some(b';')][delimiter],
-        header_mode: [HeaderMode::Auto, HeaderMode::FirstRow, HeaderMode::NoHeader][header],
-        header_offset_rows,
-        ..OpenOptions::default()
-    }
 }
 
 impl Render for Panels {
@@ -1683,8 +1376,8 @@ impl Render for Panels {
 
 #[cfg(test)]
 mod tests {
-    use super::{Choice, OPERATORS, SelectItem, format_options};
-    use quarry_core::{FilterOperator, HeaderMode};
+    use super::{Choice, OPERATORS, SelectItem};
+    use quarry_core::FilterOperator;
 
     #[test]
     fn selectors_keep_source_identity_and_all_engine_choices() {
@@ -1700,8 +1393,5 @@ mod tests {
         assert_eq!(OPERATORS.len(), 9);
         assert_eq!(OPERATORS[7].0, FilterOperator::Between);
         assert_eq!(OPERATORS[8].0, FilterOperator::Regex);
-        assert_eq!(format_options((2, 1, 0)).delimiter, Some(b'\t'));
-        assert_eq!(format_options((0, 2, 0)).header_mode, HeaderMode::NoHeader);
-        assert_eq!(format_options((1, 1, 3)).header_offset_rows, 3);
     }
 }

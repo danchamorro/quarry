@@ -2054,13 +2054,7 @@ impl InspectWorkflow {
         self.clear_report();
         self.target_doc_id = Some(doc_id);
         self.operation_diagnostic = doc.pending_diagnostic.as_deref().cloned();
-        self.delimiter = match doc.session.dialect.delimiter {
-            b',' => DelimiterMode::Comma,
-            b'\t' => DelimiterMode::Tab,
-            b'|' => DelimiterMode::Pipe,
-            b';' => DelimiterMode::Semicolon,
-            _ => DelimiterMode::Auto,
-        };
+        self.delimiter = DelimiterMode::from_delimiter(Some(doc.session.dialect.delimiter));
         self.header_mode = if doc.session.dialect.has_header {
             HeaderMode::FirstRow
         } else {
@@ -2111,13 +2105,7 @@ impl InspectWorkflow {
         self.edits = InspectionEdits::default();
         self.path = Some(failed.path.clone());
         self.display_path = Some(failed.path.clone());
-        self.delimiter = match failed.options.delimiter {
-            Some(b',') => DelimiterMode::Comma,
-            Some(b'\t') => DelimiterMode::Tab,
-            Some(b'|') => DelimiterMode::Pipe,
-            Some(b';') => DelimiterMode::Semicolon,
-            _ => DelimiterMode::Auto,
-        };
+        self.delimiter = DelimiterMode::from_delimiter(failed.options.delimiter);
         self.header_mode = failed.options.header_mode;
         self.encoding = failed.encoding;
         self.message = Some(failed.message.clone());

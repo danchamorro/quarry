@@ -15,9 +15,12 @@ pub enum DelimiterMode {
     Tab,
     Pipe,
     Semicolon,
+    /// Any other single ASCII byte, for example from a format profile.
+    Other(u8),
 }
 
 impl DelimiterMode {
+    /// Named choices, in menu order. [`Self::Other`] needs a byte, so it is not listed.
     pub const ALL: [Self; 5] = [
         Self::Auto,
         Self::Comma,
@@ -33,6 +36,7 @@ impl DelimiterMode {
             Self::Tab => "Tab",
             Self::Pipe => "Pipe",
             Self::Semicolon => "Semicolon",
+            Self::Other(_) => "Other",
         }
     }
 
@@ -43,6 +47,7 @@ impl DelimiterMode {
             Self::Tab => Some(b'\t'),
             Self::Pipe => Some(b'|'),
             Self::Semicolon => Some(b';'),
+            Self::Other(byte) => Some(byte),
         }
     }
 
@@ -52,9 +57,34 @@ impl DelimiterMode {
             Some(b'\t') => Self::Tab,
             Some(b'|') => Self::Pipe,
             Some(b';') => Self::Semicolon,
-            _ => Self::Auto,
+            Some(byte) => Self::Other(byte),
+            None => Self::Auto,
         }
     }
+}
+
+/// Visible spelling of a delimiter byte. Control characters become `\xNN`.
+pub fn delimiter_text(delimiter: u8) -> String {
+    match delimiter {
+        b'!'..=b'~' => (delimiter as char).to_string(),
+        other => format!("\\x{other:02X}"),
+    }
+}
+
+/// Reads [`delimiter_text`] back. Returns `None` for anything but one allowed delimiter.
+pub fn delimiter_from_text(text: &str) -> Option<u8> {
+    let byte = match (text.as_bytes(), text.strip_prefix("\\x")) {
+        ([byte], _) => *byte,
+        ([_, _, _, _], Some(hex)) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            u8::from_str_radix(hex, 16).ok()?
+        }
+        _ => return None,
+    };
+    let profile = quarry_core::format_profile::FormatProfile {
+        delimiter: Some(byte),
+        ..Default::default()
+    };
+    profile.validate().is_ok().then_some(byte)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,11 +331,12 @@ impl WorkbenchTab {
             )
     }
 
-    /// Builds `OpenOptions` from this tab's selected delimiter and header mode overrides.
+    /// Builds `OpenOptions` from this tab's selected format.
     pub fn open_options(&self) -> OpenOptions {
         OpenOptions {
             delimiter: self.delimiter_mode.delimiter(),
             header_mode: self.header_mode,
+            header_offset_rows: self.header_offset_rows,
             ..OpenOptions::default()
         }
     }
@@ -461,14 +492,40 @@ mod tests {
     }
 
     #[test]
+    fn delimiters_without_a_name_survive_and_have_a_readable_spelling() {
+        assert_eq!(
+            DelimiterMode::from_delimiter(Some(b'^')),
+            DelimiterMode::Other(b'^')
+        );
+        for byte in 0..=u8::MAX {
+            assert_eq!(
+                DelimiterMode::from_delimiter(Some(byte)).delimiter(),
+                Some(byte)
+            );
+            let allowed = byte.is_ascii() && !matches!(byte, b'"' | b'\r' | b'\n');
+            assert_eq!(
+                delimiter_from_text(&delimiter_text(byte)),
+                allowed.then_some(byte),
+                "{byte:#x}"
+            );
+        }
+        assert_eq!(delimiter_text(1), "\\x01");
+        for text in ["", "||", "tab", "\\x1", "\\x+1", "\\xzz", "é", "\""] {
+            assert_eq!(delimiter_from_text(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
     fn workbench_tab_tracks_format_options_and_duplicate_preview_is_not_a_writer() {
         let (_dir, doc) = open_indexed_document(b"name,value\nalpha,1\nalpha,1\n");
         let mut tab = WorkbenchTab::new(1);
         tab.delimiter_mode = DelimiterMode::Tab;
+        tab.header_offset_rows = 2;
         tab.header_mode = HeaderMode::NoHeader;
         let opts = tab.open_options();
         assert_eq!(opts.delimiter, Some(b'\t'));
         assert_eq!(opts.header_mode, HeaderMode::NoHeader);
+        assert_eq!(opts.header_offset_rows, 2);
 
         tab.document = Some(doc);
         assert!(!tab.document_busy());
