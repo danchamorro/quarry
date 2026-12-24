@@ -1,85 +1,11 @@
-//! Single resolver for Quarry's two on-disk preference layouts.
-//!
-//! `ConfigLayout::AppSupport` is `~/Library/Application Support/Quarry` on macOS,
-//! `%APPDATA%\Quarry` on Windows, and the XDG `quarry` directory elsewhere.
-//! `ConfigLayout::Xdg` is the XDG `quarry` directory on every Unix, including macOS,
-//! and `%APPDATA%\quarry` on Windows.
+//! Paths of the individual preference files, on top of the shared resolver in
+//! [`quarry_core::config_paths`].
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConfigLayout {
-    AppSupport,
-    Xdg,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConfigOs {
-    Macos,
-    Windows,
-    Unix,
-}
-
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ConfigRoots {
-    pub config_home: Option<PathBuf>,
-    pub home: Option<PathBuf>,
-    pub appdata: Option<PathBuf>,
-}
-
-impl ConfigRoots {
-    pub(crate) fn from_env() -> Self {
-        Self {
-            config_home: std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-            home: std::env::var_os("HOME").map(PathBuf::from),
-            appdata: std::env::var_os("APPDATA").map(PathBuf::from),
-        }
-    }
-}
-
-pub(crate) fn current_os() -> ConfigOs {
-    if cfg!(target_os = "macos") {
-        ConfigOs::Macos
-    } else if cfg!(target_os = "windows") {
-        ConfigOs::Windows
-    } else {
-        ConfigOs::Unix
-    }
-}
-
-pub(crate) fn preference_file(
-    layout: ConfigLayout,
-    os: ConfigOs,
-    file_name: &str,
-    roots: &ConfigRoots,
-) -> Option<PathBuf> {
-    let file_name = bare_file_name(file_name)?;
-    match (layout, os) {
-        (ConfigLayout::AppSupport, ConfigOs::Macos) => roots
-            .home
-            .as_deref()
-            .filter(|root| root.is_absolute())
-            .map(|root| {
-                root.join("Library/Application Support/Quarry")
-                    .join(file_name)
-            }),
-        (_, ConfigOs::Windows) => {
-            let folder = match layout {
-                ConfigLayout::AppSupport => "Quarry",
-                ConfigLayout::Xdg => "quarry",
-            };
-            roots
-                .appdata
-                .as_deref()
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join(folder).join(file_name))
-        }
-        (ConfigLayout::AppSupport, ConfigOs::Unix)
-        | (ConfigLayout::Xdg, ConfigOs::Macos | ConfigOs::Unix) => {
-            xdg_quarry_dir(roots).map(|dir| dir.join(file_name))
-        }
-    }
-}
+pub(crate) use quarry_core::config_paths::{
+    ConfigLayout, ConfigOs, ConfigRoots, current_os, preference_file,
+};
 
 pub(crate) fn storage_preferences_file() -> Option<PathBuf> {
     storage_preferences_file_in(&ConfigRoots::from_env(), current_os())
@@ -161,39 +87,10 @@ pub(crate) fn semantic_tint_preferences_file_in(
     preference_file(ConfigLayout::Xdg, os, "view-preferences", roots)
 }
 
-fn xdg_quarry_dir(roots: &ConfigRoots) -> Option<PathBuf> {
-    roots
-        .config_home
-        .as_deref()
-        .filter(|root| root.is_absolute())
-        .map(Path::to_path_buf)
-        .or_else(|| {
-            roots
-                .home
-                .as_deref()
-                .filter(|root| root.is_absolute())
-                .map(|root| root.join(".config"))
-        })
-        .map(|root| root.join("quarry"))
-}
-
-fn bare_file_name(file_name: &str) -> Option<&str> {
-    if file_name.is_empty()
-        || file_name == "."
-        || file_name == ".."
-        || file_name.contains('/')
-        || file_name.contains('\\')
-        || file_name.contains('\0')
-    {
-        None
-    } else {
-        Some(file_name)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn roots(config_home: Option<&str>, home: Option<&str>, appdata: Option<&str>) -> ConfigRoots {
         ConfigRoots {

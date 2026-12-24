@@ -530,6 +530,27 @@ impl ContainedDir {
         }
     }
 
+    /// Deletes the regular file `file_name` directly inside this pinned directory. Refuses
+    /// symlinks, directories and paths with more than one component.
+    pub fn remove_regular_file(&self, file_name: &str) -> io::Result<()> {
+        if Path::new(file_name).components().count() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "File name must be a single relative path component.",
+            ));
+        }
+        drop(self.open_regular_file(Path::new(file_name))?);
+        #[cfg(unix)]
+        {
+            rustix::fs::unlinkat(&self.fd, file_name, rustix::fs::AtFlags::empty())
+                .map_err(io::Error::from)
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::remove_file(self.path.join(file_name))
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
