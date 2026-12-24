@@ -3,6 +3,9 @@
 //! A suggestion never changes how a file is read. It only gives a person something to
 //! check, so it stays silent unless the sample speaks clearly for an encoding.
 
+use std::io::Read;
+use std::path::Path;
+
 use crate::{Encoding, QuarryError};
 
 /// Characters shown on each side of the first character that reads differently.
@@ -41,6 +44,16 @@ impl EncodingSuggestion {
             .map(|encoding| encoding.label())
             .collect();
         names.join(" or ")
+    }
+
+    /// Checks the start of an uncompressed file, also when it cannot be split into rows.
+    pub fn from_file(path: impl AsRef<Path>, delimiter: u8) -> Result<Option<Self>, QuarryError> {
+        let mut sample = Vec::new();
+        crate::source_stamp::open_regular_file(path.as_ref())?
+            .take(MAX_SAMPLE as u64 + 1)
+            .read_to_end(&mut sample)?;
+        let complete = sample.len() <= MAX_SAMPLE;
+        Ok(Self::from_sample(&sample, complete, delimiter))
     }
 
     /// Checks a sample that starts at byte 0 of a file read as UTF-8 without anyone

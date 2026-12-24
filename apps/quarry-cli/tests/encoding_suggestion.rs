@@ -43,6 +43,24 @@ fn single_file_commands_note_the_encodings_to_try() {
 }
 
 #[test]
+fn inspect_names_the_encoding_of_a_file_that_open_rejects() {
+    let fixture = common::Fixture::new();
+    let path = fixture.path("quoted.csv");
+    let text: Vec<u8> = "id,city\n1,\"Bonn, West\"\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    std::fs::write(&path, text).unwrap();
+    for command in ["open", "inspect"] {
+        let (_, errors) = run(&[command], &path);
+        assert!(
+            errors.contains("--encoding utf-16le"),
+            "{command}: {errors}"
+        );
+    }
+}
+
+#[test]
 fn the_note_leaves_the_output_alone() {
     let fixture = common::Fixture::new();
     let source = fixture.path("cities.csv");

@@ -177,9 +177,9 @@ fn inspect_command(args: Vec<String>) -> CliResult<()> {
     let report = job.wait()?;
     interrupt::check()?;
     if format.encoding.is_none()
-        && let Ok(session) = Session::open(scan_path, OpenOptions::default())
+        && let Ok(suggestion) = EncodingSuggestion::from_file(scan_path, report.delimiter)
     {
-        note_encoding_suggestion(session.encoding_suggestion(), &compressed.diagnostics);
+        note_encoding_suggestion(suggestion.as_ref(), &compressed.diagnostics);
     }
     println!(
         "File: {}\nEncoding: {}\nDelimiter: {:?}\nHeader: {}\nInspection: {:?}\nCoverage: {} of {} source bytes\nRecords: {}\nFindings: {} ({} shown)",
