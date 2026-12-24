@@ -117,7 +117,7 @@ When the first part of a file is not valid UTF-8, or looks like UTF-16 without a
 2. If the text looks right, check that **Encoding** has the suggested value and click **Reopen**. When Windows-1252 and ISO-8859-1 read the sample the same way, choose one of them first.
 3. Click **Dismiss** to hide the bar. The suggestion stays available in **Format**.
 
-The suggestion compares only the bytes read for the first rows, up to about 1 MB. It cannot tell Windows-1252 from similar encodings that Quarry does not read, such as Windows-1250 for Polish or Czech, so check the preview. There is no suggestion for damaged UTF-8, for data that fits none of the supported encodings, or for a file section.
+The suggestion compares only the bytes read for the first rows, up to 1 MiB. It cannot tell Windows-1252 from similar encodings that Quarry does not read, such as Windows-1250 for Polish or Czech, so check the preview. A UTF-16 file with quoted cells may not open at all with Auto; the error then names the encoding to use. There is no suggestion for damaged UTF-8, for data that fits none of the supported encodings, or for a file section.
 
 If a later part of the file does not fit the encoding you chose, Quarry stops there without replacing any text. The message names the record, and offers **Go back to** your previous choice and **Inspect…** for the exact byte.
 

@@ -25,6 +25,7 @@ use flate2::{Crc, Decompress, FlushDecompress, Status};
 use zstd_safe::{DCtx, DParameter, InBuffer, OutBuffer, ResetDirective};
 
 use crate::encoding::{EncodedScanner, RecordScanner};
+use crate::encoding_suggestion;
 use crate::export::{open_unchanged_source, source_matches_stamp};
 use crate::source_stamp::{SourceStamp, open_regular_file};
 use crate::spill::{SpillFile, SpillWorkspace};
@@ -1687,14 +1688,16 @@ impl CompressedBootstrap {
         let opened = bootstrap_text(&mut stream, options, requested_encoding);
         let (encoding, dialect, first_rows, bootstrap) = match opened {
             Ok(opened) => opened,
-            Err(error) => return Err(stream.failure.take().unwrap_or(error)),
+            Err(error) => {
+                return Err(match stream.failure.take() {
+                    Some(failure) => failure,
+                    None if requested_encoding.is_none() => {
+                        encoding_suggestion::explain_failure(error, &stream.bytes)
+                    }
+                    None => error,
+                });
+            }
         };
-        let encoding_suggestion = (requested_encoding.is_none() && encoding == Encoding::Utf8)
-            .then(|| {
-                let complete = stream.eof && bootstrap.len() == stream.bytes.len();
-                EncodingSuggestion::from_sample(&bootstrap, complete)
-            })
-            .flatten();
         // Learn cheaply whether the data ended exactly here; this also verifies
         // the final trailer and rejects trailing bytes for small files.
         if !stream.eof && stream.bytes.len() < stream.capacity {
@@ -1713,6 +1716,12 @@ impl CompressedBootstrap {
         )? {
             return Err(QuarryError::SourceChanged);
         }
+        let encoding_suggestion = (requested_encoding.is_none() && encoding == Encoding::Utf8)
+            .then(|| {
+                let complete = stream.eof && bootstrap.len() == stream.bytes.len();
+                EncodingSuggestion::from_sample(&bootstrap, complete, dialect.delimiter)
+            })
+            .flatten();
         let checksum_coverage = stream.eof.then(|| stream.decoder.checksum_coverage());
         let saw_unchecksummed_frame = stream.decoder.saw_unchecksummed_frame();
         Ok(Self {

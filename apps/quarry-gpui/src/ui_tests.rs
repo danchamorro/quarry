@@ -13520,8 +13520,7 @@ fn a_byte_that_does_not_fit_the_new_encoding_offers_the_previous_one(cx: &mut Te
         });
     });
     wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
-        q.snapshot(cx)
-            .is_some_and(|s| s.encoding_to_go_back_to == Some(None))
+        q.snapshot(cx).is_some_and(|s| s.pending_encoding_problem)
     });
     let message = cx.update(|cx| {
         let snapshot = view.read(cx).snapshot(cx).unwrap();
@@ -13538,4 +13537,40 @@ fn a_byte_that_does_not_fit_the_new_encoding_offers_the_previous_one(cx: &mut Te
         })
     });
     assert!(!shown(cx, win, "banner-previous-encoding"));
+}
+
+#[gpui_kit::test]
+fn a_compressed_file_that_does_not_fit_also_offers_the_previous_encoding(cx: &mut TestAppContext) {
+    use quarry_core::Encoding;
+
+    let mut text: Vec<u8> = "id,city\n"
+        .chars()
+        .map(String::from)
+        .chain((1..=200_000).map(|row| format!("{row},Bonn\n")))
+        .flat_map(|part| {
+            part.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    // Half of a character, far behind the part that is read for the first rows.
+    text.extend_from_slice(&[0x00, 0xd8, b'\n', 0]);
+    let mut compressed = Vec::with_capacity(zstd_safe::compress_bound(text.len()));
+    zstd_safe::compress(&mut compressed, &text, 1).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.csv.zst");
+    let (win, controller, view) = open_encoded_file(cx, &path, &compressed);
+    click(cx, win, "encoding-suggestion-preview");
+    click(cx, win, "format-reopen");
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx).is_some_and(|s| {
+            s.encoding == Encoding::Utf16Le && s.compressed_preview && s.pending_encoding_problem
+        })
+    });
+    click(cx, win, "banner-previous-encoding");
+    wait_for_ui(cx, win, &controller, &view, |q, _, cx| {
+        q.snapshot(cx)
+            .is_some_and(|s| s.index_done && s.encoding == Encoding::Utf8)
+    });
 }

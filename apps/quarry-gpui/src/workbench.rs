@@ -124,8 +124,9 @@ pub struct DocumentSnapshot {
     /// Encodings to check, until they are dismissed or the file cannot be reopened.
     pub encoding_suggestion: Option<EncodingSuggestion>,
     pub encoding_suggestion_dismissed: bool,
-    /// The previous encoding choice, when text of this file does not fit the current one.
-    pub encoding_to_go_back_to: Option<Option<Encoding>>,
+    /// The encoding choice before the last change, to offer when text does not fit.
+    pub previous_encoding: Option<Option<Encoding>>,
+    pub pending_encoding_problem: bool,
     pub headers: Vec<String>,
     pub column_order: Vec<usize>,
     pub shown_columns: Vec<usize>,
@@ -2538,11 +2539,11 @@ impl WorkbenchController {
             applied_encoding: tab.encoding_mode,
             encoding_suggestion: doc.session.encoding_suggestion().cloned(),
             encoding_suggestion_dismissed: tab.encoding_suggestion_dismissed,
-            encoding_to_go_back_to: tab.previous_encoding_mode.filter(|_| {
-                doc.pending_diagnostic
-                    .as_ref()
-                    .is_some_and(|diagnostic| diagnostic.kind == DiagnosticKind::Encoding)
-            }),
+            previous_encoding: tab.previous_encoding_mode,
+            pending_encoding_problem: doc
+                .pending_diagnostic
+                .as_ref()
+                .is_some_and(|diagnostic| diagnostic.kind == DiagnosticKind::Encoding),
             is_compressed: doc.is_compressed(),
             compressed_label: doc.compressed_label(),
             decompression_status: decompression_status(doc),

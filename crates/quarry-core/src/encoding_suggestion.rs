@@ -3,10 +3,12 @@
 //! A suggestion never changes how a file is read. It only gives a person something to
 //! check, so it stays silent unless the sample speaks clearly for an encoding.
 
-use crate::Encoding;
+use crate::{Encoding, QuarryError};
 
 /// Characters shown on each side of the first character that reads differently.
 const PREVIEW_CONTEXT: usize = 24;
+/// The rest of a longer sample is not checked, so a huge first record stays cheap.
+const MAX_SAMPLE: usize = 1024 * 1024;
 /// Fewer NUL bytes than this say nothing about UTF-16.
 const MIN_UTF16_NULS: usize = 4;
 
@@ -43,12 +45,17 @@ impl EncodingSuggestion {
 
     /// Checks a sample that starts at byte 0 of a file read as UTF-8 without anyone
     /// choosing it. `complete` tells whether the sample is the whole file.
-    pub(crate) fn from_sample(sample: &[u8], complete: bool) -> Option<Self> {
-        if sample.starts_with(Encoding::Utf8.bom()) {
+    pub(crate) fn from_sample(sample: &[u8], complete: bool, delimiter: u8) -> Option<Self> {
+        let marked = [Encoding::Utf8, Encoding::Utf16Le, Encoding::Utf16Be]
+            .iter()
+            .any(|encoding| sample.starts_with(encoding.bom()));
+        if marked {
             return None;
         }
+        let complete = complete && sample.len() <= MAX_SAMPLE;
+        let sample = &sample[..sample.len().min(MAX_SAMPLE)];
         if sample.contains(&0) {
-            return utf16_suggestion(sample, complete);
+            return utf16_suggestion(sample, complete, delimiter);
         }
         let first = first_misfit(sample, complete)?;
         let has_c1 = sample.iter().any(|byte| (0x80..=0x9f).contains(byte));
@@ -59,14 +66,42 @@ impl EncodingSuggestion {
             vec![Encoding::Windows1252, Encoding::Latin1]
         };
         // Bytes that Windows-1252 leaves undefined rule it out.
-        encodings[0].decode(sample, usize::MAX).ok()?;
-        let cell = cell_around(sample, first);
+        if has_c1
+            && sample
+                .iter()
+                .any(|byte| matches!(byte, 0x81 | 0x8d | 0x8f | 0x90 | 0x9d))
+        {
+            return None;
+        }
+        let cell = cell_around(sample, first, delimiter);
         let after = decoded(encodings[0], cell)?;
         Some(Self {
             encodings,
             before: shown(&String::from_utf8_lossy(cell)),
             after: shown(&after),
         })
+    }
+}
+
+/// Names UTF-16 when text without a byte-order mark could not even be split into rows, such
+/// as with quoted cells. `sample` starts at byte 0 of a file nobody chose an encoding for.
+pub(crate) fn explain_failure(error: QuarryError, sample: &[u8]) -> QuarryError {
+    let structural = matches!(
+        error,
+        QuarryError::Parse(_)
+            | QuarryError::BootstrapLimitExceeded { .. }
+            | QuarryError::RecordTooLarge { .. }
+    );
+    match EncodingSuggestion::from_sample(sample, false, b',') {
+        Some(suggestion) if structural && suggestion.encodings[0].is_utf16() => {
+            QuarryError::Encoding(format!(
+                "This file {}. Use File > Open with Encoding > {}, or --encoding {} in the CLI.",
+                suggestion.reason(),
+                suggestion.names(),
+                suggestion.encodings[0].option_name(),
+            ))
+        }
+        _ => error,
     }
 }
 
@@ -95,7 +130,7 @@ fn first_misfit(sample: &[u8], complete: bool) -> Option<usize> {
     first.filter(|_| misfits > characters)
 }
 
-fn utf16_suggestion(sample: &[u8], complete: bool) -> Option<EncodingSuggestion> {
+fn utf16_suggestion(sample: &[u8], complete: bool, delimiter: u8) -> Option<EncodingSuggestion> {
     if complete && !sample.len().is_multiple_of(2) {
         return None;
     }
@@ -114,13 +149,12 @@ fn utf16_suggestion(sample: &[u8], complete: bool) -> Option<EncodingSuggestion>
         return None;
     }
     let mut sample = &sample[..units * 2];
-    let mut text = encoding.decode(sample, usize::MAX);
-    if text.is_err() && !complete {
-        // The sample may end between the two halves of one character.
+    if !complete && ends_with_high_surrogate(sample, encoding) {
+        // The other half of this character comes after the sample.
         sample = &sample[..sample.len() - 2];
-        text = encoding.decode(sample, usize::MAX);
     }
-    let text = String::from_utf8(text.ok()?.into_owned()).ok()?;
+    let text = decoded(encoding, sample)?;
+    let is_boundary = |character| is_boundary(character, delimiter);
     // Text beyond ASCII proves more than a header such as "id".
     let telling = text
         .find(|character: char| !character.is_ascii())
@@ -143,24 +177,40 @@ fn utf16_suggestion(sample: &[u8], complete: bool) -> Option<EncodingSuggestion>
     })
 }
 
-/// Characters that commonly end a cell. The preview needs a readable part of one cell, not
-/// exact parsing.
-fn is_boundary(character: char) -> bool {
-    matches!(character, ',' | ';' | '\t' | '|' | '"' | '\r' | '\n')
+fn ends_with_high_surrogate(sample: &[u8], encoding: Encoding) -> bool {
+    let high_byte = match (encoding, sample) {
+        (Encoding::Utf16Le, [.., high]) | (Encoding::Utf16Be, [.., high, _]) => *high,
+        _ => return false,
+    };
+    (0xd8..=0xdb).contains(&high_byte)
 }
 
-fn cell_around(sample: &[u8], misfit: usize) -> &[u8] {
-    let boundary = |byte: &u8| is_boundary(char::from(*byte));
-    let start = sample[..misfit]
+/// Characters that end a cell. The preview needs a readable part of one cell, not exact
+/// parsing.
+fn is_boundary(character: char, delimiter: u8) -> bool {
+    character == char::from(delimiter) || matches!(character, '"' | '\r' | '\n')
+}
+
+fn cell_around(sample: &[u8], misfit: usize, delimiter: u8) -> &[u8] {
+    let boundary = |byte: &u8| is_boundary(char::from(*byte), delimiter);
+    let continues = |position: usize| matches!(sample.get(position), Some(0x80..=0xbf));
+    let mut start = sample[..misfit]
         .iter()
         .rposition(boundary)
         .map_or(0, |position| position + 1)
         .max(misfit.saturating_sub(PREVIEW_CONTEXT));
-    let end = sample[misfit..]
+    let mut end = sample[misfit..]
         .iter()
         .position(boundary)
         .map_or(sample.len(), |length| misfit + length)
         .min(misfit + PREVIEW_CONTEXT);
+    // The shortened context must not cut a valid character in two.
+    while start < misfit && continues(start) {
+        start += 1;
+    }
+    while end > misfit + 1 && continues(end) {
+        end -= 1;
+    }
     &sample[start..end]
 }
 
@@ -186,7 +236,7 @@ mod tests {
     use super::*;
 
     fn suggest(sample: &[u8]) -> Option<EncodingSuggestion> {
-        EncodingSuggestion::from_sample(sample, true)
+        EncodingSuggestion::from_sample(sample, true, b',')
     }
 
     fn utf16(text: &str, encoding: Encoding) -> Vec<u8> {
@@ -241,8 +291,8 @@ mod tests {
     #[test]
     fn a_character_cut_by_the_sample_end_is_not_a_misfit() {
         let sample = &b"id,city\n1,M\xc3"[..];
-        assert_eq!(EncodingSuggestion::from_sample(sample, false), None);
-        assert!(EncodingSuggestion::from_sample(sample, true).is_some());
+        assert_eq!(EncodingSuggestion::from_sample(sample, false, b','), None);
+        assert!(EncodingSuggestion::from_sample(sample, true, b',').is_some());
     }
 
     #[test]
@@ -260,7 +310,7 @@ mod tests {
             let cut = utf16("name,city\n张,Málaga\n🦀", encoding);
             let cut = &cut[..cut.len() - 2];
             assert_eq!(suggest(cut), None);
-            assert!(EncodingSuggestion::from_sample(cut, false).is_some());
+            assert!(EncodingSuggestion::from_sample(cut, false, b',').is_some());
         }
     }
 
@@ -277,6 +327,40 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_low_surrogate_rules_utf16_out() {
+        let mut sample = utf16("id,city\n1,Bonn\n", Encoding::Utf16Le);
+        sample.extend_from_slice(&[0x01, 0xdc]);
+        assert_eq!(EncodingSuggestion::from_sample(&sample, false, b','), None);
+    }
+
+    #[test]
+    fn previews_stay_in_one_cell_and_keep_whole_characters() {
+        let caret = EncodingSuggestion::from_sample(b"1^M\xe1laga^Spain\n", true, b'^');
+        assert_eq!(caret.unwrap().after, "Málaga");
+
+        // The context starts and ends inside a two-byte character.
+        let mut sample = b"id\n\xe9\xe9\n".to_vec();
+        sample.extend_from_slice("ñ".repeat(2).as_bytes());
+        sample.extend_from_slice(&[b'x'; 23]);
+        sample.push(0xe9);
+        sample.extend_from_slice(&[b'y'; 22]);
+        sample.extend_from_slice("ñ".as_bytes());
+        let misfit = sample.len() - 25;
+        assert_eq!(sample[misfit], 0xe9);
+        let cell = cell_around(&sample, misfit, b',');
+        assert_eq!(String::from_utf8_lossy(cell).matches('\u{fffd}').count(), 1);
+    }
+
+    #[test]
+    fn a_long_sample_is_checked_only_at_its_start() {
+        let mut sample = b"id,city\n1,M\xe1laga\n".to_vec();
+        sample.resize(MAX_SAMPLE, b'x');
+        sample.push(0x81);
+        let suggestion = suggest(&sample).unwrap();
+        assert_eq!(suggestion.encodings.len(), 2);
+    }
+
+    #[test]
     fn previews_are_bounded_and_show_control_characters() {
         let mut sample = vec![b'x'; 5000];
         sample.push(0xe9);
@@ -285,5 +369,55 @@ mod tests {
         let suggestion = suggest(&sample).unwrap();
         assert!(suggestion.after.chars().count() <= PREVIEW_CONTEXT * 2);
         assert!(suggestion.after.contains("é␁y"));
+    }
+
+    #[test]
+    fn a_utf16_file_that_cannot_open_names_the_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = utf16("id,name\n1,\"Ada, B\"\n", Encoding::Utf16Le);
+        let plain = dir.path().join("quoted.csv");
+        std::fs::write(&plain, &text).unwrap();
+        let options = crate::OpenOptions::default();
+        let error = crate::Session::open(&plain, options)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--encoding utf-16le"), "{error}");
+        let session =
+            crate::Session::open_with_encoding(&plain, options, Some(Encoding::Utf16Le)).unwrap();
+        assert_eq!(session.first_rows[1].fields[1], b"Ada, B");
+
+        let compressed = dir.path().join("quoted.csv.gz");
+        std::fs::write(&compressed, gzip(&text)).unwrap();
+        let error = crate::CompressedBootstrap::open(&compressed, options, None, None)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("--encoding utf-16le"), "{error}");
+    }
+
+    #[test]
+    fn a_compressed_sample_knows_when_it_is_the_whole_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bytes = b"id,city\n1,Bonn\n".to_vec();
+        bytes.resize(511, b'x');
+        // Alone at the end this byte could start a longer UTF-8 character.
+        bytes.push(0xe9);
+        let path = dir.path().join("edge.csv.gz");
+        std::fs::write(&path, gzip(&bytes)).unwrap();
+        let options = crate::OpenOptions {
+            delimiter: Some(b','),
+            rows: 1,
+            ..Default::default()
+        };
+        let bootstrap = crate::CompressedBootstrap::open(&path, options, None, None).unwrap();
+        assert!(bootstrap.encoding_suggestion().is_some());
+        assert!(bootstrap.preview_session().encoding_suggestion().is_some());
+    }
+
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
     }
 }

@@ -7412,9 +7412,20 @@ impl QuarryWindow {
         let matches_tab_diagnostic = info
             .and_then(|info| info.pending_diagnostic_message.as_deref())
             == Some(msg.text.as_str());
+        // Some notices add advice after the text of the diagnostic.
+        let encoding_problem = match msg.diagnostic.as_ref() {
+            Some(diagnostic) => diagnostic.kind == quarry_core::DiagnosticKind::Encoding,
+            None => info.is_some_and(|info| {
+                info.pending_encoding_problem
+                    && info
+                        .pending_diagnostic_message
+                        .as_ref()
+                        .is_some_and(|text| msg.text.starts_with(text))
+            }),
+        };
         let go_back_to = info
-            .filter(|info| matches_tab_diagnostic && !info.dirty && !info.busy)
-            .and_then(|info| info.encoding_to_go_back_to);
+            .filter(|info| encoding_problem && !info.dirty && !info.busy)
+            .and_then(|info| info.previous_encoding);
         let can_inspect_banner = inspect_target.is_some()
             || ((is_error || is_warning) && (msg.diagnostic.is_some() || matches_tab_diagnostic));
         div()

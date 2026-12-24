@@ -4922,10 +4922,7 @@ fn note_encoding_suggestion(suggestion: Option<&EncodingSuggestion>, diagnostics
     let options: Vec<_> = suggestion
         .encodings
         .iter()
-        .map(|encoding| {
-            let name = encoding.label().to_ascii_lowercase().replace(' ', "");
-            format!("--encoding {name}")
-        })
+        .map(|encoding| format!("--encoding {}", encoding.option_name()))
         .collect();
     diagnostics.line(format!(
         "note: the input {}. Suggested from sample: {}. It is still read as UTF-8. To change that, add {}.",

@@ -685,45 +685,23 @@ impl Session {
             ));
         }
 
-        let delimiter = match options.delimiter {
-            Some(delimiter) => {
-                RecordScanner::new(delimiter, encoding)?;
-                delimiter
-            }
-            None => detect_file_delimiter(
-                &mut file,
-                Some(file_size),
-                options.sample_bytes,
-                options.bootstrap_limit,
-                encoding,
-            )?,
-        };
-
-        file.seek(SeekFrom::Start(0))?;
-        let bootstrap_rows = if options.header_offset_rows > 0 {
-            options
-                .rows
-                .max(options.header_offset_rows.saturating_add(2))
-        } else {
-            options.rows
-        };
-        let (bootstrap, ends) = read_initial_records(
-            &mut file,
-            Some(file_size),
-            delimiter,
-            bootstrap_rows,
-            options.bootstrap_limit,
-            encoding,
-        )?;
-        let first_rows = materialize_rows(
-            &bootstrap,
-            &ends[..ends.len().min(bootstrap_rows)],
-            delimiter,
-            encoding,
-        )?;
-        let encoding_suggestion = (requested_encoding.is_none() && encoding == Encoding::Utf8)
+        let suggest = requested_encoding.is_none() && encoding == Encoding::Utf8;
+        let (delimiter, bootstrap, first_rows) =
+            match read_first_rows(&mut file, file_size, &options, encoding) {
+                Err(error) if suggest => {
+                    let mut sample = Vec::new();
+                    file.seek(SeekFrom::Start(0))?;
+                    file.by_ref()
+                        .take(options.sample_bytes.min(options.bootstrap_limit) as u64)
+                        .read_to_end(&mut sample)?;
+                    return Err(encoding_suggestion::explain_failure(error, &sample));
+                }
+                result => result?,
+            };
+        let encoding_suggestion = suggest
             .then(|| {
-                EncodingSuggestion::from_sample(&bootstrap, bootstrap.len() as u64 == file_size)
+                let complete = bootstrap.len() as u64 == file_size;
+                EncodingSuggestion::from_sample(&bootstrap, complete, delimiter)
             })
             .flatten();
         let header_slice = &first_rows[options.header_offset_rows.min(first_rows.len())..];
@@ -1683,6 +1661,47 @@ fn validate_open_options(options: &OpenOptions) -> Result<(), QuarryError> {
 }
 
 /// `file_size` is None for a stream whose end is known only when a read returns zero.
+/// Resolves the delimiter and returns it with the bytes read and the rows found in them.
+fn read_first_rows(
+    file: &mut File,
+    file_size: u64,
+    options: &OpenOptions,
+    encoding: Encoding,
+) -> Result<(u8, Vec<u8>, Vec<Row>), QuarryError> {
+    let delimiter = match options.delimiter {
+        Some(delimiter) => {
+            RecordScanner::new(delimiter, encoding)?;
+            delimiter
+        }
+        None => detect_file_delimiter(
+            file,
+            Some(file_size),
+            options.sample_bytes,
+            options.bootstrap_limit,
+            encoding,
+        )?,
+    };
+    file.seek(SeekFrom::Start(0))?;
+    let wanted = if options.header_offset_rows > 0 {
+        options
+            .rows
+            .max(options.header_offset_rows.saturating_add(2))
+    } else {
+        options.rows
+    };
+    let (bootstrap, ends) = read_initial_records(
+        file,
+        Some(file_size),
+        delimiter,
+        wanted,
+        options.bootstrap_limit,
+        encoding,
+    )?;
+    let ends = &ends[..ends.len().min(wanted)];
+    let first_rows = materialize_rows(&bootstrap, ends, delimiter, encoding)?;
+    Ok((delimiter, bootstrap, first_rows))
+}
+
 fn read_initial_records(
     file: &mut (impl Read + Seek),
     file_size: Option<u64>,
