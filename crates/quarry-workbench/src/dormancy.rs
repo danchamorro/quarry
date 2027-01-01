@@ -4702,7 +4702,12 @@ fn doc_into_dormant_parts(doc: &mut Document) -> Result<DormantPrep, SchedulerEr
     doc.pending_filter_read = None;
 
     let open_options = doc.current_open_options();
-    let encoding = Some(doc.session.encoding());
+    // An unmarked file reads as UTF-8 again without a choice, and keeps its suggestion.
+    let encoding = doc
+        .session
+        .encoding_suggestion()
+        .is_none()
+        .then(|| doc.session.encoding());
     let canonical_path = canonicalize_best_effort(&doc.logical_path);
     let source_guard = if doc.compressed.is_some() {
         if doc.session.ensure_compressed_source_unchanged().is_err() {

@@ -177,6 +177,9 @@ pub struct WorkbenchTab {
     pub header_mode: HeaderMode,
     pub header_offset_rows: usize,
     pub encoding_mode: Option<Encoding>,
+    /// The encoding choice before the last change, to go back to when the new one does not fit.
+    pub previous_encoding_mode: Option<Option<Encoding>>,
+    pub encoding_suggestion_dismissed: bool,
     pub format_draft: Option<(DelimiterMode, HeaderMode, Option<Encoding>)>,
     pub document: Option<Document>,
     pub word_wrap_override: Option<bool>,
@@ -212,6 +215,8 @@ impl WorkbenchTab {
             header_mode: HeaderMode::Auto,
             header_offset_rows: 0,
             encoding_mode: None,
+            previous_encoding_mode: None,
+            encoding_suggestion_dismissed: false,
             format_draft: None,
             document: None,
             word_wrap_override: None,

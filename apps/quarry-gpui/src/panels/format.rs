@@ -4,7 +4,7 @@
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use quarry_core::format_profile::{FormatProfile, FormatProfileError, FormatProfileStore};
-use quarry_core::{HeaderMode, MAX_FROZEN_HEADER_ROWS};
+use quarry_core::{EncodingSuggestion, HeaderMode, MAX_FROZEN_HEADER_ROWS};
 use quarry_workbench::{DelimiterMode, delimiter_from_text, delimiter_text};
 
 use super::*;
@@ -58,6 +58,7 @@ pub(super) struct FormatControls {
     encoding: Entity<ChoiceState>,
     applied: FormatProfile,
     pub(super) detected: String,
+    pub(super) suggestion: Option<EncodingSuggestion>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -157,6 +158,7 @@ impl FormatControls {
             encoding,
             applied: FormatProfile::default(),
             detected: String::new(),
+            suggestion: None,
             _subscriptions: subscriptions,
         }
     }
@@ -231,6 +233,25 @@ impl Panels {
         self.match_profile(window, cx);
     }
 
+    /// Opens the controls on a suggested encoding. Equals are left for the person to choose.
+    pub fn preview_encoding_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_tool(Tool::Format, window, cx);
+        if let Some(EncodingSuggestion { encodings, .. }) = &self.format.suggestion
+            && let &[only] = encodings.as_slice()
+        {
+            self.choose_encoding(only, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn choose_encoding(&mut self, encoding: Encoding, window: &mut Window, cx: &mut Context<Self>) {
+        self.format.encoding.update(cx, |state, cx| {
+            state.set_selected_value(&encoding_index(Some(encoding)), window, cx);
+        });
+        self.match_profile(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn sync_format(
         &mut self,
         info: &DocumentSnapshot,
@@ -255,6 +276,7 @@ impl Panels {
             },
             encoding_label(info.encoding),
         );
+        self.format.suggestion = info.encoding_suggestion.clone();
         let applied = FormatProfile {
             delimiter: info.applied_delimiter,
             header_mode: info.applied_header_mode,
@@ -483,6 +505,9 @@ impl Panels {
                     .w_full()
                     .accessibility_label("Text encoding"),
             ))
+            .when_some(self.format.suggestion.clone(), |this, suggestion| {
+                this.child(self.encoding_preview(suggestion, cx))
+            })
             .when_some(selected.as_ref().err().cloned(), |this, error| {
                 // An empty field is a hint, not a mistake yet.
                 let mistake = !self.format.needs_character(cx);
@@ -517,6 +542,59 @@ impl Panels {
                 None => self.format_footer(selected.ok(), cx),
             })
             .into_any_element()
+    }
+
+    /// One real cell as it reads now and as it would read, with the encodings to choose.
+    fn encoding_preview(
+        &self,
+        suggestion: EncodingSuggestion,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let sample = |text: String| div().min_w_0().truncate().child(text);
+        let equals = suggestion.encodings.len() > 1;
+        div()
+            .id("encoding-preview")
+            .role(Role::Group)
+            .aria_label(format!(
+                "Suggested from sample. {} now, {} in {}.",
+                suggestion.before,
+                suggestion.after,
+                suggestion.names()
+            ))
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .child("Suggested from sample")
+            .child(control_row("Now", sample(suggestion.before)))
+            .child(control_row("Suggested", sample(suggestion.after)))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .children(suggestion.encodings.into_iter().map(|encoding| {
+                        Button::new(encoding.label())
+                            .label(encoding.label())
+                            .small()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.choose_encoding(encoding, window, cx);
+                            }))
+                    })),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if equals {
+                        "Both read the sample the same way. Check the text, choose one, then click Reopen."
+                    } else {
+                        "Check the text before you click Reopen. Only the first rows were compared."
+                    }),
+            )
     }
 
     fn profile_row(&self, cx: &mut Context<Self>) -> Div {

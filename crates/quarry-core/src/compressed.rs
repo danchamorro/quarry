@@ -25,13 +25,15 @@ use flate2::{Crc, Decompress, FlushDecompress, Status};
 use zstd_safe::{DCtx, DParameter, InBuffer, OutBuffer, ResetDirective};
 
 use crate::encoding::{EncodedScanner, RecordScanner};
+use crate::encoding_suggestion;
 use crate::export::{open_unchanged_source, source_matches_stamp};
 use crate::source_stamp::{SourceStamp, open_regular_file};
 use crate::spill::{SpillFile, SpillWorkspace};
 use crate::storage::{available_space, storage_error};
 use crate::{
-    CompletedIndex, Dialect, Encoding, FilterColumnSchema, HeaderMode, IndexConfig, OpenMetrics,
-    OpenOptions, QuarryError, Row, Session, StructuralIndex, WorkingCopyCleanup,
+    CompletedIndex, Dialect, Encoding, EncodingSuggestion, FilterColumnSchema, HeaderMode,
+    IndexConfig, OpenMetrics, OpenOptions, QuarryError, Row, Session, StructuralIndex,
+    WorkingCopyCleanup,
 };
 
 #[cfg(any(test, debug_assertions))]
@@ -1575,6 +1577,7 @@ pub struct CompressedBootstrap {
     pub dialect: Dialect,
     pub first_rows: Vec<Row>,
     pub metrics: OpenMetrics,
+    encoding_suggestion: Option<EncodingSuggestion>,
 }
 
 impl CompressedBootstrap {
@@ -1683,9 +1686,17 @@ impl CompressedBootstrap {
             budget_spent: false,
         };
         let opened = bootstrap_text(&mut stream, options, requested_encoding);
-        let (encoding, dialect, first_rows, bootstrap_bytes) = match opened {
+        let (encoding, dialect, first_rows, bootstrap) = match opened {
             Ok(opened) => opened,
-            Err(error) => return Err(stream.failure.take().unwrap_or(error)),
+            Err(error) => {
+                return Err(match stream.failure.take() {
+                    Some(failure) => failure,
+                    None if requested_encoding.is_none() => {
+                        encoding_suggestion::explain_failure(error, &stream.bytes, stream.eof)
+                    }
+                    None => error,
+                });
+            }
         };
         // Learn cheaply whether the data ended exactly here; this also verifies
         // the final trailer and rejects trailing bytes for small files.
@@ -1705,6 +1716,12 @@ impl CompressedBootstrap {
         )? {
             return Err(QuarryError::SourceChanged);
         }
+        let encoding_suggestion = (requested_encoding.is_none() && encoding == Encoding::Utf8)
+            .then(|| {
+                let complete = stream.eof && bootstrap.len() == stream.bytes.len();
+                EncodingSuggestion::from_sample(&bootstrap, complete, dialect.delimiter)
+            })
+            .flatten();
         let checksum_coverage = stream.eof.then(|| stream.decoder.checksum_coverage());
         let saw_unchecksummed_frame = stream.decoder.saw_unchecksummed_frame();
         Ok(Self {
@@ -1723,8 +1740,9 @@ impl CompressedBootstrap {
             metrics: OpenMetrics {
                 file_open,
                 first_rows: started.elapsed(),
-                bootstrap_bytes_read: bootstrap_bytes,
+                bootstrap_bytes_read: bootstrap.len() as u64,
             },
+            encoding_suggestion,
         })
     }
 
@@ -1754,6 +1772,11 @@ impl CompressedBootstrap {
     /// Compressed bytes consumed while bootstrapping, including read-ahead.
     pub fn compressed_bytes_read(&self) -> u64 {
         self.compressed_bytes_read
+    }
+
+    /// See [`Session::encoding_suggestion`].
+    pub fn encoding_suggestion(&self) -> Option<&EncodingSuggestion> {
+        self.encoding_suggestion.as_ref()
     }
 
     pub fn encoding(&self) -> Encoding {
@@ -1808,6 +1831,7 @@ impl CompressedBootstrap {
                 cleanup: WorkingCopyCleanup::default(),
             })),
             section: None,
+            encoding_suggestion: self.encoding_suggestion.clone(),
             file_size: 0,
             dialect: self.dialect,
             first_rows: self.first_rows.clone(),
@@ -1892,7 +1916,7 @@ fn bootstrap_text(
     stream: &mut BootstrapStream<'_>,
     options: OpenOptions,
     requested_encoding: Option<Encoding>,
-) -> Result<(Encoding, Dialect, Vec<Row>, u64), QuarryError> {
+) -> Result<(Encoding, Dialect, Vec<Row>, Vec<u8>), QuarryError> {
     stream.fill_to(TAR_PROBE_BYTES)?;
     if looks_like_tar(&stream.bytes) {
         return Err(tar_archive(stream.path));
@@ -1944,7 +1968,7 @@ fn bootstrap_text(
             header_offset_rows: options.header_offset_rows,
         },
         first_rows,
-        bootstrap.len() as u64,
+        bootstrap,
     ))
 }
 
@@ -2397,6 +2421,7 @@ struct Worker {
     dialect: Dialect,
     first_rows: Vec<Row>,
     metrics: OpenMetrics,
+    encoding_suggestion: Option<EncodingSuggestion>,
 }
 
 /// Background decompression into a private file with single-pass indexing.
@@ -2444,6 +2469,7 @@ impl CompressedDecompressJob {
             dialect: bootstrap.dialect,
             first_rows: bootstrap.first_rows.clone(),
             metrics: bootstrap.metrics,
+            encoding_suggestion: bootstrap.encoding_suggestion.clone(),
         };
         let worker_state = Arc::clone(&shared);
         let handle = thread::Builder::new()
@@ -2693,6 +2719,7 @@ fn run_worker(worker: Worker, shared: &SharedState) -> Result<CompressedOpenOutc
         mut dialect,
         mut first_rows,
         metrics,
+        encoding_suggestion,
     } = worker;
     let Some(FinishedCopy {
         path,
@@ -2726,6 +2753,7 @@ fn run_worker(worker: Worker, shared: &SharedState) -> Result<CompressedOpenOutc
         completed_record_count: Arc::new(Mutex::new(None)),
         compressed: Some(Arc::new(backing)),
         section: None,
+        encoding_suggestion,
         file_size,
         dialect,
         first_rows,

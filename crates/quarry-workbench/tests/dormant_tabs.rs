@@ -3119,3 +3119,36 @@ fn waiting_gzip_bookmarks_count_towards_the_limit() {
     finish_active_indexing(&mut scheduler, id);
     assert_eq!(bookmarked_rows(&scheduler, id).len() as u64, limit);
 }
+
+#[test]
+fn an_encoding_suggestion_survives_a_dormant_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("legacy.csv");
+    std::fs::write(&legacy, b"id,city\n1,M\xe1laga\n").unwrap();
+    let other = write_csv(dir.path(), "other.csv", 10);
+    let mut scheduler = WorkbenchScheduler::new(WorkbenchSchedulerConfig {
+        max_hydrated_tabs: 1,
+        index_cache_enabled: false,
+        ..Default::default()
+    });
+    let ids = scheduler
+        .open_many_lazy(WindowId::PRIMARY, [legacy, other], open_options(), None)
+        .unwrap();
+    finish_active_indexing(&mut scheduler, ids[0]);
+    scheduler.activate_tab(WindowId::PRIMARY, ids[1]).unwrap();
+    finish_active_indexing(&mut scheduler, ids[1]);
+    assert_eq!(
+        scheduler.residency(ids[0]),
+        Some(ResidencyState::DormantClean)
+    );
+    scheduler.activate_tab(WindowId::PRIMARY, ids[0]).unwrap();
+    let session = &scheduler
+        .tab(ids[0])
+        .unwrap()
+        .document
+        .as_ref()
+        .unwrap()
+        .session;
+    assert_eq!(session.encoding(), quarry_core::Encoding::Utf8);
+    assert!(session.encoding_suggestion().is_some());
+}
